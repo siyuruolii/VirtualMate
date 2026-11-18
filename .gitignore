@@ -6,3 +6,7 @@ __pycache__/
 .virtualmate/
 .env
 .env.*
+node_modules/
+dist/
+test-results/
+*.egg-info/

@@ -4,8 +4,10 @@ Electron 管理窗口和本机 Python 后端的生命周期，React 负责界面
 
 ## Python 包布局
 
+所有应用源码位于 `src/` 下，包含 Python 包 `virtualmate/`、React 界面 `renderer/` 和 Electron 容器 `desktop/`。文档、配置与验证脚本分别放在仓库根目录对应的位置。
+
 ```text
-virtualmate/
+src/virtualmate/
 ├── application/
 │   └── chat.py           # 协调一次回复并保存业务结果
 ├── agent/
@@ -37,3 +39,5 @@ virtualmate/
 - 首批实现提供本地与 CI 共用的验证入口，运行格式检查、lint、测试和架构检查。入口随首批代码落地后记录在这里。
 
 当前验证入口为 `uv run --locked python scripts/verify.py`。架构检查已约束 Agent 对适配器、运行入口、OpenAI SDK 和 SQLite 的导入，并要求包外调用方使用 Agent 的公开入口。后续业务模块落地时扩展契约。
+
+桌面实现已接入 SQLite 存储、角色、对话和应用协调层，六条导入契约覆盖当前模块。桌面进程协议只暴露角色、对话和聊天的允许操作。运行与测试方式见[桌面指南](desktop.md)，持久化及生命周期决策见 [ADR 0004](adr/0004-sqlite-and-desktop-process.md)。

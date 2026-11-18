@@ -11,5 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
       - run: uv python install 3.13
-      - run: uv run --locked --python 3.13 python scripts/verify.py
+      - run: xvfb-run -a uv run --locked --python 3.13 python scripts/verify.py
