@@ -120,17 +120,6 @@ textarea {
   height: 38px;
   font-weight: 600;
 }
-.conversation-button {
-  display: block;
-  width: 100%;
-  background: transparent;
-  color: #566079;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-bottom: 4px;
-}
 .local-note {
   margin-top: auto;
   padding: 28px 12px 0;

@@ -1,11 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  api,
-  type Conversation,
-  type Message,
-  type Role,
-  type RoleMemory,
-} from "./api";
+import { api, type MessageEntry, type Role, type RoleMemory } from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
 import { MemoryPanel } from "./role-memory/MemoryPanel";
 import { RoleForm } from "./roles/RoleForm";
@@ -13,9 +7,7 @@ import { RoleForm } from "./roles/RoleForm";
 export function App() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [role, setRole] = useState<Role>();
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [conversation, setConversation] = useState<Conversation>();
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [messages, setMessages] = useState<MessageEntry[]>([]);
   const [creating, setCreating] = useState(false);
   const [showMemories, setShowMemories] = useState(false);
   const [memories, setMemories] = useState<RoleMemory[]>([]);
@@ -23,11 +15,8 @@ export function App() {
   const [error, setError] = useState("");
 
   async function selectRole(selected: Role) {
-    const items = await api.conversations(selected.id);
-    const history = items[0] ? await api.messages(items[0].id) : [];
+    const history = await api.messages(selected.id);
     setRole(selected);
-    setConversations(items);
-    setConversation(items[0]);
     setMessages(history);
     setCreating(false);
     setShowMemories(false);
@@ -64,12 +53,13 @@ export function App() {
   async function send(text: string) {
     return perform(async () => {
       if (!role) return;
-      const current = conversation || (await api.createConversation(role.id));
-      const result = await api.send(current.id, text);
-      setConversation(current);
-      setMessages(await api.messages(current.id));
-      setConversations(await api.conversations(role.id));
-      if (result.warning) setError(result.warning);
+      const result = await api.send(role.id, text);
+      try {
+        setMessages(await api.messages(role.id));
+        setError([result.error, result.warning].filter(Boolean).join(" "));
+      } catch {
+        setError("消息已保存，聊天记录暂时无法读取。请重新选择角色。");
+      }
     });
   }
   return (
@@ -107,47 +97,6 @@ export function App() {
           ))}
         </nav>
         {!roles.length && <p className="sidebar-empty">创建你的第一位伙伴</p>}
-        {role && (
-          <>
-            <div className="sidebar-heading">
-              <h2>对话</h2>
-              <button
-                className="icon-button"
-                aria-label="新对话"
-                disabled={busy}
-                onClick={() => {
-                  setConversation(undefined);
-                  setMessages([]);
-                  setCreating(false);
-                  setShowMemories(false);
-                  setError("");
-                }}
-              >
-                +
-              </button>
-            </div>
-            <nav aria-label="对话">
-              {conversations.map((item) => (
-                <button
-                  className={`conversation-button ${conversation?.id === item.id ? "selected" : ""}`}
-                  key={item.id}
-                  disabled={busy}
-                  onClick={() =>
-                    void perform(async () => {
-                      const items = await api.messages(item.id);
-                      setConversation(item);
-                      setMessages(items);
-                      setCreating(false);
-                      setShowMemories(false);
-                    })
-                  }
-                >
-                  {item.title}
-                </button>
-              ))}
-            </nav>
-          </>
-        )}
         <div className="local-note">角色、聊天记录与记忆保存在本机</div>
       </aside>
       <main>
@@ -158,8 +107,8 @@ export function App() {
             </strong>
             <p>
               {creating
-                ? "写下角色的性格设定"
-                : role?.instructions || "为日常留一个可以说话的地方"}
+                ? "写下角色的灵魂设定"
+                : role?.soul || "为日常留一个可以说话的地方"}
             </p>
           </div>
           {role && !creating && (
@@ -179,17 +128,6 @@ export function App() {
               >
                 {showMemories ? "返回聊天" : "角色记忆"}
               </button>
-              <button
-                className="quiet"
-                disabled={busy}
-                onClick={() => {
-                  setConversation(undefined);
-                  setMessages([]);
-                  setShowMemories(false);
-                }}
-              >
-                新对话
-              </button>
             </div>
           )}
         </header>
@@ -202,9 +140,9 @@ export function App() {
           <RoleForm
             busy={busy}
             onCancel={() => setCreating(false)}
-            onSave={async (name, instructions) => {
+            onSave={async (name, soul) => {
               await perform(async () => {
-                const created = await api.createRole(name, instructions);
+                const created = await api.createRole(name, soul);
                 setRoles(await api.roles());
                 await selectRole(created);
               });
@@ -237,7 +175,7 @@ export function App() {
           />
         ) : role ? (
           <ChatPanel
-            key={conversation?.id || `new-${role.id}`}
+            key={role.id}
             role={role}
             messages={messages}
             busy={busy}

@@ -13,25 +13,22 @@ def connect(path: Path) -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS roles (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
-            instructions TEXT NOT NULL
+            soul TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS conversations (
             id TEXT PRIMARY KEY,
-            role_id TEXT NOT NULL REFERENCES roles(id),
-            created_at TEXT NOT NULL,
-            title TEXT NOT NULL DEFAULT '新对话'
+            role_id TEXT UNIQUE NOT NULL REFERENCES roles(id),
+            created_at TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS messages (
-            position INTEGER PRIMARY KEY AUTOINCREMENT,
-            id TEXT UNIQUE NOT NULL,
+        CREATE TABLE IF NOT EXISTS message_entries (
+            entry_id TEXT PRIMARY KEY,
             conversation_id TEXT NOT NULL REFERENCES conversations(id),
-            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-            text TEXT NOT NULL
+            position INTEGER NOT NULL CHECK (position > 0),
+            created_at TEXT NOT NULL,
+            message_id TEXT UNIQUE NOT NULL,
+            message TEXT NOT NULL,
+            UNIQUE (conversation_id, position)
         );
-        CREATE INDEX IF NOT EXISTS conversation_messages
-            ON messages(conversation_id, position);
-        CREATE INDEX IF NOT EXISTS role_conversations
-            ON conversations(role_id, created_at);
         CREATE TABLE IF NOT EXISTS role_memories (
             position INTEGER PRIMARY KEY AUTOINCREMENT,
             id TEXT UNIQUE NOT NULL,

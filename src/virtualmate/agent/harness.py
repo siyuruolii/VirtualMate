@@ -2,20 +2,22 @@ from collections.abc import Callable, Sequence
 from time import perf_counter
 from uuid import uuid4
 
+from virtualmate.messages import AssistantMessage, Message
+
 from . import loop
-from .loop import Message, Model, ModelInput, ModelReply
+from .loop import Model, ModelInput
 from .memory import Memory, instructions_with_memories
 from .trace import RunTrace, Stage
 
 
 def run_turn(
-    role_instructions: str,
+    soul: str,
     messages: Sequence[Message],
     *,
     model: Model,
     record_trace: Callable[[RunTrace], None],
     memories: Sequence[Memory] = (),
-) -> ModelReply:
+) -> AssistantMessage:
     run_id = uuid4().hex
     message_ids: tuple[str, ...] = ()
     memory_ids: tuple[str, ...] = ()
@@ -26,9 +28,9 @@ def run_turn(
     try:
         memories = tuple(memories)
         context = ModelInput(
-            instructions_with_memories(role_instructions, memories), tuple(messages)
+            instructions_with_memories(soul, memories), tuple(messages)
         )
-        message_ids = tuple(message.id for message in context.messages)
+        message_ids = tuple(message.message_id for message in context.messages)
         memory_ids = tuple(memory.id for memory in memories)
         stages.append(Stage(stage, "ok", (perf_counter() - started) * 1000))
 
@@ -47,8 +49,8 @@ def run_turn(
                 message_ids,
                 tuple(stages),
                 reply.model if reply else None,
-                reply.input_tokens if reply else None,
-                reply.output_tokens if reply else None,
+                reply.usage.input_tokens if reply and reply.usage else None,
+                reply.usage.output_tokens if reply and reply.usage else None,
                 memory_ids,
             )
         )

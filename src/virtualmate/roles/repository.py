@@ -1,28 +1,19 @@
 import sqlite3
-from dataclasses import dataclass
 from uuid import uuid4
 
-
-@dataclass(frozen=True)
-class Role:
-    id: str
-    name: str
-    instructions: str
+from .models import Role
 
 
 class Roles:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self.connection = connection
 
-    def create(self, name: str, instructions: str) -> Role:
-        name, instructions = name.strip(), instructions.strip()
-        if not name or not instructions:
-            raise ValueError("请填写角色名称和性格设定。")
-        role = Role(uuid4().hex, name, instructions)
+    def create(self, name: str, soul: str) -> Role:
+        role = Role(id=uuid4().hex, name=name, soul=soul)
         with self.connection:
             self.connection.execute(
                 "INSERT INTO roles VALUES (?, ?, ?)",
-                (role.id, role.name, role.instructions),
+                (role.id, role.name, role.soul),
             )
         return role
 
@@ -30,7 +21,7 @@ class Roles:
         return [
             Role(**dict(row))
             for row in self.connection.execute(
-                "SELECT id, name, instructions FROM roles ORDER BY rowid"
+                "SELECT id, name, soul FROM roles ORDER BY rowid"
             )
         ]
 

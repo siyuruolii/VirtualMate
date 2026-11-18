@@ -1,13 +1,7 @@
 import sqlite3
-from dataclasses import dataclass
 from uuid import uuid4
 
-
-@dataclass(frozen=True)
-class RoleMemory:
-    id: str
-    role_id: str
-    text: str
+from .models import RoleMemory
 
 
 class RoleMemories:
@@ -15,10 +9,7 @@ class RoleMemories:
         self.connection = connection
 
     def add(self, role_id: str, text: str) -> RoleMemory:
-        text = text.strip()
-        if not text:
-            raise ValueError("请填写记忆内容。")
-        memory = RoleMemory(uuid4().hex, role_id, text)
+        memory = RoleMemory(id=uuid4().hex, role_id=role_id, text=text)
         with self.connection:
             self.connection.execute(
                 "INSERT INTO role_memories (id, role_id, text) VALUES (?, ?, ?)",
@@ -36,17 +27,15 @@ class RoleMemories:
         ]
 
     def update(self, role_id: str, memory_id: str, text: str) -> RoleMemory:
-        text = text.strip()
-        if not text:
-            raise ValueError("请填写记忆内容。")
+        memory = RoleMemory(id=memory_id, role_id=role_id, text=text)
         with self.connection:
             changed = self.connection.execute(
                 "UPDATE role_memories SET text = ? WHERE id = ? AND role_id = ?",
-                (text, memory_id, role_id),
+                (memory.text, memory_id, role_id),
             )
             if changed.rowcount != 1:
                 raise ValueError("该角色的记忆不存在。")
-        return RoleMemory(memory_id, role_id, text)
+        return memory
 
     def delete(self, role_id: str, memory_id: str) -> None:
         with self.connection:

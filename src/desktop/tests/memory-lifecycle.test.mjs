@@ -6,7 +6,7 @@ import path from "node:path";
 import { _electron as electron } from "playwright";
 
 test(
-  "edit and delete memory without restoring it from old conversations",
+  "edit and delete memory without restoring it from ongoing chat",
   { timeout: 120000 },
   async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "virtualmate-edit-"));
@@ -28,7 +28,7 @@ test(
       let page = await application.firstWindow();
       await page.getByRole("button", { name: "创建第一个角色" }).click();
       await page.getByLabel("角色名称").fill("小岚");
-      await page.getByLabel("性格设定").fill("温和而务实");
+      await page.getByLabel("灵魂设定").fill("温和而务实");
       await page
         .getByRole("button", { name: "创建角色", exact: true })
         .last()
@@ -59,10 +59,6 @@ test(
         .getByText("我喜欢低糖豆浆", { exact: true })
         .waitFor();
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
-      await page
-        .getByRole("button", { name: "新对话", exact: true })
-        .last()
-        .click();
       await page.getByLabel("消息", { exact: true }).fill("推荐一种饮品");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.locator(".message.assistant").waitFor();
@@ -98,17 +94,11 @@ test(
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
       await page.getByText("还没有保存记忆。", { exact: true }).waitFor();
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
-      await page
-        .getByRole("button", { name: "新对话", exact: true })
-        .last()
-        .click();
       await page.getByLabel("消息", { exact: true }).fill("推荐一种饮品");
       await page.getByRole("button", { name: "发送", exact: true }).click();
-      await page.locator(".message.assistant").waitFor();
-      assert.doesNotMatch(
-        await page.locator(".message.assistant").textContent(),
-        /无糖咖啡|低糖豆浆/,
-      );
+      const latest = page.locator(".message.assistant").nth(2);
+      await latest.waitFor();
+      assert.doesNotMatch(await latest.textContent(), /无糖咖啡|低糖豆浆/);
     } finally {
       if (application) await application.close();
       await rm(dataDir, { recursive: true, force: true });

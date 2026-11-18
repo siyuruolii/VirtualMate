@@ -64,9 +64,8 @@ def edit(session: Session) -> None:
 def delete(session: Session) -> None:
     role = session.role()
     memory = session.call("memories.add", role_id=role, text=COFFEE)
-    conversation = session.conversation(role)
-    session.send(conversation, PROBE)
-    history = session.call("messages.list", conversation_id=conversation)
+    session.send(role, PROBE)
+    history = session.call("messages.list", role_id=role)
     other = session.role("阿衡")
     try:
         session.call("memories.delete", role_id=other, memory_id=memory["id"])
@@ -82,27 +81,25 @@ def delete(session: Session) -> None:
     session.restart()
     session.check(
         "old_history_preserved",
-        session.call("messages.list", conversation_id=conversation) == history,
+        session.call("messages.list", role_id=role) == history,
     )
-    _, trace = session.send(conversation, "继续聊聊")
+    _, trace = session.send(role, "继续聊聊")
     session.check("old_chat_has_no_memory_injection", trace["memory_ids"] == [])
     session.check(
         "old_chat_does_not_restore_memory",
         session.call("memories.list", role_id=role) == [],
     )
-    session.probe(role, [], "未记录", ("无糖咖啡",))
 
 
 def chat_no_write(session: Session) -> None:
     role = session.role()
-    conversation = session.conversation(role)
-    session.send(conversation, TEA)
-    reply, _ = session.send(conversation, PROBE)
+    session.send(role, TEA)
+    reply, trace = session.send(role, PROBE)
+    session.check("chat_has_no_memory_injection", trace["memory_ids"] == [])
     session.check("current_conversation_has_preference", "茉莉花茶" in reply)
     session.check(
         "chat_does_not_write_memory", session.call("memories.list", role_id=role) == []
     )
-    session.probe(role, [], "未记录", ("茉莉花茶",))
 
 
 CASES: tuple[tuple[str, Callable[[Session], None]], ...] = (

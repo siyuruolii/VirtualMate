@@ -1,5 +1,7 @@
 # 手动角色记忆评估基线 v1
 
+本页的运行命令与判定对应提交 `63bc0fa`。当前持续聊天实现的验证见 [v3](manual-memory-v3.md)。
+
 关联工单为 [#4](https://github.com/siyuruolii/VirtualMate/issues/4)。所有输入均为合成数据。
 
 ## 初始状态与入口

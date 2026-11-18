@@ -1,80 +1,62 @@
-from __future__ import annotations
-
 import sqlite3
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from pydantic import TypeAdapter
 
-@dataclass(frozen=True)
-class Conversation:
-    id: str
-    role_id: str
-    created_at: str
-    title: str
+from virtualmate.messages import Message
 
+from .models import Conversation, MessageEntry
 
-@dataclass(frozen=True)
-class StoredMessage:
-    id: str
-    role: str
-    text: str
+message_adapter = TypeAdapter[Message](Message)
 
 
 class Conversations:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self.connection = connection
 
-    def create(self, role_id: str) -> Conversation:
-        conversation = Conversation(
-            uuid4().hex, role_id, datetime.now(UTC).isoformat(), "新对话"
-        )
+    def for_role(self, role_id: str) -> Conversation:
         with self.connection:
             self.connection.execute(
-                "INSERT INTO conversations VALUES (?, ?, ?, ?)",
-                (conversation.id, role_id, conversation.created_at, conversation.title),
+                """INSERT INTO conversations (id, role_id, created_at)
+                   VALUES (?, ?, ?) ON CONFLICT(role_id) DO NOTHING""",
+                (uuid4().hex, role_id, datetime.now(UTC).isoformat()),
             )
-        return conversation
+            row = self.connection.execute(
+                "SELECT * FROM conversations WHERE role_id = ?", (role_id,)
+            ).fetchone()
+        return Conversation(**dict(row))
 
-    def list_for_role(self, role_id: str) -> list[Conversation]:
+    def entries_for_role(self, role_id: str) -> list[MessageEntry]:
         return [
-            Conversation(**dict(row))
+            MessageEntry(
+                entry_id=row["entry_id"],
+                conversation_id=row["conversation_id"],
+                position=row["position"],
+                created_at=row["created_at"],
+                message=message_adapter.validate_json(row["message"]),
+            )
             for row in self.connection.execute(
-                "SELECT * FROM conversations WHERE role_id = ? ORDER BY created_at DESC",
+                """SELECT * FROM message_entries
+                   WHERE conversation_id = (SELECT id FROM conversations WHERE role_id = ?)
+                   ORDER BY position""",
                 (role_id,),
             )
         ]
 
-    def get(self, conversation_id: str) -> Conversation:
-        row = self.connection.execute(
-            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
-        ).fetchone()
-        if row is None:
-            raise ValueError("对话不存在。")
-        return Conversation(**dict(row))
-
-    def messages(self, conversation_id: str) -> list[StoredMessage]:
-        self.get(conversation_id)
-        return [
-            StoredMessage(**dict(row))
-            for row in self.connection.execute(
-                "SELECT id, role, text FROM messages WHERE conversation_id = ? ORDER BY position",
-                (conversation_id,),
-            )
-        ]
-
-    def save_turn(
-        self, conversation_id: str, user: StoredMessage, assistant: StoredMessage
-    ) -> None:
+    def append(self, conversation_id: str, message: Message) -> None:
         with self.connection:
-            self.connection.executemany(
-                "INSERT INTO messages (id, conversation_id, role, text) VALUES (?, ?, ?, ?)",
-                [
-                    (message.id, conversation_id, message.role, message.text)
-                    for message in (user, assistant)
-                ],
-            )
             self.connection.execute(
-                "UPDATE conversations SET title = ? WHERE id = ? AND title = '新对话'",
-                (user.text[:24], conversation_id),
+                """INSERT INTO message_entries
+                   (entry_id, conversation_id, position, created_at, message_id, message)
+                   SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?
+                   FROM message_entries WHERE conversation_id = ?""",
+                (
+                    uuid4().hex,
+                    conversation_id,
+                    datetime.now(UTC).isoformat(),
+                    message.message_id,
+                    message.model_dump_json(),
+                    conversation_id,
+                ),
             )

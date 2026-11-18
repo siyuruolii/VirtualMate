@@ -1,12 +1,7 @@
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Protocol
 
-
-@dataclass(frozen=True)
-class Message:
-    id: str
-    role: Literal["user", "assistant"]
-    text: str
+from virtualmate.messages import AssistantMessage, Message
 
 
 @dataclass(frozen=True)
@@ -15,17 +10,9 @@ class ModelInput:
     messages: tuple[Message, ...]
 
 
-@dataclass(frozen=True)
-class ModelReply:
-    text: str
-    model: str
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-
-
 class Model(Protocol):
-    def reply(self, request: ModelInput) -> ModelReply: ...
+    def reply(self, request: ModelInput) -> AssistantMessage: ...
 
 
-def run(context: ModelInput, model: Model) -> ModelReply:
+def run(context: ModelInput, model: Model) -> AssistantMessage:
     return model.reply(context)

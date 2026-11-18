@@ -6,20 +6,20 @@ export function RoleForm({
   onCancel,
 }: {
   busy: boolean;
-  onSave: (name: string, instructions: string) => Promise<void>;
+  onSave: (name: string, soul: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const [name, setName] = useState("");
-  const [instructions, setInstructions] = useState("");
+  const [soul, setSoul] = useState("");
   async function submit(event: FormEvent) {
     event.preventDefault();
-    await onSave(name, instructions);
+    await onSave(name, soul);
   }
   return (
     <section className="role-editor" aria-labelledby="create-title">
       <div className="editor-symbol">✦</div>
       <h1 id="create-title">认识一位新伙伴</h1>
-      <p>给角色一个名字，描述你希望与之相处的性格。</p>
+      <p>给角色一个名字，写下角色的身份、性格、语气和价值倾向。</p>
       <form onSubmit={submit}>
         <label>
           角色名称
@@ -33,13 +33,13 @@ export function RoleForm({
           />
         </label>
         <label>
-          性格设定
+          灵魂设定
           <textarea
             required
             rows={5}
             maxLength={8000}
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
+            value={soul}
+            onChange={(e) => setSoul(e.target.value)}
             placeholder="温和、务实，愿意倾听。用简短自然的中文交流。"
           />
         </label>
@@ -52,7 +52,7 @@ export function RoleForm({
           >
             取消
           </button>
-          <button disabled={busy || !name.trim() || !instructions.trim()}>
+          <button disabled={busy || !name.trim() || !soul.trim()}>
             创建角色
           </button>
         </div>

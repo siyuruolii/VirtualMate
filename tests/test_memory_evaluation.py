@@ -28,6 +28,7 @@ class MemoryEvaluationTest(unittest.TestCase):
             report = json.loads(
                 Path(directory, "report.json").read_text(encoding="utf-8")
             )
+            self.assertEqual(report["suite_version"], "manual-memory/v3")
             self.assertEqual(
                 [case["id"] for case in report["cases"]],
                 ["restart", "isolation", "edit", "delete", "chat-no-write"],

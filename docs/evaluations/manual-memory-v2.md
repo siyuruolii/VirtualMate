@@ -1,5 +1,7 @@
 # 手动角色记忆评估 v2
 
+本页的运行命令与判定对应提交 `6388861`。当前持续聊天实现的验证见 [v3](manual-memory-v3.md)。
+
 关联 [#5](https://github.com/siyuruolii/VirtualMate/issues/5)，扩展 [v1 基线](manual-memory-v1.md)。数据全部为合成偏好，评估目录与日常应用数据隔离。
 
 ## 初始状态、输入与通过条件

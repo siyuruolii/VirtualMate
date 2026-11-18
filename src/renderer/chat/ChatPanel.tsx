@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Message, Role } from "../api";
+import type { MessageEntry, Role } from "../api";
 
 export function ChatPanel({
   role,
@@ -8,7 +8,7 @@ export function ChatPanel({
   onSend,
 }: {
   role: Role;
-  messages: Message[];
+  messages: MessageEntry[];
   busy: boolean;
   onSend: (text: string) => Promise<boolean>;
 }) {
@@ -32,12 +32,20 @@ export function ChatPanel({
             <p>从一句问候开始。</p>
           </div>
         )}
-        {messages.map((message) => (
-          <article key={message.id} className={`message ${message.role}`}>
+        {messages.map(({ entry_id, message }) => (
+          <article key={entry_id} className={`message ${message.role}`}>
             <div className="message-author">
-              {message.role === "user" ? "你" : role.name}
+              {message.role === "user"
+                ? "你"
+                : message.role === "tool"
+                  ? message.name
+                  : role.name}
             </div>
-            <p>{message.text}</p>
+            {message.content.map((block, index) => (
+              <p key={index}>
+                {block.type === "text" ? block.text : `调用工具 ${block.name}`}
+              </p>
+            ))}
           </article>
         ))}
         {busy && (

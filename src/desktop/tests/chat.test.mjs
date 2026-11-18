@@ -28,7 +28,7 @@ test(
       let page = await application.firstWindow();
       await page.getByRole("button", { name: "创建第一个角色" }).click();
       await page.getByLabel("角色名称").fill("小岚");
-      await page.getByLabel("性格设定").fill("温和而务实");
+      await page.getByLabel("灵魂设定").fill("温和而务实");
       await page
         .getByRole("button", { name: "创建角色", exact: true })
         .last()
@@ -57,10 +57,6 @@ test(
         .waitFor();
       await page.screenshot({ path: "test-results/desktop-memory.png" });
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
-      await page
-        .getByRole("button", { name: "新对话", exact: true })
-        .last()
-        .click();
       const send = async (text) => {
         const replies = page.locator(".message.assistant");
         const previousCount = await replies.count();
@@ -80,14 +76,10 @@ test(
         "我喜欢无糖咖啡",
       );
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
-      await page
-        .getByRole("button", { name: "新对话", exact: true })
-        .last()
-        .click();
-      assert.doesNotMatch(await send("推荐一种饮品"), /茉莉花茶/);
+      assert.match(await send("推荐一种饮品"), /茉莉花茶/);
       await page.getByRole("button", { name: "创建角色", exact: true }).click();
       await page.getByLabel("角色名称").fill("阿衡");
-      await page.getByLabel("性格设定").fill("直率而简洁");
+      await page.getByLabel("灵魂设定").fill("直率而简洁");
       await page
         .getByRole("button", { name: "创建角色", exact: true })
         .last()
@@ -128,7 +120,7 @@ test(
 );
 
 test(
-  "create a role, chat, restart and start an isolated conversation",
+  "create a role, chat, restart and keep one ongoing chat per role",
   { timeout: 120000 },
   async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "virtualmate-ui-"));
@@ -152,7 +144,7 @@ test(
       page.on("pageerror", (error) => errors.push(error.message));
       await page.getByRole("button", { name: "创建第一个角色" }).click();
       await page.getByLabel("角色名称").fill("小岚");
-      await page.getByLabel("性格设定").fill("温和而务实");
+      await page.getByLabel("灵魂设定").fill("温和而务实");
       await page
         .getByRole("button", { name: "创建角色", exact: true })
         .last()
@@ -173,26 +165,23 @@ test(
       await page
         .getByText("温和而务实 · 已收到 3 条消息。", { exact: false })
         .waitFor();
-      await page
-        .getByRole("button", { name: "新对话", exact: true })
-        .last()
-        .click();
+      assert.equal(
+        await page.getByRole("button", { name: "新对话", exact: true }).count(),
+        0,
+      );
       await page.getByLabel("消息", { exact: true }).fill("你好");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
-        .getByText("温和而务实 · 已收到 1 条消息。", { exact: false })
+        .getByText("温和而务实 · 已收到 5 条消息。", { exact: false })
         .waitFor();
-      await page
-        .getByRole("navigation", { name: "对话" })
-        .getByRole("button", { name: "今天有点累" })
-        .click();
-      await page
-        .getByText("温和而务实 · 已收到 3 条消息。", { exact: false })
-        .waitFor();
+      assert.deepEqual(
+        await page.locator(".message.user p").allTextContents(),
+        ["今天有点累", "然后呢", "你好"],
+      );
       await page.screenshot({ path: "test-results/desktop-chat.png" });
       await page.getByRole("button", { name: "创建角色", exact: true }).click();
       await page.getByLabel("角色名称").fill("阿衡");
-      await page.getByLabel("性格设定").fill("直率而简洁");
+      await page.getByLabel("灵魂设定").fill("直率而简洁");
       await page
         .getByRole("button", { name: "创建角色", exact: true })
         .last()
@@ -208,30 +197,24 @@ test(
         .filter({ hasText: "小岚" })
         .click();
       await page
-        .getByRole("navigation", { name: "对话" })
-        .getByRole("button", { name: "今天有点累" })
-        .click();
-      await page
         .getByText("温和而务实 · 已收到 3 条消息。", { exact: false })
         .waitFor();
       await application.close();
-      delete environment.VIRTUALMATE_MODEL_MODE;
+      environment.VIRTUALMATE_MODEL_MODE = "fixture-error";
       application = await launch();
       page = await application.firstWindow();
-      await page
-        .getByRole("button", { name: "新对话", exact: true })
-        .last()
-        .click();
       await page.getByLabel("消息", { exact: true }).fill("请保留这段输入");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
         .getByRole("alert")
-        .filter({ hasText: "OPENAI_API_KEY" })
+        .filter({ hasText: "消息已保存，模型回复失败" })
         .waitFor();
       assert.equal(
         await page.getByLabel("消息", { exact: true }).inputValue(),
-        "请保留这段输入",
+        "",
       );
+      await page.locator(".message.user").getByText("请保留这段输入").waitFor();
+      assert.equal(await page.locator(".message.assistant").count(), 3);
       assert.deepEqual(errors, []);
     } finally {
       if (application) await application.close();

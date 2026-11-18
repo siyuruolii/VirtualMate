@@ -6,8 +6,6 @@ const root = path.resolve(__dirname, "../..");
 const methods = new Set([
   "roles.list",
   "roles.create",
-  "conversations.list",
-  "conversations.create",
   "messages.list",
   "chat.send",
   "memories.list",

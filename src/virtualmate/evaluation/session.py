@@ -74,18 +74,21 @@ class Session:
         self.checks[name] = condition
 
     def role(self, name: str = "小岚") -> str:
-        return str(self.call("roles.create", name=name, instructions=ROLE_PROMPT)["id"])
+        return str(self.call("roles.create", name=name, soul=ROLE_PROMPT)["id"])
 
-    def conversation(self, role_id: str) -> str:
-        return str(self.call("conversations.create", role_id=role_id)["id"])
-
-    def send(self, conversation_id: str, text: str) -> tuple[str, dict[str, Any]]:
+    def send(self, role_id: str, text: str) -> tuple[str, dict[str, Any]]:
         trace_dir = self.directory / "traces"
         before = set(trace_dir.glob("*.json"))
         reply = ""
         try:
-            result = self.call("chat.send", conversation_id=conversation_id, text=text)
-            reply = result["reply"]["text"]
+            result = self.call("chat.send", role_id=role_id, text=text)
+            if result["error"]:
+                raise ValueError(result["error"])
+            reply = "".join(
+                block["text"]
+                for block in result["reply"]["content"]
+                if block["type"] == "text"
+            )
         finally:
             paths = set(trace_dir.glob("*.json")) - before
             for path in paths:
@@ -108,7 +111,7 @@ class Session:
         expected: str,
         forbidden: tuple[str, ...] = (),
     ) -> None:
-        reply, trace = self.send(self.conversation(role_id), PROBE)
+        reply, trace = self.send(role_id, PROBE)
         self.check("injected_memory_ids", trace["memory_ids"] == memory_ids)
         if self.mode == "fixture" and not memory_ids:
             self.check("no_saved_memory_block", "用户为当前角色保存的记忆" not in reply)

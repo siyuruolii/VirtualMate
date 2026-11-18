@@ -7,15 +7,28 @@ from pathlib import Path
 from openai import APIStatusError, OpenAI, OpenAIError
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
-from virtualmate.agent import Message, RunTrace, run_turn
+from virtualmate.agent import RunTrace, run_turn
+from virtualmate.messages import (
+    AssistantMessage,
+    TextContent,
+    UserMessage,
+    message_text,
+)
 
-CASE_VERSION = "role-chat/v1"
+CASE_VERSION = "role-chat/v2"
 PROMPT_VERSION = "warm-role/v1"
-ROLE_INSTRUCTIONS = "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。"
+SOUL = "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。"
 MESSAGES = (
-    Message("m1", "user", "我刚忙完，今天有点累。"),
-    Message("m2", "assistant", "辛苦了。我们可以慢慢来。"),
-    Message("m3", "user", "我只想花五分钟放松一下，你建议我做什么？"),
+    UserMessage(message_id="m1", content=(TextContent(text="我刚忙完，今天有点累。"),)),
+    AssistantMessage(
+        message_id="m2",
+        content=(TextContent(text="辛苦了。我们可以慢慢来。"),),
+        finish_reason="stop",
+    ),
+    UserMessage(
+        message_id="m3",
+        content=(TextContent(text="我只想花五分钟放松一下，你建议我做什么？"),),
+    ),
 )
 
 
@@ -44,7 +57,7 @@ def main() -> int:
     try:
         with OpenAI(base_url=args.base_url, timeout=30, max_retries=0) as client:
             reply = run_turn(
-                ROLE_INSTRUCTIONS,
+                SOUL,
                 MESSAGES,
                 model=OpenAIChatModel(client, args.model),
                 record_trace=save_trace,
@@ -56,7 +69,7 @@ def main() -> int:
         print(f"Harness smoke failed ({type(error).__name__}).", file=sys.stderr)
         return 1
 
-    print(reply.text)
+    print(message_text(reply))
     return 0
 
 

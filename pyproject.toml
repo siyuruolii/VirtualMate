@@ -2,7 +2,10 @@
 name = "virtualmate"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["openai>=2,<3"]
+dependencies = [
+    "openai>=2,<3",
+    "pydantic>=2,<3",
+]
 
 [dependency-groups]
 dev = ["import-linter>=2,<3", "mypy>=1,<3", "ruff>=0.14,<1"]
@@ -40,19 +43,19 @@ allowed_importers = ["virtualmate.agent"]
 [[tool.importlinter.contracts]]
 name = "Business modules are independent of Agent runtime"
 type = "forbidden"
-source_modules = ["virtualmate.roles", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.storage"]
+source_modules = ["virtualmate.roles", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.messages", "virtualmate.storage"]
 forbidden_modules = ["virtualmate.agent", "virtualmate.application", "virtualmate.desktop", "virtualmate.adapters"]
 
 [[tool.importlinter.contracts]]
 name = "Role callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.roles.repository"]
+protected_modules = ["virtualmate.roles.repository", "virtualmate.roles.models"]
 allowed_importers = ["virtualmate.roles"]
 
 [[tool.importlinter.contracts]]
 name = "Conversation callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.conversations.repository"]
+protected_modules = ["virtualmate.conversations.repository", "virtualmate.conversations.models"]
 allowed_importers = ["virtualmate.conversations"]
 
 [[tool.importlinter.contracts]]
@@ -64,5 +67,24 @@ allowed_importers = ["virtualmate.application"]
 [[tool.importlinter.contracts]]
 name = "Role memory callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.role_memory.repository"]
+protected_modules = ["virtualmate.role_memory.repository", "virtualmate.role_memory.models"]
 allowed_importers = ["virtualmate.role_memory"]
+
+
+[[tool.importlinter.contracts]]
+name = "Message callers use its public interface"
+type = "protected"
+protected_modules = ["virtualmate.messages.models"]
+allowed_importers = ["virtualmate.messages"]
+
+[[tool.importlinter.contracts]]
+name = "Desktop protocol callers use the desktop entry point"
+type = "protected"
+protected_modules = ["virtualmate.desktop.protocol"]
+allowed_importers = ["virtualmate.desktop"]
+
+[[tool.importlinter.contracts]]
+name = "Domain models are independent of persistence"
+type = "forbidden"
+source_modules = ["virtualmate.roles.models", "virtualmate.role_memory.models", "virtualmate.conversations.models", "virtualmate.messages.models"]
+forbidden_modules = ["virtualmate.roles.repository", "virtualmate.role_memory.repository", "virtualmate.conversations.repository", "virtualmate.storage", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]

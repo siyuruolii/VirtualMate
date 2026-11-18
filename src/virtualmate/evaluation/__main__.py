@@ -49,7 +49,7 @@ def main() -> int:
         results.append(result)
         print(f"{case_id}: {result['status']}", flush=True)
         report = {
-            "suite_version": "manual-memory/v2",
+            "suite_version": "manual-memory/v3",
             "role_prompt_version": "warm-role/v1",
             "memory_prompt_version": "manual-memory/v1",
             "probe_version": "memory-probe/v1",
