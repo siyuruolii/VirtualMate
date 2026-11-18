@@ -36,4 +36,4 @@ virtualmate/
 - 首批实现的架构检查应拦截 `agent/` 直接导入角色、对话、角色记忆的业务实现或数据库代码，也应拦截业务模块导入 Agent 运行时及跨模块导入私有实现。
 - 首批实现提供本地与 CI 共用的验证入口，运行格式检查、lint、测试和架构检查。入口随首批代码落地后记录在这里。
 
-当前验证入口为 `uv run --locked python scripts/verify.py`。架构检查已约束 Agent 对适配器、运行入口、OpenAI SDK 和 SQLite 的导入，后续业务模块落地时扩展契约。
+当前验证入口为 `uv run --locked python scripts/verify.py`。架构检查已约束 Agent 对适配器、运行入口、OpenAI SDK 和 SQLite 的导入，并要求包外调用方使用 Agent 的公开入口。后续业务模块落地时扩展契约。

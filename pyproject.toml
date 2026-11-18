@@ -25,3 +25,9 @@ name = "Agent runtime depends on injected interfaces"
 type = "forbidden"
 source_modules = ["virtualmate.agent"]
 forbidden_modules = ["virtualmate.adapters", "virtualmate.smoke", "openai", "sqlite3"]
+
+[[tool.importlinter.contracts]]
+name = "Agent callers use its public interface"
+type = "protected"
+protected_modules = ["virtualmate.agent.harness", "virtualmate.agent.loop", "virtualmate.agent.trace"]
+allowed_importers = ["virtualmate.agent"]
