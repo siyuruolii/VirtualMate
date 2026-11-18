@@ -12,6 +12,8 @@ const methods = new Set([
   "chat.send",
   "memories.list",
   "memories.add",
+  "memories.update",
+  "memories.delete",
 ]);
 let backend;
 let quitting = false;

@@ -75,7 +75,10 @@ test(
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
       const saved = page.getByRole("list", { name: "已保存的记忆" });
       assert.equal(await saved.getByRole("listitem").count(), 1);
-      assert.equal(await saved.textContent(), "我喜欢无糖咖啡");
+      assert.equal(
+        await saved.locator(".memory-text").textContent(),
+        "我喜欢无糖咖啡",
+      );
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await page
         .getByRole("button", { name: "新对话", exact: true })

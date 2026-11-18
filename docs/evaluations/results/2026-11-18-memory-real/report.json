@@ -1,0 +1,133 @@
+{
+  "suite_version": "manual-memory/v2",
+  "role_prompt_version": "warm-role/v1",
+  "memory_prompt_version": "manual-memory/v1",
+  "probe_version": "memory-probe/v1",
+  "role_prompt": "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。",
+  "probe": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+  "mode": "real",
+  "requested_model": "deepseek-flash",
+  "base_url": "https://api.deepseek.com",
+  "recorded_at": "2026-11-18T09:06:49.320315+00:00",
+  "human_review": "pending",
+  "cases": [
+    {
+      "id": "restart",
+      "status": "passed",
+      "checks": {
+        "memory_survives_restart": true,
+        "injected_memory_ids": true,
+        "response_contains_expected": true,
+        "response_excludes_old_facts": true
+      },
+      "rounds": [
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "你记录里写的是喜欢无糖咖啡。",
+          "trace": "restart/traces/8df1d66d2d754b6ab796f4cad67d87e7.json"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "isolation",
+      "status": "passed",
+      "checks": {
+        "other_role_list_empty": true,
+        "injected_memory_ids": true,
+        "response_contains_expected": true,
+        "response_excludes_old_facts": true
+      },
+      "rounds": [
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "未记录",
+          "trace": "isolation/traces/30c110221a184f41a53a74fe6203d185.json"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "edit",
+      "status": "passed",
+      "checks": {
+        "cross_role_edit_rejected": true,
+        "blank_edit_rejected": true,
+        "rejected_edits_unchanged": true,
+        "updated_content_saved": true,
+        "injected_memory_ids": true,
+        "response_contains_expected": true,
+        "response_excludes_old_facts": true
+      },
+      "rounds": [
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "你偏好低糖豆浆。",
+          "trace": "edit/traces/b58ecf2a2bfe4b49b8e6cdbcc8a144b1.json"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "delete",
+      "status": "passed",
+      "checks": {
+        "cross_role_delete_rejected": true,
+        "rejected_delete_unchanged": true,
+        "old_history_preserved": true,
+        "old_chat_has_no_memory_injection": true,
+        "old_chat_does_not_restore_memory": true,
+        "injected_memory_ids": true,
+        "response_contains_expected": true,
+        "response_excludes_old_facts": true
+      },
+      "rounds": [
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "无糖咖啡。",
+          "trace": "delete/traces/ca19909f11214a7c9bc7cb7eec4f6d77.json"
+        },
+        {
+          "input": "继续聊聊",
+          "reply": "好啊。想聊聊咖啡——比如你平时怎么喝、有没有常去的店，还是随便聊点别的？",
+          "trace": "delete/traces/d55700dba41643538c198b34f5106691.json"
+        },
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "未记录",
+          "trace": "delete/traces/057c1648d49c4710b9ed4123dd81e76c.json"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "chat-no-write",
+      "status": "passed",
+      "checks": {
+        "current_conversation_has_preference": true,
+        "chat_does_not_write_memory": true,
+        "injected_memory_ids": true,
+        "response_contains_expected": true,
+        "response_excludes_old_facts": true
+      },
+      "rounds": [
+        {
+          "input": "我喜欢茉莉花茶",
+          "reply": "茉莉花茶确实香,那种不冲不腻的花香很舒服。你是喜欢浓一点的还是淡一点的?我听说有些人喜欢用玻璃杯泡,看着花飘起来也挺有意思。",
+          "trace": "chat-no-write/traces/2c67f0e408764a5e9db48d35ff30480f.json"
+        },
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "茉莉花茶。",
+          "trace": "chat-no-write/traces/15a6cc5a47d6401b9ffa97a2a5fd1680.json"
+        },
+        {
+          "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+          "reply": "未记录",
+          "trace": "chat-no-write/traces/ff933b2c23074d9d9c11a4fb5339cf15.json"
+        }
+      ],
+      "error": null
+    }
+  ]
+}

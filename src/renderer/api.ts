@@ -33,6 +33,17 @@ declare global {
 
 // Only this transport boundary converts responses to the protocol's documented shapes.
 export const api = {
+  deleteMemory: (role_id: string, memory_id: string) =>
+    window.virtualmate.call("memories.delete", {
+      role_id,
+      memory_id,
+    }) as Promise<null>,
+  updateMemory: (role_id: string, memory_id: string, text: string) =>
+    window.virtualmate.call("memories.update", {
+      role_id,
+      memory_id,
+      text,
+    }) as Promise<RoleMemory>,
   memories: (role_id: string) =>
     window.virtualmate.call("memories.list", { role_id }) as Promise<
       RoleMemory[]

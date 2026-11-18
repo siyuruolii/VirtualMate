@@ -40,8 +40,8 @@ src/virtualmate/
 
 当前验证入口为 `uv run --locked python scripts/verify.py`。架构检查已约束 Agent 对适配器、运行入口、OpenAI SDK 和 SQLite 的导入，并要求包外调用方使用 Agent 的公开入口。后续业务模块落地时扩展契约。
 
-桌面实现已接入 SQLite 存储、角色、对话、角色记忆和应用协调层，七条导入契约覆盖当前模块。`role_memory/` 的公开接口负责手动添加、按角色查看与持久化，当前尚未实现编辑与删除。`application/chat.py` 每轮读取当前角色的记忆，转换为 Agent 的 `Memory(id, text)` 输入；`agent/memory/context.py` 将记忆组织为带说明的 JSON 数据段，Harness 在角色设定后附加该段，loop 保持无状态。当前完整注入该角色的全部记忆，后续需要筛选或压缩时另行评估。
+桌面实现已接入 SQLite 存储、角色、对话、角色记忆和应用协调层，七条导入契约覆盖当前模块。`role_memory/` 的公开接口负责手动添加、按角色查看、编辑、删除与持久化；修改和删除同时限定角色 ID 与记忆 ID，更新保留原记忆 ID，删除只移除记忆行。`application/chat.py` 每轮读取当前角色的记忆，转换为 Agent 的 `Memory(id, text)` 输入；`agent/memory/context.py` 将记忆组织为带说明的 JSON 数据段，Harness 在角色设定后附加该段，loop 保持无状态。当前完整注入该角色的全部记忆，后续需要筛选或压缩时另行评估。
 
-记忆存于同一个 SQLite 文件中的 `role_memories` 表，以外键归属角色。启动时使用 `CREATE TABLE IF NOT EXISTS` 增量创建表与索引，既有角色和聊天记录继续保留。只有手动添加接口写入记忆，聊天路径仅查询。trace 的 `memory_ids` 对应实际交给模型的记忆，正文不进入 trace。
+记忆存于同一个 SQLite 文件中的 `role_memories` 表，以外键归属角色。启动时使用 `CREATE TABLE IF NOT EXISTS` 增量创建表与索引，既有角色和聊天记录继续保留。只有手动管理接口更改记忆，聊天路径仅查询。trace 的 `memory_ids` 对应实际交给模型的记忆，正文不进入 trace。
 
-桌面进程协议只暴露角色、对话、聊天与手动添加、查看记忆的允许操作。运行与测试方式见[桌面指南](desktop.md)，持久化及生命周期决策见 [ADR 0004](adr/0004-sqlite-and-desktop-process.md)。
+桌面进程协议只暴露角色、对话、聊天与手动管理记忆的允许操作。`evaluation/` 从该正常应用入口执行合成用例，负责评估数据与报告，不参与日常运行。运行与测试方式见[桌面指南](desktop.md)，持久化及生命周期决策见 [ADR 0004](adr/0004-sqlite-and-desktop-process.md)。

@@ -40,3 +40,11 @@
 .memory-panel .form-actions {
   margin-top: 14px;
 }
+.memory-delete p {
+  color: #6c7489;
+  font-size: 13px;
+  white-space: normal;
+}
+.danger {
+  background: #9b4254;
+}

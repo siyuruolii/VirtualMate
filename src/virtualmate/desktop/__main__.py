@@ -81,6 +81,15 @@ def main() -> None:
             case "memories.add":
                 roles.get(params["role_id"])
                 return asdict(memories.add(params["role_id"], params["text"]))
+            case "memories.update":
+                return asdict(
+                    memories.update(
+                        params["role_id"], params["memory_id"], params["text"]
+                    )
+                )
+            case "memories.delete":
+                memories.delete(params["role_id"], params["memory_id"])
+                return None
             case _:
                 raise ValueError("未知操作。")
 

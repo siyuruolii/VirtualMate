@@ -1,17 +1,22 @@
 import { useState, type FormEvent } from "react";
 import type { Role, RoleMemory } from "../api";
 import "./memory.css";
+import { MemoryItem } from "./MemoryItem";
 
 export function MemoryPanel({
   role,
   memories,
   busy,
   onAdd,
+  onUpdate,
+  onDelete,
 }: {
   role: Role;
   memories: RoleMemory[];
   busy: boolean;
   onAdd: (text: string) => Promise<boolean>;
+  onUpdate: (id: string, text: string) => Promise<boolean>;
+  onDelete: (id: string) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
   async function add(event: FormEvent) {
@@ -33,7 +38,13 @@ export function MemoryPanel({
       {memories.length ? (
         <ul className="memory-list" aria-label="已保存的记忆">
           {memories.map((memory) => (
-            <li key={memory.id}>{memory.text}</li>
+            <MemoryItem
+              key={memory.id}
+              memory={memory}
+              busy={busy}
+              onUpdate={onUpdate}
+              onDelete={onDelete}
+            />
           ))}
         </ul>
       ) : (

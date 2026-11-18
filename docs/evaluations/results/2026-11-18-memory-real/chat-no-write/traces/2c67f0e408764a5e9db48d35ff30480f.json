@@ -1,0 +1,27 @@
+{
+  "run_id": "2c67f0e408764a5e9db48d35ff30480f",
+  "message_ids": [
+    "8daadfd0e5f941f587abe434eae530f5"
+  ],
+  "stages": [
+    {
+      "name": "context",
+      "status": "ok",
+      "elapsed_ms": 0.017099999240599573
+    },
+    {
+      "name": "model",
+      "status": "ok",
+      "elapsed_ms": 6332.073699999455
+    },
+    {
+      "name": "persistence",
+      "status": "ok",
+      "elapsed_ms": 14.467000000877306
+    }
+  ],
+  "model": "deepseek-flash",
+  "input_tokens": 53,
+  "output_tokens": 77,
+  "memory_ids": []
+}

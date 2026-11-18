@@ -216,6 +216,18 @@ export function App() {
             role={role}
             memories={memories}
             busy={busy}
+            onUpdate={(id, text) =>
+              perform(async () => {
+                await api.updateMemory(role.id, id, text);
+                setMemories(await api.memories(role.id));
+              })
+            }
+            onDelete={(id) =>
+              perform(async () => {
+                await api.deleteMemory(role.id, id);
+                setMemories(await api.memories(role.id));
+              })
+            }
             onAdd={(text) =>
               perform(async () => {
                 await api.addMemory(role.id, text);

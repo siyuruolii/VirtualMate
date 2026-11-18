@@ -34,3 +34,25 @@ class RoleMemories:
                 (role_id,),
             )
         ]
+
+    def update(self, role_id: str, memory_id: str, text: str) -> RoleMemory:
+        text = text.strip()
+        if not text:
+            raise ValueError("请填写记忆内容。")
+        with self.connection:
+            changed = self.connection.execute(
+                "UPDATE role_memories SET text = ? WHERE id = ? AND role_id = ?",
+                (text, memory_id, role_id),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("该角色的记忆不存在。")
+        return RoleMemory(memory_id, role_id, text)
+
+    def delete(self, role_id: str, memory_id: str) -> None:
+        with self.connection:
+            changed = self.connection.execute(
+                "DELETE FROM role_memories WHERE id = ? AND role_id = ?",
+                (memory_id, role_id),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("该角色的记忆不存在。")
