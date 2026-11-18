@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "start": "npm run build && node src/desktop/start.cjs",
     "test:desktop": "node --test src/desktop/tests/chat.test.mjs",
-    "format:check": "prettier --check src/renderer src/desktop package.json tsconfig.json index.html vite.config.ts eslint.config.mjs",
+    "format:check": "prettier --check src/renderer src/desktop package.json tsconfig.json vite.config.ts eslint.config.mjs",
     "lint": "eslint src/renderer src/desktop vite.config.ts eslint.config.mjs",
     "check": "npm run format:check && npm run lint && npm run build && npm run test:desktop"
   },

@@ -69,7 +69,11 @@ class Backend {
   }
 
   async close() {
-    if (this.process.exitCode !== null || this.process.signalCode !== null)
+    if (
+      !this.process.pid ||
+      this.process.exitCode !== null ||
+      this.process.signalCode !== null
+    )
       return;
     await new Promise((resolve) => {
       const timeout = setTimeout(() => this.process.kill(), 2000);
