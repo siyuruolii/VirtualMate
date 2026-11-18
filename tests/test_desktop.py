@@ -13,22 +13,38 @@ def session(
 ) -> list[dict[str, Any]]:
     environment = {**os.environ, "VIRTUALMATE_MODEL_MODE": mode}
     environment.pop("OPENAI_API_KEY", None)
-    process = subprocess.run(
+    with subprocess.Popen(
         [sys.executable, "-m", "virtualmate.desktop", "--data-dir", directory],
-        input="".join(
-            json.dumps({"id": index, **command}) + "\n"
-            for index, command in enumerate(commands)
-        ),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         env=environment,
-        check=True,
-        timeout=30,
-    )
-    responses = [json.loads(line) for line in process.stdout.splitlines()]
-    assert [response["id"] for response in responses] == list(range(len(commands)))
-    return responses
+    ) as process:
+        assert process.stdin and process.stdout
+        responses: list[dict[str, Any]] = []
+        try:
+            for index, request in enumerate(commands):
+                process.stdin.write(json.dumps({"id": index, **request}) + "\n")
+                process.stdin.flush()
+                response = json.loads(process.stdout.readline())
+                assert response["id"] == index
+                responses.append(response)
+                if request["method"] != "chat.send" or "error" in response:
+                    continue
+                run_id = response["result"]
+                reply = None
+                while True:
+                    event = json.loads(process.stdout.readline())["update"]["event"]
+                    assert event["run_id"] == run_id
+                    if event["type"] == "message_ended":
+                        reply = event["message"]
+                    if event["type"] == "run_ended":
+                        response.update(reply=reply, terminal=event)
+                        break
+        finally:
+            process.stdin.close()
+        return responses
 
 
 def command(method: str, **params: Any) -> dict[str, Any]:
@@ -51,10 +67,10 @@ class DesktopTest(unittest.TestCase):
                 directory,
                 command("chat.send", role_id=role_id, text="  先保存我\n"),
                 mode="fixture-error",
-            )[0]["result"]
+            )[0]
             self.assertIsNone(failed["reply"])
-            self.assertTrue(failed["error"])
-            self.assertNotIn("private provider response", failed["error"])
+            self.assertTrue(failed["terminal"]["error"])
+            self.assertNotIn("private provider response", failed["terminal"]["error"])
             history = call("messages.list", role_id=role_id)
             self.assertEqual(len(history), 1)
             self.assertEqual(
@@ -65,7 +81,9 @@ class DesktopTest(unittest.TestCase):
                 history[0]["entry_id"], history[0]["message"]["message_id"]
             )
 
-            reply = call("chat.send", role_id=role_id, text="继续聊")["reply"]
+            reply = session(
+                directory, command("chat.send", role_id=role_id, text="继续聊")
+            )[0]["reply"]
             restored = call("messages.list", role_id=role_id)
             self.assertEqual(restored[0], history[0])
             self.assertEqual([item["position"] for item in restored], [1, 2, 3])

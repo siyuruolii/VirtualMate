@@ -58,7 +58,9 @@ test(
       await page.screenshot({ path: "test-results/desktop-memory.png" });
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       const send = async (text) => {
-        const replies = page.locator(".message.assistant");
+        const replies = page.locator(
+          ".message.assistant:not([data-streaming])",
+        );
         const previousCount = await replies.count();
         await page.getByLabel("消息", { exact: true }).fill(text);
         await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -207,14 +209,17 @@ test(
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
         .getByRole("alert")
-        .filter({ hasText: "消息已保存，模型回复失败" })
+        .filter({ hasText: "模型回复失败" })
         .waitFor();
       assert.equal(
         await page.getByLabel("消息", { exact: true }).inputValue(),
         "",
       );
       await page.locator(".message.user").getByText("请保留这段输入").waitFor();
-      assert.equal(await page.locator(".message.assistant").count(), 3);
+      assert.equal(
+        await page.locator(".message.assistant:not([data-streaming])").count(),
+        3,
+      );
       assert.deepEqual(errors, []);
     } finally {
       if (application) await application.close();

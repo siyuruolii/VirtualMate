@@ -2,7 +2,7 @@
 
 ## 最小 Harness 的运行命令
 
-本地与 CI 验证使用 `uv run --locked python scripts/verify.py`。真实模型使用环境变量 `OPENAI_API_KEY` 配置凭据，再运行 `uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url https://api.deepseek.com`。当前固定合成案例为 `role-chat/v2`，角色提示词为 `warm-role/v1`，默认轨迹输出到被 Git 忽略的本地目录。模型适配器通过 OpenAI SDK 的 Chat Completions 接口调用兼容服务。
+本地与 CI 验证使用 `uv run --locked python scripts/verify.py`。真实模型使用环境变量 `OPENAI_API_KEY` 配置凭据，再运行 `uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url https://api.deepseek.com`。当前固定合成案例为 `role-chat/v3`，角色提示词为 `warm-role/v1`，默认轨迹输出到被 Git 忽略的本地目录。模型适配器通过 OpenAI SDK 的 Chat Completions 接口调用兼容服务。v3 使用异步事件接口，v2 对应同步模型提交 `c77244e`。
 
 2026-11-18 在 `role-chat/v1` 上运行了一次真实模型，模型返回 `deepseek-flash`，输入 79 token，输出 124 token，模型阶段约 5095 毫秒。运行标识为 `b863c3495b274971b7ec4b0c89d7dd63`，本机对应轨迹为 `.virtualmate/traces/b863c3495b274971b7ec4b0c89d7dd63.json`。上下文和模型阶段均成功，轨迹仅含元数据。
 
@@ -39,6 +39,8 @@ CI 使用替代模型验证链路和状态。真实模型单独运行并报告�
 2026-11-18，#5 已补齐编辑与删除回归，五类案例从正常应用协议入口用替代模型验证通过，并单独运行 `deepseek-flash` 真实模型，5/5 案例通过自动初筛。案例定义、运行方式和判定边界见[完整评估 v2](evaluations/manual-memory-v2.md)；逐例回复、模型/提示词版本与 trace 见[真实模型结果](evaluations/results/2026-11-18-memory-real/result.md)。角色语气及回答质量的人工评审仍待项目负责人完成。
 
 持续角色聊天接入后，当前评估使用[手动记忆 v3](evaluations/manual-memory-v3.md)，按持续历史语义判定。上表和两份旧报告对应原先同角色可以开启多个对话的版本。
+
+流式运行的单独验收见[可中断的桌面流式运行 v1](evaluations/streaming-v1.md)。
 
 ## 长对话上下文压缩
 

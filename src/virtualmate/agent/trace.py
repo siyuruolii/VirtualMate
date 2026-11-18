@@ -5,7 +5,7 @@ from typing import Literal
 @dataclass(frozen=True)
 class Stage:
     name: str
-    status: Literal["ok", "error"]
+    status: Literal["ok", "error", "cancelled"]
     elapsed_ms: float
 
 

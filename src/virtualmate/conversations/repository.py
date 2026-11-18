@@ -44,19 +44,29 @@ class Conversations:
             )
         ]
 
-    def append(self, conversation_id: str, message: Message) -> None:
+    def append(self, conversation_id: str, message: Message) -> MessageEntry:
+        entry_id = uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
         with self.connection:
-            self.connection.execute(
+            row = self.connection.execute(
                 """INSERT INTO message_entries
                    (entry_id, conversation_id, position, created_at, message_id, message)
                    SELECT ?, ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?
-                   FROM message_entries WHERE conversation_id = ?""",
+                   FROM message_entries WHERE conversation_id = ?
+                   RETURNING position""",
                 (
-                    uuid4().hex,
+                    entry_id,
                     conversation_id,
-                    datetime.now(UTC).isoformat(),
+                    created_at,
                     message.message_id,
                     message.model_dump_json(),
                     conversation_id,
                 ),
-            )
+            ).fetchone()
+        return MessageEntry(
+            entry_id=entry_id,
+            conversation_id=conversation_id,
+            position=row["position"],
+            created_at=created_at,
+            message=message,
+        )

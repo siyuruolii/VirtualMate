@@ -1,13 +1,20 @@
 import { useEffect, useState } from "react";
-import { api, type MessageEntry, type Role, type RoleMemory } from "./api";
+import { api, type Role, type RoleMemory } from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
+import {
+  acceptRun,
+  applyUpdate,
+  emptyChat,
+  mergeEntries,
+  type ChatState,
+} from "./chat/state";
 import { MemoryPanel } from "./role-memory/MemoryPanel";
 import { RoleForm } from "./roles/RoleForm";
 
 export function App() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [role, setRole] = useState<Role>();
-  const [messages, setMessages] = useState<MessageEntry[]>([]);
+  const [chats, setChats] = useState<Record<string, ChatState>>({});
   const [creating, setCreating] = useState(false);
   const [showMemories, setShowMemories] = useState(false);
   const [memories, setMemories] = useState<RoleMemory[]>([]);
@@ -15,9 +22,19 @@ export function App() {
   const [error, setError] = useState("");
 
   async function selectRole(selected: Role) {
-    const history = await api.messages(selected.id);
+    const history = await api.history(selected.id);
     setRole(selected);
-    setMessages(history);
+    setChats((current) => {
+      const chat = current[selected.id] ?? emptyChat;
+      return {
+        ...current,
+        [selected.id]: {
+          ...chat,
+          entries: mergeEntries(chat.entries, history.entries),
+          recovery: chat.lastRunId ? chat.recovery : history.recovery,
+        },
+      };
+    });
     setCreating(false);
     setShowMemories(false);
     setMemories([]);
@@ -43,23 +60,61 @@ export function App() {
     }
   }
   useEffect(() => {
+    const unsubscribe = window.virtualmate.onChatUpdate((update) => {
+      setChats((current) => ({
+        ...current,
+        [update.role_id]: applyUpdate(
+          current[update.role_id] ?? emptyChat,
+          update,
+        ),
+      }));
+    });
+    const unsubscribeFailure = window.virtualmate.onBackendFailure(
+      (message) => {
+        setError(message);
+        setChats((current) =>
+          Object.fromEntries(
+            Object.entries(current).map(([id, chat]) => [
+              id,
+              {
+                entries: chat.entries,
+                lastRunId: chat.lastRunId,
+                lastSequence: chat.lastSequence,
+              },
+            ]),
+          ),
+        );
+      },
+    );
     void perform(async () => {
       const items = await api.roles();
       setRoles(items);
       if (items[0]) await selectRole(items[0]);
     });
+    return () => {
+      unsubscribe();
+      unsubscribeFailure();
+    };
   }, []);
 
-  async function send(text: string) {
-    return perform(async () => {
-      if (!role) return;
-      const result = await api.send(role.id, text);
-      try {
-        setMessages(await api.messages(role.id));
-        setError([result.error, result.warning].filter(Boolean).join(" "));
-      } catch {
-        setError("消息已保存，聊天记录暂时无法读取。请重新选择角色。");
-      }
+  const chat = (role && chats[role.id]) || emptyChat;
+  const notice = error || (!creating && !showMemories ? chat.notice : "");
+
+  function recordAcceptedRun(roleId: string, runId: string) {
+    setChats((current) => ({
+      ...current,
+      [roleId]: acceptRun(current[roleId] ?? emptyChat, runId),
+    }));
+  }
+
+  function setStopping(roleId: string, runId: string, stopping: boolean) {
+    setChats((current) => {
+      const selected = current[roleId];
+      if (selected?.run?.id !== runId) return current;
+      return {
+        ...current,
+        [roleId]: { ...selected, run: { ...selected.run, stopping } },
+      };
     });
   }
   return (
@@ -131,9 +186,9 @@ export function App() {
             </div>
           )}
         </header>
-        {error && (
+        {notice && (
           <div className="error" role="alert">
-            {error}
+            {notice}
           </div>
         )}
         {creating ? (
@@ -177,9 +232,26 @@ export function App() {
           <ChatPanel
             key={role.id}
             role={role}
-            messages={messages}
+            chat={chat}
             busy={busy}
-            onSend={send}
+            onSend={(text) =>
+              perform(async () => {
+                recordAcceptedRun(role.id, await api.send(role.id, text));
+              })
+            }
+            onRecover={(action) =>
+              void perform(async () => {
+                recordAcceptedRun(role.id, await api.recover(role.id, action));
+              })
+            }
+            onStop={(id) => {
+              setStopping(role.id, id, true);
+              void perform(async () => {
+                await api.stop(id);
+              }).then((success) => {
+                if (!success) setStopping(role.id, id, false);
+              });
+            }}
           />
         ) : (
           <section className="welcome">

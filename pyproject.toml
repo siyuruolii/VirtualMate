@@ -37,7 +37,7 @@ forbidden_modules = ["virtualmate.adapters", "virtualmate.smoke", "virtualmate.d
 [[tool.importlinter.contracts]]
 name = "Agent callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.agent.harness", "virtualmate.agent.loop", "virtualmate.agent.trace", "virtualmate.agent.memory"]
+protected_modules = ["virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.loop", "virtualmate.agent.trace", "virtualmate.agent.memory"]
 allowed_importers = ["virtualmate.agent"]
 
 [[tool.importlinter.contracts]]

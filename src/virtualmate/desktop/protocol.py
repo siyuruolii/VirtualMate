@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from virtualmate.application import SendResult
+from virtualmate.application import ChatHistory, ChatUpdate
 from virtualmate.conversations import MessageEntry
 from virtualmate.messages import UserText
 from virtualmate.role_memory import MemoryText, RoleMemory
@@ -38,13 +38,21 @@ class UpdateMemory(DeleteMemory):
     text: MemoryText
 
 
+class StopRun(Params):
+    run_id: str
+
+
 class Request(Params):
     id: int
     method: Literal[
         "roles.list",
         "roles.create",
         "messages.list",
+        "chat.history",
         "chat.send",
+        "chat.continue",
+        "chat.retry",
+        "chat.stop",
         "memories.list",
         "memories.add",
         "memories.update",
@@ -56,7 +64,8 @@ class Request(Params):
 type Result = (
     Role
     | RoleMemory
-    | SendResult
+    | str
+    | ChatHistory
     | list[Role]
     | list[RoleMemory]
     | list[MessageEntry]
@@ -72,3 +81,7 @@ class Success(Params):
 class Failure(Params):
     id: int | None
     error: str
+
+
+class Notification(Params):
+    update: ChatUpdate

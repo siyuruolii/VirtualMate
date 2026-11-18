@@ -3,8 +3,9 @@ const { createInterface } = require("node:readline");
 const path = require("node:path");
 
 class Backend {
-  constructor(root, dataDir) {
+  constructor(root, dataDir, onUpdate, onFailure) {
     this.nextId = 0;
+    this.onFailure = onFailure;
     this.pending = new Map();
     this.stopped = false;
     const python = path.join(
@@ -26,6 +27,10 @@ class Backend {
     createInterface({ input: this.process.stdout }).on("line", (line) => {
       try {
         const response = JSON.parse(line);
+        if (response.update) {
+          onUpdate(response.update);
+          return;
+        }
         const pending = this.pending.get(response.id);
         if (!pending) return;
         clearTimeout(pending.timeout);
@@ -46,6 +51,7 @@ class Backend {
   }
 
   fail(message) {
+    if (this.stopped) return;
     this.stopped = true;
     this.failure = message;
     for (const pending of this.pending.values()) {
@@ -53,6 +59,7 @@ class Backend {
       pending.reject(new Error(message));
     }
     this.pending.clear();
+    this.onFailure(message);
   }
 
   call(method, params) {
@@ -76,7 +83,7 @@ class Backend {
     )
       return;
     await new Promise((resolve) => {
-      const timeout = setTimeout(() => this.process.kill(), 2000);
+      const timeout = setTimeout(() => this.process.kill(), 8000);
       this.process.once("exit", () => {
         clearTimeout(timeout);
         resolve();

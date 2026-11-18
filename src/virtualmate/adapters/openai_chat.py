@@ -1,13 +1,20 @@
 import json
-from uuid import uuid4
+from collections.abc import AsyncGenerator
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 from openai.types.chat import (
     ChatCompletionMessageParam,
     ChatCompletionMessageToolCallParam,
 )
 
-from virtualmate.agent import ModelInput
+from virtualmate.agent import (
+    ModelCompleted,
+    ModelDelta,
+    ModelError,
+    ModelEvent,
+    ModelInput,
+    ModelStarted,
+)
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
@@ -43,47 +50,54 @@ def to_provider_message(
 
 
 class OpenAIChatModel:
-    def __init__(self, client: OpenAI, model: str) -> None:
+    def __init__(self, client: AsyncOpenAI | None, model: str) -> None:
         self.client = client
         self.model = model
 
-    def reply(self, request: ModelInput) -> AssistantMessage:
+    async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
+        if self.client is None:
+            yield ModelError()
+            return
         messages: list[ChatCompletionMessageParam] = [
             {"role": "system", "content": request.instructions},
             *(to_provider_message(message) for message in request.messages),
         ]
-        completion = self.client.chat.completions.create(
-            model=self.model, messages=messages
-        )
-        if not completion.choices:
-            raise ValueError("The model returned no choices.")
-
-        choice = completion.choices[0]
-        if choice.finish_reason == "function_call" or choice.message.function_call:
-            raise ValueError("Legacy function calls have no tool call identifier.")
-        content: list[TextContent | ToolCallContent] = []
-        if choice.message.content:
-            content.append(TextContent(text=choice.message.content))
-        for call in choice.message.tool_calls or ():
-            if call.type != "function":
-                raise ValueError("Unsupported model tool call type.")
-            content.append(
-                ToolCallContent(
-                    tool_call_id=call.id,
-                    name=call.function.name,
-                    arguments=json.loads(call.function.arguments),
+        try:
+            async with self.client.chat.completions.stream(
+                model=self.model,
+                messages=messages,
+                stream_options={"include_usage": True},
+            ) as stream:
+                started = False
+                async for event in stream:
+                    if event.type == "chunk" and not started:
+                        started = True
+                        yield ModelStarted(model=event.chunk.model)
+                    elif event.type == "content.delta":
+                        yield ModelDelta(delta=TextContent(text=event.delta))
+                completion = await stream.get_final_completion()
+            choice = completion.choices[0]
+            if choice.finish_reason == "function_call" or choice.message.function_call:
+                raise ValueError("Legacy function calls have no tool call identifier.")
+            for call in choice.message.tool_calls or ():
+                if call.type != "function":
+                    raise ValueError("Unsupported model tool call type.")
+                yield ModelDelta(
+                    delta=ToolCallContent(
+                        tool_call_id=call.id,
+                        name=call.function.name,
+                        arguments=json.loads(call.function.arguments),
+                    )
                 )
+            usage = completion.usage
+            yield ModelCompleted(
+                finish_reason=choice.finish_reason,
+                usage=Usage(
+                    input_tokens=usage.prompt_tokens,
+                    output_tokens=usage.completion_tokens,
+                )
+                if usage
+                else None,
             )
-
-        usage = completion.usage
-        return AssistantMessage(
-            message_id=uuid4().hex,
-            content=tuple(content),
-            model=completion.model,
-            usage=Usage(
-                input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens
-            )
-            if usage
-            else None,
-            finish_reason=choice.finish_reason,
-        )
+        except Exception:
+            yield ModelError()

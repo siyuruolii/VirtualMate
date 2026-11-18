@@ -10,6 +10,7 @@ type ToolCallContent = {
   name: string;
   arguments: Record<string, unknown>;
 };
+export type Content = TextContent | ToolCallContent;
 export type Message =
   | { message_id: string; role: "user"; content: TextContent[] }
   | {
@@ -48,6 +49,31 @@ export interface RoleMemory {
   text: string;
 }
 
+type AgentEvent = { run_id: string } & (
+  | { type: "run_started" }
+  | { type: "message_started"; message_id: string }
+  | { type: "message_updated"; message_id: string; delta: Content }
+  | {
+      type: "message_ended";
+      message_id: string;
+      message: Extract<Message, { role: "assistant" }>;
+    }
+  | {
+      type: "run_ended";
+      status: "ok" | "error" | "cancelled";
+      error: string | null;
+      warning: string | null;
+    }
+);
+
+export interface ChatUpdate {
+  role_id: string;
+  sequence: number;
+  event: AgentEvent;
+  entry: MessageEntry | null;
+  recovery: "continue" | "retry" | null;
+}
+
 declare global {
   interface Window {
     virtualmate: {
@@ -55,6 +81,8 @@ declare global {
         method: string,
         params?: Record<string, string>,
       ) => Promise<unknown>;
+      onChatUpdate: (listener: (update: ChatUpdate) => void) => () => void;
+      onBackendFailure: (listener: (message: string) => void) => () => void;
     };
   }
 }
@@ -84,14 +112,15 @@ export const api = {
   roles: () => window.virtualmate.call("roles.list") as Promise<Role[]>,
   createRole: (name: string, soul: string) =>
     window.virtualmate.call("roles.create", { name, soul }) as Promise<Role>,
-  messages: (role_id: string) =>
-    window.virtualmate.call("messages.list", { role_id }) as Promise<
-      MessageEntry[]
-    >,
-  send: (role_id: string, text: string) =>
-    window.virtualmate.call("chat.send", { role_id, text }) as Promise<{
-      reply: Extract<Message, { role: "assistant" }> | null;
-      error: string | null;
-      warning: string | null;
+  history: (role_id: string) =>
+    window.virtualmate.call("chat.history", { role_id }) as Promise<{
+      entries: MessageEntry[];
+      recovery: ChatUpdate["recovery"];
     }>,
+  send: (role_id: string, text: string) =>
+    window.virtualmate.call("chat.send", { role_id, text }) as Promise<string>,
+  recover: (role_id: string, action: "continue" | "retry") =>
+    window.virtualmate.call(`chat.${action}`, { role_id }) as Promise<string>,
+  stop: (run_id: string) =>
+    window.virtualmate.call("chat.stop", { run_id }) as Promise<null>,
 };

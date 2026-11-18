@@ -62,13 +62,18 @@ class Session:
             json.dumps({"id": 1, "method": method, "params": params}) + "\n"
         )
         self.process.stdin.flush()
-        line = self.process.stdout.readline()
-        if not line:
-            raise RuntimeError("应用后端提前退出。")
-        response = json.loads(line)
+        response = self.read()
         if "error" in response:
             raise ValueError(response["error"])
         return response["result"]
+
+    def read(self) -> dict[str, Any]:
+        assert self.process.stdout
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("应用后端提前退出。")
+        result: dict[str, Any] = json.loads(line)
+        return result
 
     def check(self, name: str, condition: bool) -> None:
         self.checks[name] = condition
@@ -81,14 +86,22 @@ class Session:
         before = set(trace_dir.glob("*.json"))
         reply = ""
         try:
-            result = self.call("chat.send", role_id=role_id, text=text)
-            if result["error"]:
-                raise ValueError(result["error"])
-            reply = "".join(
-                block["text"]
-                for block in result["reply"]["content"]
-                if block["type"] == "text"
-            )
+            run_id = self.call("chat.send", role_id=role_id, text=text)
+            while True:
+                notification = self.read()
+                event = notification["update"]["event"]
+                if event["run_id"] != run_id:
+                    continue
+                if event["type"] == "message_ended":
+                    reply = "".join(
+                        block["text"]
+                        for block in event["message"]["content"]
+                        if block["type"] == "text"
+                    )
+                if event["type"] == "run_ended":
+                    if event["status"] != "ok":
+                        raise ValueError(event["error"] or "运行中断。")
+                    break
         finally:
             paths = set(trace_dir.glob("*.json")) - before
             for path in paths:

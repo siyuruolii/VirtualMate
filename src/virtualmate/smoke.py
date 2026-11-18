@@ -1,13 +1,15 @@
 import argparse
+import asyncio
 import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from openai import APIStatusError, OpenAI, OpenAIError
+from openai import AsyncOpenAI
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
-from virtualmate.agent import RunTrace, run_turn
+from virtualmate.agent import MessageEnded, RunEnded, RunTrace, run_turn
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
@@ -15,7 +17,7 @@ from virtualmate.messages import (
     message_text,
 )
 
-CASE_VERSION = "role-chat/v2"
+CASE_VERSION = "role-chat/v3"
 PROMPT_VERSION = "warm-role/v1"
 SOUL = "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。"
 MESSAGES = (
@@ -32,7 +34,7 @@ MESSAGES = (
 )
 
 
-def main() -> int:
+async def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run the fixed VirtualMate Harness case."
     )
@@ -54,24 +56,24 @@ def main() -> int:
         path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         print(f"Trace: {path}", file=sys.stderr)
 
-    try:
-        with OpenAI(base_url=args.base_url, timeout=30, max_retries=0) as client:
-            reply = run_turn(
-                SOUL,
-                MESSAGES,
-                model=OpenAIChatModel(client, args.model),
-                record_trace=save_trace,
-            )
-    except APIStatusError as error:
-        print(f"Model request failed (HTTP {error.status_code}).", file=sys.stderr)
-        return 1
-    except (OpenAIError, ValueError, OSError) as error:
-        print(f"Harness smoke failed ({type(error).__name__}).", file=sys.stderr)
+    if not os.environ.get("OPENAI_API_KEY"):
+        print("OPENAI_API_KEY is missing.", file=sys.stderr)
         return 1
 
-    print(message_text(reply))
+    async with AsyncOpenAI(base_url=args.base_url, timeout=30, max_retries=0) as client:
+        async for event in run_turn(
+            SOUL,
+            MESSAGES,
+            model=OpenAIChatModel(client, args.model),
+            record_trace=save_trace,
+        ):
+            if isinstance(event, MessageEnded):
+                print(message_text(event.message))
+            if isinstance(event, RunEnded) and event.status != "ok":
+                print(event.error or "Harness run was interrupted.", file=sys.stderr)
+                return 1
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(asyncio.run(main()))

@@ -74,8 +74,7 @@ class AssistantMessage(BaseModel):
     @model_validator(mode="after")
     def validate_content(self) -> Self:
         if not any(
-            isinstance(block, ToolCallContent) or block.text.strip()
-            for block in self.content
+            isinstance(block, ToolCallContent) or block.text for block in self.content
         ):
             raise ValueError("助手消息没有内容。")
         return self

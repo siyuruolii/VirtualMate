@@ -61,8 +61,10 @@ test(
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await page.getByLabel("消息", { exact: true }).fill("推荐一种饮品");
       await page.getByRole("button", { name: "发送", exact: true }).click();
-      await page.locator(".message.assistant").waitFor();
-      const reply = await page.locator(".message.assistant").textContent();
+      await page.locator(".message.assistant:not([data-streaming])").waitFor();
+      const reply = await page
+        .locator(".message.assistant:not([data-streaming])")
+        .textContent();
       assert.match(reply, /低糖豆浆/);
       assert.doesNotMatch(reply, /无糖咖啡/);
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
@@ -82,7 +84,7 @@ test(
       application = await launch();
       page = await application.firstWindow();
       await page
-        .locator(".message.assistant")
+        .locator(".message.assistant:not([data-streaming])")
         .filter({ hasText: "低糖豆浆" })
         .waitFor();
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
@@ -90,13 +92,18 @@ test(
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await page.getByLabel("消息", { exact: true }).fill("继续聊聊");
       await page.getByRole("button", { name: "发送", exact: true }).click();
-      await page.locator(".message.assistant").nth(1).waitFor();
+      await page
+        .locator(".message.assistant:not([data-streaming])")
+        .nth(1)
+        .waitFor();
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
       await page.getByText("还没有保存记忆。", { exact: true }).waitFor();
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await page.getByLabel("消息", { exact: true }).fill("推荐一种饮品");
       await page.getByRole("button", { name: "发送", exact: true }).click();
-      const latest = page.locator(".message.assistant").nth(2);
+      const latest = page
+        .locator(".message.assistant:not([data-streaming])")
+        .nth(2);
       await latest.waitFor();
       assert.doesNotMatch(await latest.textContent(), /无糖咖啡|低糖豆浆/);
     } finally {

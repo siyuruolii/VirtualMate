@@ -7,7 +7,11 @@ const methods = new Set([
   "roles.list",
   "roles.create",
   "messages.list",
+  "chat.history",
   "chat.send",
+  "chat.continue",
+  "chat.retry",
+  "chat.stop",
   "memories.list",
   "memories.add",
   "memories.update",
@@ -15,6 +19,14 @@ const methods = new Set([
 ]);
 let backend;
 let quitting = false;
+
+function broadcast(channel, payload) {
+  if (quitting) return;
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.webContents.isDestroyed())
+      window.webContents.send(channel, payload);
+  }
+}
 
 async function openWindow() {
   const window = new BrowserWindow({
@@ -42,6 +54,8 @@ else
     backend = new Backend(
       root,
       process.env.VIRTUALMATE_DATA_DIR || app.getPath("userData"),
+      (update) => broadcast("virtualmate:chat", update),
+      (message) => broadcast("virtualmate:failure", message),
     );
     ipcMain.handle("virtualmate:call", async (event, method, params) => {
       if (event.senderFrame !== event.sender.mainFrame || !methods.has(method))

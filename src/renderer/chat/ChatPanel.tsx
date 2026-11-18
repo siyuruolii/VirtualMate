@@ -1,39 +1,58 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { MessageEntry, Role } from "../api";
+import type { Content, Role } from "../api";
+import type { ChatState } from "./state";
+
+function ContentBlocks({ blocks }: { blocks: Content[] }) {
+  return blocks.map((block, index) => (
+    <p key={index}>
+      {block.type === "text" ? block.text : `调用工具 ${block.name}`}
+    </p>
+  ));
+}
 
 export function ChatPanel({
   role,
-  messages,
+  chat,
   busy,
   onSend,
+  onStop,
+  onRecover,
 }: {
   role: Role;
-  messages: MessageEntry[];
+  chat: ChatState;
   busy: boolean;
   onSend: (text: string) => Promise<boolean>;
+  onStop: (id: string) => void;
+  onRecover: (action: "continue" | "retry") => void;
 }) {
   const [draft, setDraft] = useState("");
   const end = useRef<HTMLDivElement>(null);
+  const { entries, run } = chat;
+  const recovery = chat.recovery;
+  const blocked = busy || !!run;
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [messages, busy]);
+  }, [entries, run]);
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (!draft.trim() || busy) return;
+    if (!draft.trim() || blocked) return;
     if (await onSend(draft)) setDraft("");
   }
   return (
     <>
-      <div className="messages" aria-live="polite" aria-busy={busy}>
-        {!messages.length && (
+      <div className="messages" aria-live="polite" aria-busy={blocked}>
+        {!entries.length && !run && (
           <div className="chat-empty">
             <div className="large-avatar">{role.name.slice(0, 1)}</div>
             <h1>和{role.name}聊聊</h1>
             <p>从一句问候开始。</p>
           </div>
         )}
-        {messages.map(({ entry_id, message }) => (
-          <article key={entry_id} className={`message ${message.role}`}>
+        {entries.map(({ message }) => (
+          <article
+            key={message.message_id}
+            className={`message ${message.role}`}
+          >
             <div className="message-author">
               {message.role === "user"
                 ? "你"
@@ -41,16 +60,22 @@ export function ChatPanel({
                   ? message.name
                   : role.name}
             </div>
-            {message.content.map((block, index) => (
-              <p key={index}>
-                {block.type === "text" ? block.text : `调用工具 ${block.name}`}
-              </p>
-            ))}
+            <ContentBlocks blocks={message.content} />
+            {message.role === "assistant" &&
+              message.finish_reason === "interrupted" && (
+                <small className="thinking">已中断</small>
+              )}
           </article>
         ))}
-        {busy && (
+        {!!run?.content.length && (
+          <article className="message assistant" data-streaming="true">
+            <div className="message-author">{role.name}</div>
+            <ContentBlocks blocks={run.content} />
+          </article>
+        )}
+        {run && (
           <p className="thinking" role="status">
-            正在回复…
+            {run.stopping ? "正在停止…" : "正在回复…"}
           </p>
         )}
         <div ref={end} />
@@ -65,11 +90,33 @@ export function ChatPanel({
           onChange={(e) => setDraft(e.target.value)}
           rows={2}
           placeholder={`和${role.name}说点什么…`}
-          disabled={busy}
+          disabled={blocked}
         />
-        <button disabled={busy || !draft.trim()} type="submit">
-          发送
-        </button>
+        {run ? (
+          <button
+            type="button"
+            disabled={run.stopping}
+            onClick={() => onStop(run.id)}
+          >
+            停止
+          </button>
+        ) : (
+          <>
+            {recovery && (
+              <button
+                type="button"
+                className="quiet"
+                disabled={busy}
+                onClick={() => onRecover(recovery)}
+              >
+                {recovery === "continue" ? "继续" : "重试"}
+              </button>
+            )}
+            <button disabled={blocked || !draft.trim()} type="submit">
+              发送
+            </button>
+          </>
+        )}
       </form>
     </>
   );
