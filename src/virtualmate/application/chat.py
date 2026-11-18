@@ -5,8 +5,9 @@ from time import perf_counter
 from typing import Literal
 from uuid import uuid4
 
-from virtualmate.agent import Message, Model, RunTrace, Stage, run_turn
+from virtualmate.agent import Memory, Message, Model, RunTrace, Stage, run_turn
 from virtualmate.conversations import Conversations, StoredMessage
+from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 
 
@@ -18,10 +19,16 @@ class SendResult:
 
 class Chat:
     def __init__(
-        self, roles: Roles, conversations: Conversations, model: Model, trace_dir: Path
+        self,
+        roles: Roles,
+        conversations: Conversations,
+        memories: RoleMemories,
+        model: Model,
+        trace_dir: Path,
     ) -> None:
         self.roles = roles
         self.conversations = conversations
+        self.memories = memories
         self.model = model
         self.trace_dir = trace_dir
 
@@ -41,6 +48,10 @@ class Chat:
             )
             for message in [*history, user]
         )
+        memories = tuple(
+            Memory(memory.id, memory.text)
+            for memory in self.memories.list_for_role(role.id)
+        )
         traces: list[RunTrace] = []
         try:
             reply = run_turn(
@@ -48,6 +59,7 @@ class Chat:
                 messages,
                 model=self.model,
                 record_trace=traces.append,
+                memories=memories,
             )
         except Exception:
             self.record(traces[0])

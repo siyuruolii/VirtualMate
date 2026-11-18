@@ -32,5 +32,13 @@ def connect(path: Path) -> sqlite3.Connection:
             ON messages(conversation_id, position);
         CREATE INDEX IF NOT EXISTS role_conversations
             ON conversations(role_id, created_at);
+        CREATE TABLE IF NOT EXISTS role_memories (
+            position INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT UNIQUE NOT NULL,
+            role_id TEXT NOT NULL REFERENCES roles(id),
+            text TEXT NOT NULL CHECK (length(trim(text)) > 0)
+        );
+        CREATE INDEX IF NOT EXISTS role_saved_memories
+            ON role_memories(role_id, position);
     """)
     return connection

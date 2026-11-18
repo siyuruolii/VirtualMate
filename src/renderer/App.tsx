@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { api, type Conversation, type Message, type Role } from "./api";
+import {
+  api,
+  type Conversation,
+  type Message,
+  type Role,
+  type RoleMemory,
+} from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
+import { MemoryPanel } from "./role-memory/MemoryPanel";
 import { RoleForm } from "./roles/RoleForm";
 
 export function App() {
@@ -10,6 +17,8 @@ export function App() {
   const [conversation, setConversation] = useState<Conversation>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [creating, setCreating] = useState(false);
+  const [showMemories, setShowMemories] = useState(false);
+  const [memories, setMemories] = useState<RoleMemory[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
 
@@ -21,6 +30,8 @@ export function App() {
     setConversation(items[0]);
     setMessages(history);
     setCreating(false);
+    setShowMemories(false);
+    setMemories([]);
   }
   async function perform(action: () => Promise<void>): Promise<boolean> {
     setBusy(true);
@@ -75,6 +86,7 @@ export function App() {
             disabled={busy}
             onClick={() => {
               setCreating(true);
+              setShowMemories(false);
               setError("");
             }}
           >
@@ -107,6 +119,7 @@ export function App() {
                   setConversation(undefined);
                   setMessages([]);
                   setCreating(false);
+                  setShowMemories(false);
                   setError("");
                 }}
               >
@@ -125,6 +138,7 @@ export function App() {
                       setConversation(item);
                       setMessages(items);
                       setCreating(false);
+                      setShowMemories(false);
                     })
                   }
                 >
@@ -134,7 +148,7 @@ export function App() {
             </nav>
           </>
         )}
-        <div className="local-note">角色与聊天记录保存在本机</div>
+        <div className="local-note">角色、聊天记录与记忆保存在本机</div>
       </aside>
       <main>
         <header>
@@ -149,16 +163,34 @@ export function App() {
             </p>
           </div>
           {role && !creating && (
-            <button
-              className="quiet"
-              disabled={busy}
-              onClick={() => {
-                setConversation(undefined);
-                setMessages([]);
-              }}
-            >
-              新对话
-            </button>
+            <div className="form-actions">
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    if (showMemories) setShowMemories(false);
+                    else {
+                      setMemories(await api.memories(role.id));
+                      setShowMemories(true);
+                    }
+                  })
+                }
+              >
+                {showMemories ? "返回聊天" : "角色记忆"}
+              </button>
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() => {
+                  setConversation(undefined);
+                  setMessages([]);
+                  setShowMemories(false);
+                }}
+              >
+                新对话
+              </button>
+            </div>
           )}
         </header>
         {error && (
@@ -177,6 +209,19 @@ export function App() {
                 await selectRole(created);
               });
             }}
+          />
+        ) : role && showMemories ? (
+          <MemoryPanel
+            key={role.id}
+            role={role}
+            memories={memories}
+            busy={busy}
+            onAdd={(text) =>
+              perform(async () => {
+                await api.addMemory(role.id, text);
+                setMemories(await api.memories(role.id));
+              })
+            }
           />
         ) : role ? (
           <ChatPanel

@@ -2,7 +2,14 @@ import json
 import unittest
 from dataclasses import asdict
 
-from virtualmate.agent import Message, ModelInput, ModelReply, RunTrace, run_turn
+from virtualmate.agent import (
+    Memory,
+    Message,
+    ModelInput,
+    ModelReply,
+    RunTrace,
+    run_turn,
+)
 
 
 class RecordingModel:
@@ -15,6 +22,31 @@ class RecordingModel:
 
 
 class HarnessTest(unittest.TestCase):
+    def test_injects_only_supplied_memories_and_traces_identifiers(self) -> None:
+        model = RecordingModel()
+        traces: list[RunTrace] = []
+        run_turn(
+            "温和地回答",
+            (Message("m1", "user", "推荐一种饮品"),),
+            memories=(Memory("coffee", "我喜欢无糖咖啡"),),
+            model=model,
+            record_trace=traces.append,
+        )
+        run_turn(
+            "直率地回答",
+            (Message("m2", "user", "推荐一种饮品"),),
+            model=model,
+            record_trace=traces.append,
+        )
+        self.assertIn("温和地回答", model.requests[0].instructions)
+        self.assertIn("我喜欢无糖咖啡", model.requests[0].instructions)
+        self.assertEqual(model.requests[1].instructions, "直率地回答")
+        self.assertEqual(traces[0].memory_ids, ("coffee",))
+        self.assertEqual(traces[1].memory_ids, ())
+        self.assertNotIn(
+            "我喜欢无糖咖啡", json.dumps(asdict(traces[0]), ensure_ascii=False)
+        )
+
     def test_model_failure_emits_safe_error_trace_and_propagates(self) -> None:
         class FailingModel:
             def reply(self, request: ModelInput) -> ModelReply:

@@ -13,6 +13,7 @@ from virtualmate.adapters.openai_chat import OpenAIChatModel
 from virtualmate.agent import ModelInput, ModelReply
 from virtualmate.application import Chat
 from virtualmate.conversations import Conversations
+from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 from virtualmate.storage import connect
 
@@ -21,7 +22,12 @@ class DesktopModel:
     def reply(self, request: ModelInput) -> ModelReply:
         if os.environ.get("VIRTUALMATE_MODEL_MODE") == "fixture":
             return ModelReply(
-                f"{request.instructions} · 已收到 {len(request.messages)} 条消息。",
+                f"{request.instructions} · 已收到 {len(request.messages)} 条消息。\n"
+                "对话输入："
+                + json.dumps(
+                    [m.text for m in request.messages if m.role == "user"],
+                    ensure_ascii=False,
+                ),
                 "fixture",
                 10,
                 5,
@@ -45,7 +51,10 @@ def main() -> None:
     connection = connect(args.data_dir / "virtualmate.sqlite3")
     roles = Roles(connection)
     conversations = Conversations(connection)
-    chat = Chat(roles, conversations, DesktopModel(), args.data_dir / "traces")
+    memories = RoleMemories(connection)
+    chat = Chat(
+        roles, conversations, memories, DesktopModel(), args.data_dir / "traces"
+    )
 
     def dispatch(method: str, params: dict[str, Any]) -> Any:
         match method:
@@ -66,6 +75,12 @@ def main() -> None:
                 ]
             case "chat.send":
                 return asdict(chat.send(params["conversation_id"], params["text"]))
+            case "memories.list":
+                roles.get(params["role_id"])
+                return [asdict(m) for m in memories.list_for_role(params["role_id"])]
+            case "memories.add":
+                roles.get(params["role_id"])
+                return asdict(memories.add(params["role_id"], params["text"]))
             case _:
                 raise ValueError("未知操作。")
 

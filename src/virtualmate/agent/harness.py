@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from . import loop
 from .loop import Message, Model, ModelInput, ModelReply
+from .memory import Memory, instructions_with_memories
 from .trace import RunTrace, Stage
 
 
@@ -13,16 +14,22 @@ def run_turn(
     *,
     model: Model,
     record_trace: Callable[[RunTrace], None],
+    memories: Sequence[Memory] = (),
 ) -> ModelReply:
     run_id = uuid4().hex
     message_ids: tuple[str, ...] = ()
+    memory_ids: tuple[str, ...] = ()
     stages: list[Stage] = []
     reply = None
     stage = "context"
     started = perf_counter()
     try:
-        context = ModelInput(role_instructions, tuple(messages))
+        memories = tuple(memories)
+        context = ModelInput(
+            instructions_with_memories(role_instructions, memories), tuple(messages)
+        )
         message_ids = tuple(message.id for message in context.messages)
+        memory_ids = tuple(memory.id for memory in memories)
         stages.append(Stage(stage, "ok", (perf_counter() - started) * 1000))
 
         stage = "model"
@@ -42,5 +49,6 @@ def run_turn(
                 reply.model if reply else None,
                 reply.input_tokens if reply else None,
                 reply.output_tokens if reply else None,
+                memory_ids,
             )
         )

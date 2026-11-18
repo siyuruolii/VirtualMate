@@ -17,3 +17,4 @@ class RunTrace:
     model: str | None
     input_tokens: int | None
     output_tokens: int | None
+    memory_ids: tuple[str, ...] = ()

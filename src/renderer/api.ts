@@ -14,6 +14,11 @@ export interface Message {
   role: "user" | "assistant";
   text: string;
 }
+export interface RoleMemory {
+  id: string;
+  role_id: string;
+  text: string;
+}
 
 declare global {
   interface Window {
@@ -28,6 +33,15 @@ declare global {
 
 // Only this transport boundary converts responses to the protocol's documented shapes.
 export const api = {
+  memories: (role_id: string) =>
+    window.virtualmate.call("memories.list", { role_id }) as Promise<
+      RoleMemory[]
+    >,
+  addMemory: (role_id: string, text: string) =>
+    window.virtualmate.call("memories.add", {
+      role_id,
+      text,
+    }) as Promise<RoleMemory>,
   roles: () => window.virtualmate.call("roles.list") as Promise<Role[]>,
   createRole: (name: string, instructions: string) =>
     window.virtualmate.call("roles.create", {

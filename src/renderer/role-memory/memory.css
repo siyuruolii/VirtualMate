@@ -1,0 +1,42 @@
+.memory-panel {
+  overflow: auto;
+  padding: 30px 36px;
+}
+.memory-panel h1 {
+  font-size: 24px;
+  font-weight: 500;
+}
+.memory-intro {
+  max-width: 65ch;
+  color: #6c7489;
+  line-height: 1.9;
+}
+.memory-list {
+  list-style: none;
+  padding: 0;
+  max-width: 720px;
+  margin: 28px 0;
+}
+.memory-list li {
+  background: white;
+  border: 1px solid #dfe3ee;
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin-bottom: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.memory-empty {
+  color: #6c7489;
+  margin: 28px 0;
+}
+.memory-panel form {
+  max-width: 720px;
+}
+.memory-panel label {
+  margin-bottom: 10px;
+}
+.memory-panel .form-actions {
+  margin-top: 14px;
+}

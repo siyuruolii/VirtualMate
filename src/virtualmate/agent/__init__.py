@@ -5,5 +5,6 @@ from .loop import Message as Message
 from .loop import Model as Model
 from .loop import ModelInput as ModelInput
 from .loop import ModelReply as ModelReply
+from .memory import Memory as Memory
 from .trace import RunTrace as RunTrace
 from .trace import Stage as Stage

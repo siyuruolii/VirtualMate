@@ -10,6 +10,8 @@ const methods = new Set([
   "conversations.create",
   "messages.list",
   "chat.send",
+  "memories.list",
+  "memories.add",
 ]);
 let backend;
 let quitting = false;
