@@ -1,9 +1,11 @@
 import asyncio
 import os
+import shlex
 import subprocess
+import sys
 import unittest
 from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,6 +86,191 @@ def results(events: list[AgentEvent]) -> list[ToolResultMessage]:
 
 
 class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_workspace_command_cleanup_closes_descendant(self) -> None:
+        for outcome in ("stop", "timeout", "exit"):
+            with self.subTest(outcome=outcome), TemporaryDirectory() as directory:
+                project = Path(directory)
+                workspace = project / ".virtualmate/workspace"
+                workspace.mkdir(parents=True)
+                connected = asyncio.Event()
+                disconnected = asyncio.Event()
+
+                async def watch(
+                    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+                ) -> None:
+                    connected.set()
+                    try:
+                        with suppress(ConnectionResetError):
+                            await reader.read()
+                        disconnected.set()
+                    finally:
+                        writer.close()
+                        with suppress(ConnectionResetError):
+                            await writer.wait_closed()
+
+                async with await asyncio.start_server(watch, "127.0.0.1", 0) as server:
+                    port = server.sockets[0].getsockname()[1]
+                    (workspace / "child.py").write_text(
+                        "import pathlib, socket\n"
+                        f"with socket.create_connection(('127.0.0.1', {port})) as peer:\n"
+                        "    print('child-ready', flush=True)\n"
+                        "    pathlib.Path('child.ready').touch()\n"
+                        "    peer.settimeout(20)\n"
+                        "    peer.recv(1)\n",
+                        encoding="utf-8",
+                    )
+                    (workspace / "parent.py").write_text(
+                        "import pathlib, subprocess, sys, time\n"
+                        "child = subprocess.Popen([sys.executable, 'child.py'])\n"
+                        "while not pathlib.Path('child.ready').is_file():\n"
+                        "    time.sleep(.02)\n"
+                        + ("child.wait()\n" if outcome != "exit" else ""),
+                        encoding="utf-8",
+                    )
+                    executable = sys.executable.replace("'", "''")
+                    command = (
+                        f"& '{executable}' parent.py"
+                        if os.name == "nt"
+                        else f"{shlex.quote(sys.executable)} parent.py"
+                    )
+                    model = ScriptedModel(
+                        [
+                            (
+                                file_call(
+                                    "tree",
+                                    "bash",
+                                    cwd=".",
+                                    command=command,
+                                    timeout=4 if outcome == "timeout" else 15,
+                                ),
+                            ),
+                            "Done.",
+                        ]
+                    )
+                    stop = asyncio.Event()
+                    events = []
+                    async with asyncio.timeout(12):
+                        async for event in run_turn(
+                            "soul",
+                            (),
+                            model=model,
+                            tools=workspace_tools(project),
+                            record_trace=lambda _: None,
+                            stop=stop,
+                        ):
+                            events.append(event)
+                            if (
+                                outcome == "stop"
+                                and event.type == "tool_execution_update"
+                                and any(
+                                    "child-ready" in item.text
+                                    for item in event.partial_result.content
+                                )
+                            ):
+                                stop.set()
+                        self.assertTrue(connected.is_set())
+                        await asyncio.wait_for(disconnected.wait(), 1)
+                    (result,) = results(events)
+                    self.assertEqual(result.is_error, outcome != "exit")
+                    self.assertIn("child-ready", message_text(result))
+                    self.assertIn(
+                        {"stop": "已中断", "timeout": "超过 4 秒", "exit": "退出码 0"}[
+                            outcome
+                        ],
+                        message_text(result),
+                    )
+                    self.assertEqual(len(model.requests), 1 if outcome == "stop" else 2)
+
+    async def test_workspace_command_keeps_a_bounded_output_tail(self) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / ".virtualmate/workspace").mkdir(parents=True)
+            command = (
+                "if ($null -ne [Console]::ReadLine()) { exit 2 }; "
+                "[Console]::Out.WriteLine('prefix'); "
+                "[byte[]] $buffer = @(255) * 65536; "
+                "[Console]::OpenStandardOutput().Write($buffer, 0, $buffer.Length); "
+                "[Console]::Error.WriteLine('tail-end')"
+                if os.name == "nt"
+                else "if read -r line; then exit 2; fi; "
+                "printf 'prefix\n'; head -c 65536 /dev/zero | LC_ALL=C tr '\\000' '\\377'; "
+                "printf 'tail-end\n' >&2"
+            )
+            model = ScriptedModel(
+                [
+                    (file_call("tail", "bash", cwd=".", command=command, timeout=5),),
+                    "Done.",
+                ]
+            )
+            events = [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    tools=workspace_tools(project),
+                    record_trace=lambda _: None,
+                )
+            ]
+            (result,) = results(events)
+            output = message_text(result)
+            self.assertFalse(result.is_error)
+            self.assertIn("输出已截断", output)
+            self.assertIn("tail-end", output)
+            self.assertNotIn("prefix", output)
+            self.assertLess(len(output.encode()), 52 * 1024)
+
+    async def test_workspace_command_runs_from_checked_directory(self) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            workspace = project / ".virtualmate/workspace/有空格 space"
+            workspace.mkdir(parents=True)
+            (workspace / "input.txt").write_text("local text", encoding="utf-8")
+            command = (
+                "Get-Content -LiteralPath input.txt; exit 7"
+                if os.name == "nt"
+                else "cat input.txt; exit 7"
+            )
+            model = ScriptedModel(
+                [
+                    (
+                        file_call(
+                            "outside",
+                            "bash",
+                            cwd=str(project),
+                            command=command,
+                            timeout=5,
+                        ),
+                        file_call(
+                            "inside",
+                            "bash",
+                            cwd=workspace.name,
+                            command=command,
+                            timeout=5,
+                        ),
+                    ),
+                    "Done.",
+                ]
+            )
+            events = [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    record_trace=lambda _: None,
+                    tools=workspace_tools(project),
+                )
+            ]
+            denied, executed = results(events)
+            self.assertTrue(denied.is_error)
+            self.assertIn("工作区", message_text(denied))
+            self.assertTrue(executed.is_error)
+            self.assertIn("local text", message_text(executed))
+            self.assertIn("退出码 7", message_text(executed))
+            self.assertIn("bash", [tool.name for tool in model.requests[0].tools])
+            self.assertEqual(model.requests[1].messages[1:], (denied, executed))
+
     async def test_workspace_tools_write_read_and_edit_in_one_round(self) -> None:
         with TemporaryDirectory() as directory:
             project = Path(directory)
@@ -120,7 +307,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([item.is_error for item in tool_results], [False] * 4)
             self.assertEqual(
                 [item.name for item in model.requests[0].tools],
-                ["get_local_time", "read", "write", "edit"],
+                ["get_local_time", "read", "write", "edit", "bash"],
             )
             self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
             self.assertIn("新内容\r\n", message_text(tool_results[-1]))
@@ -217,6 +404,13 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                             path=path,
                             edits=[{"oldText": "private", "newText": "edited"}],
                         ),
+                        file_call(
+                            "bash",
+                            "bash",
+                            cwd="junction",
+                            command="Set-Content -LiteralPath notes.txt -Value overwritten",
+                            timeout=5,
+                        ),
                     ),
                     "Done.",
                 ]
@@ -233,17 +427,18 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(
                 [(item.tool_call_id, item.is_error) for item in results(events)],
-                [("read", True), ("write", True), ("edit", True)],
+                [("read", True), ("write", True), ("edit", True), ("bash", True)],
             )
-            for item in results(events):
+            for item in results(events)[:3]:
                 self.assertIn("链接或重解析点", message_text(item))
+            self.assertIn("工作区", message_text(results(events)[3]))
             self.assertEqual(target.read_bytes(), b"private")
 
     async def test_stop_waiting_for_shared_workspace_lock_does_not_write(self) -> None:
         with TemporaryDirectory() as directory:
             project = Path(directory)
-            _, write, _ = workspace_tools(project)
-            _, _, edit = workspace_tools(project)
+            tools = {tool.definition.name: tool for tool in workspace_tools(project)}
+            write, edit = tools["write"], tools["edit"]
             path = "notes.txt"
             workspace = project.resolve() / ".virtualmate/workspace"
             initial = "original"

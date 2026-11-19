@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from virtualmate.messages import TextContent, ToolCallContent, ToolResultMessage
 
-from .permission import permits_tool
+from .permission import checked_arguments
 from .tool import INTERRUPTED, Tool, ToolError, ToolProgress, tool_result
 
 
@@ -21,11 +21,12 @@ async def _execute_tool(
     if stop.is_set():
         return tool_result(call, INTERRUPTED, is_error=True)
     tool = tools.get(call.name)
-    if tool is None or not permits_tool(call.name):
+    if tool is None:
         return tool_result(call, "当前运行不允许调用此工具。", is_error=True)
 
     try:
-        result = await tool.execute(call.arguments, report, stop)
+        arguments = checked_arguments(call.name, tool, call.arguments)
+        result = await tool.execute(arguments, report, stop)
         return tool_result(call, result, is_error=False)
     except ValidationError:
         return tool_result(call, "工具参数无效。", is_error=True)

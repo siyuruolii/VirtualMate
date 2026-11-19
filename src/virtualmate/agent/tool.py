@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
@@ -33,12 +34,13 @@ class ToolError(Exception):
 
 @dataclass(frozen=True)
 class Tool:
-    """将供模型读取的声明与 Agent 本地的异步执行器绑定。"""
+    """绑定工具声明和异步执行器，命令工具还携带执行前检查所用的工作区。"""
 
     definition: ToolDefinition
     execute: Callable[
         [dict[str, JsonValue], ToolProgress, StopSignal | None], Awaitable[str]
     ]
+    workspace: Path | None = None
 
 
 def tool_result(

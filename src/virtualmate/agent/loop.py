@@ -64,7 +64,7 @@ async def run_agent_loop(
     request = replace(
         context,
         tools=tuple(
-            tool.definition for name, tool in tools.items() if permits_tool(name)
+            tool.definition for name, tool in tools.items() if permits_tool(name, tool)
         ),
     )
     for number in range(1, MAX_MODEL_REQUESTS + 1):

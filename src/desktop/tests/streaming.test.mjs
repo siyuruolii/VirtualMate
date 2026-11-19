@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { on, once } from "node:events";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,14 +37,14 @@ async function controlledModel() {
         holdCancel: () => send({ hold_cancel: true }),
         start: () => send({ type: "response_start", model: "controlled" }),
         text: (text) => send({ type: "text_delta", delta: text }),
-        tool: (id) =>
+        tool: (id, name = "get_local_time", args = {}) =>
           send({
             type: "tool_call",
             tool_call: {
               type: "tool_call",
               tool_call_id: id,
-              name: "get_local_time",
-              arguments: {},
+              name,
+              arguments: args,
             },
           }),
         finish: (reason = "stop") =>
@@ -64,7 +64,7 @@ async function controlledModel() {
   };
 }
 
-async function withDesktop(exercise) {
+async function withDesktop(exercise, { workspace = false } = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), "virtualmate-stream-"));
   const model = await controlledModel();
   const environment = {
@@ -75,8 +75,15 @@ async function withDesktop(exercise) {
   };
   delete environment.ELECTRON_RUN_AS_NODE;
   delete environment.OPENAI_API_KEY;
+  delete environment.VIRTUALMATE_PROJECT_ROOT;
   let application;
   try {
+    if (workspace) {
+      environment.VIRTUALMATE_PROJECT_ROOT = dataDir;
+      await mkdir(path.join(dataDir, ".virtualmate", "workspace"), {
+        recursive: true,
+      });
+    }
     await exercise({
       model,
       dataDir,
@@ -201,6 +208,50 @@ test(
       assert.equal(await page.locator(".message.tool").count(), 1);
     });
   },
+);
+
+test(
+  "run a workspace command and save its paired result",
+  { timeout: 60000 },
+  () =>
+    withDesktop(
+      async ({ launch, model }) => {
+        const page = await launch();
+        await createRole(page, "小岚", "简短回答");
+        await send(page, "运行工作区命令");
+        const first = await model.accept();
+        const bash = first.request.tools.find((tool) => tool.name === "bash");
+        assert.deepEqual(bash.parameters.required, [
+          "cwd",
+          "command",
+          "timeout",
+        ]);
+        first.start();
+        first.tool("command", "bash", {
+          cwd: ".",
+          command:
+            process.platform === "win32"
+              ? "Write-Output desktop-command"
+              : "printf desktop-command",
+          timeout: 5,
+        });
+        first.finish("tool_calls");
+
+        const second = await model.accept();
+        const result = second.request.messages[2];
+        assert.equal(result.tool_call_id, "command");
+        assert.equal(result.is_error, false);
+        assert.match(result.content[0].text, /desktop-command/);
+        const [role] = await call(page, "roles.list");
+        const history = await call(page, "messages.list", { role_id: role.id });
+        assert.deepEqual(history[2].message, result);
+        second.start();
+        second.text("命令已完成。");
+        second.finish();
+        await settled(page).getByText("命令已完成。").waitFor();
+      },
+      { workspace: true },
+    ),
 );
 
 test(
