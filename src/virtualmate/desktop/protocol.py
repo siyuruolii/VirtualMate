@@ -1,3 +1,5 @@
+"""定义桌面请求、操作参数、结果与通知的结构和严格校验规则。"""
+
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field

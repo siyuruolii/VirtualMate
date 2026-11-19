@@ -1,1 +1,1 @@
-"""Desktop process protocol and application composition."""
+"""提供 Electron 启动的后端进程入口和桌面通信协议。"""

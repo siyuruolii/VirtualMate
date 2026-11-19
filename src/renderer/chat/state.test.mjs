@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { acceptRun, applyUpdate, emptyChat } from "./state.ts";
+
+function update(chat, sequence, run_id, type, fields = {}, entry = null) {
+  return applyUpdate(chat, {
+    role_id: "role",
+    sequence,
+    event: { run_id, type, ...fields },
+    entry,
+    recovery: null,
+  });
+}
+
+test("a stale run start cannot replace an active or finished run", () => {
+  let chat = update(emptyChat, 1, "earlier", "agent_start");
+  chat = update(chat, 2, "earlier", "agent_end", { status: "ok" });
+  chat = acceptRun(chat, "current");
+  chat = update(chat, 3, "current", "agent_start");
+  chat = update(chat, 4, "current", "message_start", {
+    message_id: "reply",
+    message: {},
+  });
+  chat = update(chat, 1, "earlier", "agent_start");
+  assert.equal(chat.run.id, "current");
+
+  chat = update(chat, 5, "current", "agent_end", { status: "ok" });
+  chat = update(chat, 1, "earlier", "agent_start");
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.lastRunId, "current");
+  assert.equal(acceptRun(chat, "current").run, undefined);
+});
+
+test("duplicate deltas and late updates cannot change the completed message", () => {
+  let chat = update(emptyChat, 1, "run", "agent_start");
+  chat = update(chat, 2, "run", "message_start", {
+    message_id: "reply",
+    message: {},
+  });
+  chat = update(chat, 3, "run", "message_start", {
+    message_id: "tool-result",
+    message: { role: "tool" },
+  });
+  assert.equal(chat.run.messageId, "reply");
+  const delta = {
+    message_id: "reply",
+    assistantMessageEvent: { type: "text_delta", delta: "received" },
+  };
+  chat = update(chat, 4, "run", "message_update", delta);
+  chat = update(chat, 4, "run", "message_update", delta);
+  assert.deepEqual(chat.run.content, [{ type: "text", text: "received" }]);
+
+  const message = {
+    message_id: "reply",
+    role: "assistant",
+    content: [{ type: "text", text: "received" }],
+    model: "fixture",
+    usage: null,
+    finish_reason: "stop",
+  };
+  const entry = {
+    entry_id: "entry",
+    conversation_id: "conversation",
+    position: 1,
+    created_at: "2026-11-18T00:00:00Z",
+    message,
+  };
+  chat = update(
+    chat,
+    5,
+    "run",
+    "message_end",
+    { message_id: "reply", message },
+    entry,
+  );
+  chat = update(chat, 6, "run", "agent_end", { status: "ok" });
+  chat = update(chat, 7, "run", "message_update", {
+    message_id: "reply",
+    assistantMessageEvent: { type: "text_delta", delta: "late" },
+  });
+  assert.equal(chat.run, undefined);
+  assert.deepEqual(chat.entries, [entry]);
+});
+
+test("a committed reply does not need a matching message start", () => {
+  const message = {
+    message_id: "saved",
+    role: "assistant",
+    content: [{ type: "text", text: "saved reply" }],
+    model: "fixture",
+    usage: null,
+    finish_reason: "stop",
+  };
+  const entry = {
+    entry_id: "entry",
+    conversation_id: "conversation",
+    position: 1,
+    created_at: "2026-11-18T00:00:00Z",
+    message,
+  };
+  const fields = { message_id: message.message_id, message };
+  const started = update(emptyChat, 1, "run", "agent_start");
+
+  const withoutPreview = update(
+    started,
+    2,
+    "run",
+    "message_end",
+    fields,
+    entry,
+  );
+  assert.deepEqual(withoutPreview.entries, [entry]);
+  assert.equal(withoutPreview.run, started.run);
+
+  let chat = update(started, 2, "run", "message_start", {
+    message_id: "preview",
+    message: { role: "assistant" },
+  });
+  chat = update(chat, 3, "run", "message_update", {
+    message_id: "preview",
+    assistantMessageEvent: { type: "text_delta", delta: "still streaming" },
+  });
+  assert.equal(update(chat, 4, "other", "message_end", fields, entry), chat);
+  const saved = update(chat, 4, "run", "message_end", fields, entry);
+  assert.deepEqual(saved.entries, [entry]);
+  assert.equal(saved.run, chat.run);
+});
+
+test("tool progress replaces the preview for the active call and clears on end", () => {
+  let chat = update(emptyChat, 1, "run", "agent_start");
+  chat = update(chat, 2, "run", "turn_start", { round_number: 1 });
+  chat = update(chat, 3, "run", "tool_execution_start", {
+    tool_call_id: "active",
+  });
+  const snapshot = (tool_call_id, text) => ({
+    tool_call_id,
+    partial_result: { content: [{ type: "text", text }] },
+  });
+  chat = update(
+    chat,
+    4,
+    "run",
+    "tool_execution_update",
+    snapshot("active", "partial"),
+  );
+  chat = update(
+    chat,
+    5,
+    "run",
+    "tool_execution_update",
+    snapshot("active", "new"),
+  );
+  chat = update(
+    chat,
+    6,
+    "run",
+    "tool_execution_update",
+    snapshot("other", "stale"),
+  );
+  assert.deepEqual(chat.run.toolProgress, [{ type: "text", text: "new" }]);
+  chat = update(chat, 7, "run", "tool_execution_end", {
+    tool_call_id: "active",
+  });
+  chat = update(
+    chat,
+    8,
+    "run",
+    "tool_execution_update",
+    snapshot("active", "late"),
+  );
+  assert.equal(chat.run.toolProgress, undefined);
+  assert.deepEqual(chat.entries, []);
+});

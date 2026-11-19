@@ -3,11 +3,16 @@ import type { Content, Role } from "../api";
 import type { ChatState } from "./state";
 
 function ContentBlocks({ blocks }: { blocks: Content[] }) {
-  return blocks.map((block, index) => (
-    <p key={index}>
-      {block.type === "text" ? block.text : `调用工具 ${block.name}`}
-    </p>
-  ));
+  return blocks.map((block, index) =>
+    block.type === "text" ? (
+      <p key={index}>{block.text}</p>
+    ) : (
+      <details key={index}>
+        <summary>调用工具 {block.name}</summary>
+        <p>{JSON.stringify(block.arguments)}</p>
+      </details>
+    ),
+  );
 }
 
 export function ChatPanel({
@@ -53,14 +58,22 @@ export function ChatPanel({
             key={message.message_id}
             className={`message ${message.role}`}
           >
-            <div className="message-author">
-              {message.role === "user"
-                ? "你"
-                : message.role === "tool"
-                  ? message.name
-                  : role.name}
-            </div>
-            <ContentBlocks blocks={message.content} />
+            {message.role === "tool" ? (
+              <details>
+                <summary>
+                  {message.name} ·{" "}
+                  {message.is_error ? "工具调用未完成" : "工具结果"}
+                </summary>
+                <ContentBlocks blocks={message.content} />
+              </details>
+            ) : (
+              <>
+                <div className="message-author">
+                  {message.role === "user" ? "你" : role.name}
+                </div>
+                <ContentBlocks blocks={message.content} />
+              </>
+            )}
             {message.role === "assistant" &&
               message.finish_reason === "interrupted" && (
                 <small className="thinking">已中断</small>
@@ -75,7 +88,12 @@ export function ChatPanel({
         )}
         {run && (
           <p className="thinking" role="status">
-            {run.stopping ? "正在停止…" : "正在回复…"}
+            {run.stopping
+              ? "正在停止…"
+              : run.toolCallId
+                ? run.toolProgress?.map((block) => block.text).join("") ||
+                  "正在调用工具…"
+                : "正在回复…"}
           </p>
         )}
         <div ref={end} />

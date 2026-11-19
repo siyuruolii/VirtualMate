@@ -19,6 +19,12 @@ npm start
 
 选择角色后，点击右上角「角色记忆」可查看、添加、编辑和删除手动记忆。更新保留原记忆 ID。后续回复只从记忆模块读入当前保存的内容；已写入聊天历史的信息仍随历史传给模型。聊天不会自动写入记忆。
 
+## 工作区文件工具
+
+在启动前设置 `$env:VIRTUALMATE_PROJECT_ROOT = 'C:\path\to\project'`。路径必须是已存在的绝对目录。所有角色共享其下的 `.virtualmate/workspace`，工作区会在首次写入时创建。未配置时不启用文件工具。
+
+`read` 按行读取 UTF-8 文本；`write` 创建或完整覆盖文件；`edit` 在单个文件内执行唯一匹配的精确替换。单文件处理上限是 8 MiB；`read` 每次最多返回 2,000 行、50 KiB 的正文。首版不执行 Shell 命令。只有允许交给模型处理的文件才应放入工作区：工具的参数和结果会保存到聊天历史，界面默认折叠。
+
 ## 数据与兼容
 
 持续聊天使用 Electron 用户数据目录中的 `virtualmate-v2.sqlite3`。Windows 默认目录为 `%APPDATA%/virtualmate-desktop/`，运行轨迹位于该目录的 `traces/`。使用 `VIRTUALMATE_DATA_DIR` 可以指定其他目录。新文件从空库开始，原 `virtualmate.sqlite3` 及历史评估证据保留在原处。

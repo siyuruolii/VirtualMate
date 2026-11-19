@@ -3,7 +3,7 @@ export interface Role {
   name: string;
   soul: string;
 }
-type TextContent = { type: "text"; text: string };
+export type TextContent = { type: "text"; text: string };
 type ToolCallContent = {
   type: "tool_call";
   tool_call_id: string;
@@ -50,16 +50,55 @@ export interface RoleMemory {
 }
 
 type AgentEvent = { run_id: string } & (
-  | { type: "run_started" }
-  | { type: "message_started"; message_id: string }
-  | { type: "message_updated"; message_id: string; delta: Content }
+  | { type: "agent_start" }
+  | { type: "turn_start"; round_number: number }
   | {
-      type: "message_ended";
-      message_id: string;
-      message: Extract<Message, { role: "assistant" }>;
+      type: "turn_end";
+      round_number: number;
+      status: "ok" | "error" | "cancelled";
     }
   | {
-      type: "run_ended";
+      type: "message_start";
+      message_id: string;
+      message: { role?: "tool" };
+    }
+  | {
+      type: "message_update";
+      message_id: string;
+      assistantMessageEvent:
+        | { type: "text_delta"; delta: string }
+        | { type: "toolcall_end"; tool_call: ToolCallContent }
+        | {
+            type:
+              | "text_start"
+              | "text_end"
+              | "toolcall_start"
+              | "toolcall_delta"
+              | "thinking_start"
+              | "thinking_delta"
+              | "thinking_end";
+          };
+    }
+  | {
+      type: "message_end";
+      message_id: string;
+      message: Extract<Message, { role: "assistant" | "tool" }>;
+    }
+  | { type: "tool_execution_start"; tool_call_id: string; tool_name: string }
+  | {
+      type: "tool_execution_update";
+      tool_call_id: string;
+      tool_name: string;
+      partial_result: { content: TextContent[] };
+    }
+  | {
+      type: "tool_execution_end";
+      tool_call_id: string;
+      tool_name: string;
+      is_error: boolean;
+    }
+  | {
+      type: "agent_end";
       status: "ok" | "error" | "cancelled";
       error: string | null;
       warning: string | null;

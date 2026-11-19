@@ -18,3 +18,15 @@ jobs:
       - run: npm ci
       - run: uv python install 3.13
       - run: xvfb-run -a uv run --locked --python 3.13 python scripts/verify.py
+
+  windows-protocol:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+      - run: uv python install 3.13
+      - run: uv run --locked --python 3.13 python -m unittest discover -s tests -p test_desktop.py
+        env:
+          PYTHONIOENCODING: cp1252
+      - name: Verify file tools on Windows
+        run: uv run --locked --python 3.13 python -m unittest discover -s tests -p test_agent_tools.py

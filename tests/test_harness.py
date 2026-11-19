@@ -3,18 +3,22 @@ import unittest
 from collections.abc import AsyncGenerator
 from dataclasses import asdict
 
+from virtualmate.adapters._provider_events import (
+    ProviderEvent,
+    ProviderResponseEndEvent,
+    ProviderResponseStartEvent,
+    ProviderTextDeltaEvent,
+)
+from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
+    AgentEndEvent,
     Memory,
-    MessageEnded,
-    ModelCompleted,
-    ModelDelta,
-    ModelEvent,
-    ModelInput,
-    ModelStarted,
-    RunEnded,
+    MessageEndEvent,
     RunTrace,
     run_turn,
 )
+from virtualmate.agent.provider_events import AssistantSnapshot
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
@@ -26,17 +30,20 @@ from virtualmate.messages import (
 )
 
 
-class RecordingModel:
+class RecordingModel(StreamingProvider):
     def __init__(self) -> None:
         self.requests: list[ModelInput] = []
 
-    async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
+    async def _stream_provider_events(
+        self, request: ModelInput
+    ) -> AsyncGenerator[ProviderEvent]:
         self.requests.append(request)
-        yield ModelStarted(model="fixture-model")
-        yield ModelDelta(delta=TextContent(text="先喝口水，"))
-        yield ModelDelta(delta=TextContent(text="再慢慢说。"))
-        yield ModelCompleted(
-            finish_reason="stop", usage=Usage(input_tokens=20, output_tokens=9)
+        yield ProviderResponseStartEvent(model="fixture-model")
+        yield ProviderTextDeltaEvent(delta="先喝口水，")
+        yield ProviderTextDeltaEvent(delta="再慢慢说。")
+        yield ProviderResponseEndEvent(
+            finish_reason="stop",
+            message=AssistantSnapshot(usage=Usage(input_tokens=20, output_tokens=9)),
         )
 
 
@@ -81,9 +88,11 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_model_failure_emits_safe_terminal_event_and_trace(self) -> None:
-        class FailingModel:
-            async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
-                yield ModelStarted(model="fixture")
+        class FailingModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
                 raise RuntimeError("private provider response")
 
         traces: list[RunTrace] = []
@@ -100,9 +109,9 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 record_trace=traces.append,
             )
         ]
-        self.assertFalse(any(isinstance(event, MessageEnded) for event in events))
+        self.assertFalse(any(isinstance(event, MessageEndEvent) for event in events))
         result = events[-1]
-        assert isinstance(result, RunEnded) and result.error
+        assert isinstance(result, AgentEndEvent) and result.error
         self.assertEqual(result.status, "error")
         self.assertNotIn("private", result.error)
         self.assertEqual(traces[0].stages[-1].status, "error")
@@ -138,7 +147,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         ]
 
         reply = next(
-            event.message for event in events if isinstance(event, MessageEnded)
+            event.message for event in events if isinstance(event, MessageEndEvent)
         )
         self.assertEqual(message_text(reply), "先喝口水，再慢慢说。")
         self.assertEqual(model.requests[0].instructions, "用温和简短的中文回复。")
@@ -196,10 +205,11 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             )
         ]
         reply = next(
-            event.message for event in events if isinstance(event, MessageEnded)
+            event.message for event in events if isinstance(event, MessageEndEvent)
         )
         self.assertEqual(model.requests[0].messages, messages)
         self.assertEqual(message_text(messages[-1]), "  failed\n")
         self.assertEqual(traces[0].message_ids, ("user-1", "assistant-1", "result-1"))
+        assert isinstance(reply, AssistantMessage)
         self.assertEqual(reply.finish_reason, "stop")
-        self.assertEqual(reply.message_id, events[1].model_dump()["message_id"])
+        self.assertEqual(reply.message_id, events[2].model_dump()["message_id"])

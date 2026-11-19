@@ -1,3 +1,5 @@
+"""协调持续角色聊天，负责活动运行、消息持久化、恢复状态与桌面通知。"""
+
 import asyncio
 import json
 import sqlite3
@@ -12,18 +14,28 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict
 
 from virtualmate.agent import (
+    AgentEndEvent,
     AgentEvent,
+    AgentStartEvent,
     Memory,
-    MessageEnded,
+    MessageEndEvent,
+    MessageStartEvent,
     Model,
-    RunEnded,
-    RunStarted,
     RunTrace,
     Stage,
+    Tool,
+    TurnEndEvent,
     run_turn,
 )
 from virtualmate.conversations import Conversations, MessageEntry
-from virtualmate.messages import AssistantMessage, Message, TextContent, UserMessage
+from virtualmate.messages import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolCallContent,
+    ToolResultMessage,
+    UserMessage,
+)
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 
@@ -55,13 +67,17 @@ class ActiveRun:
 
 
 def recovery_for(message: Message | None) -> Recovery | None:
+    """从历史末尾判断重试原输入，还是使用已有助手内容或工具结果继续。"""
     if isinstance(message, UserMessage):
         return "retry"
+    if isinstance(message, ToolResultMessage):
+        return "continue"
     if isinstance(message, AssistantMessage) and message.finish_reason in (
         "interrupted",
         "error",
         "length",
         "content_filter",
+        "tool_calls",
     ):
         return "continue"
     return None
@@ -76,11 +92,15 @@ class Chat:
         model: Model,
         trace_dir: Path,
         emit: Callable[[ChatUpdate], None],
+        *,
+        tools: tuple[Tool, ...] = (),
     ) -> None:
+        """接收仓储、模型和通知出口，初始化本进程的运行状态与事件序号。"""
         self.roles = roles
         self.conversations = conversations
         self.memories = memories
         self.model = model
+        self.tools = tools
         self.trace_dir = trace_dir
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
@@ -88,6 +108,7 @@ class Chat:
         self.sequence = 0
 
     def history(self, role_id: str) -> ChatHistory:
+        """校验角色并读取有序历史，优先使用当前进程记下的恢复状态。"""
         self.roles.get(role_id)
         entries = self.conversations.entries_for_role(role_id)
         latest = entries[-1].message if entries else None
@@ -98,6 +119,7 @@ class Chat:
     def start(
         self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
     ) -> str:
+        """为角色启动一次运行，新输入先入库，继续或重试复用已保存历史。"""
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
         role = self.roles.get(role_id)
@@ -155,12 +177,14 @@ class Chat:
         return run_id
 
     def stop(self, run_id: str) -> None:
+        """向匹配运行标识的活动任务发出停止信号，终态由运行任务发布。"""
         for run in self.active.values():
             if run.run_id == run_id:
                 run.stop.set()
                 return
 
     async def close(self) -> None:
+        """通知所有活动运行停止，并等待任务处理完已接收内容。"""
         runs = tuple(self.active.values())
         for run in runs:
             run.stop.set()
@@ -178,10 +202,15 @@ class Chat:
         run_id: str,
         stop: asyncio.Event,
     ) -> None:
+        """转发事件，原子保存同轮调用和结果，再依据持久化状态发布终态。"""
         traces: list[RunTrace] = []
-        persistence: Stage | None = None
-        saved_message: AssistantMessage | None = None
-        ending: RunEnded | None = None
+        persistence: list[Stage] = []
+        save_failed = False
+        saved_message: Message | None = None
+        ending: AgentEndEvent | None = None
+        batch: list[MessageEndEvent] = []
+        tool_message_starts: dict[str, MessageStartEvent] = {}
+        results_left = 0
         try:
             async with aclosing(
                 run_turn(
@@ -192,33 +221,74 @@ class Chat:
                     record_trace=traces.append,
                     run_id=run_id,
                     stop=stop,
+                    tools=self.tools,
                 )
             ) as stream:
                 async for event in stream:
-                    entry = user_entry if isinstance(event, RunStarted) else None
-                    if isinstance(event, RunEnded):
-                        ending = event
+                    entry = user_entry if isinstance(event, AgentStartEvent) else None
+                    if isinstance(event, AgentEndEvent):
+                        if ending is None:
+                            ending = event
                         continue
-                    if isinstance(event, MessageEnded):
+                    if isinstance(event, MessageStartEvent) and isinstance(
+                        event.message, ToolResultMessage
+                    ):
+                        tool_message_starts[event.message_id] = event
+                        continue
+                    if isinstance(event, MessageEndEvent):
+                        batch.append(event)
+                        if isinstance(event.message, AssistantMessage):
+                            results_left = sum(
+                                isinstance(block, ToolCallContent)
+                                for block in event.message.content
+                            )
+                        else:
+                            results_left -= 1
+                        if results_left:
+                            continue
                         started = perf_counter()
                         try:
-                            entry = self.conversations.append(
-                                conversation_id, event.message
+                            entries = self.conversations.append_batch(
+                                conversation_id, tuple(item.message for item in batch)
                             )
                         except (sqlite3.Error, ValueError):
-                            persistence = Stage(
-                                "persistence",
-                                "error",
-                                (perf_counter() - started) * 1000,
+                            persistence.append(
+                                Stage(
+                                    "persistence",
+                                    "error",
+                                    (perf_counter() - started) * 1000,
+                                )
                             )
+                            ending = AgentEndEvent(
+                                run_id=run_id,
+                                status="error",
+                                error="助手回复保存失败，未写入聊天记录。",
+                            )
+                            save_failed = True
+                            batch.clear()
+                            tool_message_starts.clear()
                             continue
-                        persistence = Stage(
-                            "persistence", "ok", (perf_counter() - started) * 1000
+                        persistence.append(
+                            Stage(
+                                "persistence", "ok", (perf_counter() - started) * 1000
+                            )
                         )
                         saved_message = event.message
+                        for item, saved_entry in zip(batch, entries, strict=True):
+                            start = tool_message_starts.pop(item.message_id, None)
+                            if start is not None:
+                                self.notify(role_id, start)
+                            self.notify(role_id, item, entry=saved_entry)
+                        batch.clear()
+                        continue
+                    if save_failed and isinstance(event, TurnEndEvent):
+                        stop.set()
+                        event = event.model_copy(
+                            update={"message": None, "tool_results": []}
+                        )
                     self.notify(role_id, event, entry=entry)
         except Exception:
-            ending = RunEnded(
+            ending = AgentEndEvent(
                 run_id=run_id,
                 status="error",
                 error="本次运行失败，请重新查看聊天记录。",
@@ -227,27 +297,24 @@ class Chat:
             self.active.pop(role_id)
 
         assert ending is not None
-        if persistence is not None and persistence.status == "error":
-            ending = RunEnded(
-                run_id=run_id,
-                status="error",
-                error="助手回复保存失败，未写入聊天记录。",
-            )
         trace = (
             traces[0]
             if traces
             else RunTrace(run_id, (), (Stage("run", "error", 0),), None, None, None)
         )
-        persisted = () if persistence is None else (persistence,)
         warning = self.record(
-            replace(trace, stages=(*stages, *trace.stages, *persisted))
+            replace(trace, stages=(*stages, *trace.stages, *persistence))
         )
         if warning:
             ending = ending.model_copy(update={"warning": warning})
         recovery = recovery_for(saved_message)
         if saved_message is None:
+            latest = history[-1]
             recovery = (
-                "retry" if ending.status == "error" else recovery_for(history[-1])
+                "retry"
+                if ending.status == "error"
+                and not isinstance(latest, ToolResultMessage)
+                else recovery_for(latest)
             )
         self.recovery[role_id] = recovery
         self.notify(role_id, ending, recovery=recovery)
@@ -260,6 +327,7 @@ class Chat:
         entry: MessageEntry | None = None,
         recovery: Recovery | None = None,
     ) -> None:
+        """为事件分配全局递增序号，隔离通知消费方的异常。"""
         self.sequence += 1
         try:
             self.emit(
@@ -276,6 +344,7 @@ class Chat:
             pass
 
     def record(self, trace: RunTrace) -> str | None:
+        """按运行标识写入 JSON 轨迹，文件写入失败时返回可展示的警告。"""
         try:
             self.trace_dir.mkdir(parents=True, exist_ok=True)
             (self.trace_dir / f"{trace.run_id}.json").write_text(

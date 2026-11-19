@@ -1,3 +1,5 @@
+"""定义角色记忆评估案例，通过桌面协议检查持久化、归属和聊天行为。"""
+
 from collections.abc import Callable
 
 from .session import PROBE, Session
@@ -8,6 +10,7 @@ TEA = "我喜欢茉莉花茶"
 
 
 def restart(session: Session) -> None:
+    """重启同一后端数据目录，检查手动记忆仍可查询并用于回复。"""
     role = session.role()
     memory = session.call("memories.add", role_id=role, text=COFFEE)
     session.restart()
@@ -19,6 +22,7 @@ def restart(session: Session) -> None:
 
 
 def isolation(session: Session) -> None:
+    """仅为一个角色保存记忆，检查另一角色的列表和模型上下文。"""
     role_a, role_b = session.role(), session.role("阿衡")
     session.call("memories.add", role_id=role_a, text=COFFEE)
     session.check(
@@ -28,6 +32,7 @@ def isolation(session: Session) -> None:
 
 
 def edit(session: Session) -> None:
+    """检查越权和空白编辑被拒绝，合法修改重启后仍以同一标识进入回复。"""
     role = session.role()
     other_role = session.role("阿衡")
     memory = session.call("memories.add", role_id=role, text=COFFEE)
@@ -62,6 +67,7 @@ def edit(session: Session) -> None:
 
 
 def delete(session: Session) -> None:
+    """检查记忆只能由所属角色删除，删除后历史保留且后续聊天不会恢复该记忆。"""
     role = session.role()
     memory = session.call("memories.add", role_id=role, text=COFFEE)
     session.send(role, PROBE)
@@ -92,6 +98,7 @@ def delete(session: Session) -> None:
 
 
 def chat_no_write(session: Session) -> None:
+    """检查聊天能利用历史中表达的偏好，同时角色记忆保持为空。"""
     role = session.role()
     session.send(role, TEA)
     reply, trace = session.send(role, PROBE)

@@ -1,1 +1,1 @@
-"""Adapters for external services."""
+"""外部服务适配器包，将供应商协议转换为后端接口。"""

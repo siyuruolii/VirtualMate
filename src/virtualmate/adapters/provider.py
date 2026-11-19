@@ -1,0 +1,39 @@
+"""定义 Agent 使用的供应商无关模型接口与请求。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from virtualmate.messages import Message
+
+if TYPE_CHECKING:
+    from virtualmate.agent.provider_events import AssistantMessageEvent
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    """供模型选择工具的参数结构和说明。"""
+
+    name: str
+    description: str
+    parameters: dict[str, object]
+
+
+@dataclass(frozen=True)
+class ModelInput:
+    """向模型适配器提供系统指令、历史与本次可用工具声明。"""
+
+    instructions: str
+    messages: tuple[Message, ...]
+    tools: tuple[ToolDefinition, ...] = ()
+
+
+class Model(Protocol):
+    def stream_response(
+        self, request: ModelInput, stop: asyncio.Event
+    ) -> AsyncGenerator[AssistantMessageEvent]:
+        """返回单次请求的助手流，停止或关闭时释放供应商资源。"""
+        ...

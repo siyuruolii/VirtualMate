@@ -1,3 +1,5 @@
+"""定义运行轨迹与阶段耗时，记录输入标识和用量等元数据。"""
+
 from dataclasses import dataclass
 from typing import Literal
 

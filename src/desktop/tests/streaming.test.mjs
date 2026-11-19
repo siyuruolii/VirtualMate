@@ -35,16 +35,25 @@ async function controlledModel() {
         closed,
         read,
         holdCancel: () => send({ hold_cancel: true }),
-        start: () => send({ type: "model_started", model: "controlled" }),
-        text: (text) =>
-          send({ type: "model_delta", delta: { type: "text", text } }),
-        finish: () =>
+        start: () => send({ type: "response_start", model: "controlled" }),
+        text: (text) => send({ type: "text_delta", delta: text }),
+        tool: (id) =>
           send({
-            type: "model_completed",
-            finish_reason: "stop",
-            usage: { input_tokens: 12, output_tokens: 6 },
+            type: "tool_call",
+            tool_call: {
+              type: "tool_call",
+              tool_call_id: id,
+              name: "get_local_time",
+              arguments: {},
+            },
           }),
-        fail: () => send({ type: "model_error" }),
+        finish: (reason = "stop") =>
+          send({
+            type: "response_end",
+            finish_reason: reason,
+            message: { usage: { input_tokens: 12, output_tokens: 6 } },
+          }),
+        fail: () => send({ type: "error" }),
       };
     },
     async close() {
@@ -139,6 +148,60 @@ function call(page, method, params = {}) {
 
 const settled = (page) =>
   page.locator(".message.assistant:not([data-streaming])");
+
+test(
+  "save a time call and its result as a pair, then continue after restart",
+  { timeout: 60000 },
+  async () => {
+    await withDesktop(async ({ model, launch, close }) => {
+      let page = await launch();
+      await createRole(page, "小岚", "简短回答");
+      await send(page, "现在几点？");
+      const first = await model.accept();
+      assert.deepEqual(
+        first.request.tools.map((tool) => tool.name),
+        ["get_local_time"],
+      );
+      first.start();
+      first.tool("clock");
+      first.finish("tool_calls");
+      const second = await model.accept();
+      assert.deepEqual(
+        second.request.messages.map((message) => message.role),
+        ["user", "assistant", "tool"],
+      );
+      const result = second.request.messages[2];
+      assert.equal(result.tool_call_id, "clock");
+      assert.equal(result.is_error, false);
+      assert.match(
+        result.content[0].text,
+        /T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/,
+      );
+      const results = page.locator(".message.tool details");
+      await results.waitFor();
+      assert.equal(await results.getAttribute("open"), null);
+      await results.locator("summary").click();
+      await results
+        .getByText(result.content[0].text, { exact: true })
+        .waitFor();
+      await page.getByRole("button", { name: "停止", exact: true }).click();
+      await second.closed;
+      await page.getByRole("button", { name: "继续", exact: true }).waitFor();
+      await close();
+
+      page = await launch();
+      await selectRole(page, "小岚");
+      await page.getByRole("button", { name: "继续", exact: true }).click();
+      const resumed = await model.accept();
+      assert.deepEqual(resumed.request.messages, second.request.messages);
+      resumed.start();
+      resumed.text("已根据时间工具回答。");
+      resumed.finish();
+      await settled(page).getByText("已根据时间工具回答。").waitFor();
+      assert.equal(await page.locator(".message.tool").count(), 1);
+    });
+  },
+);
 
 test(
   "stream, stop while waiting, continue, and keep concurrent roles isolated",

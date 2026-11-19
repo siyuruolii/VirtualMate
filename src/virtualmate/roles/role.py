@@ -1,3 +1,5 @@
+"""定义角色身份及角色卡中的名称与角色灵魂，集中维护这些字段的文本约束。"""
+
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, StringConstraints

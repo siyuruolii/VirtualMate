@@ -1,163 +1,239 @@
+"""流式消费模型轮次，串行执行工具并发布一次运行终态。"""
+
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
-from typing import Protocol
 from uuid import uuid4
 
+from virtualmate.adapters.provider import Model, ModelInput
 from virtualmate.messages import (
     AssistantMessage,
     Message,
-    TextContent,
     ToolCallContent,
     Usage,
 )
 
 from .events import (
+    AgentEndEvent,
     AgentEvent,
-    CompletionReason,
-    MessageEnded,
-    MessageStarted,
-    MessageUpdated,
-    ModelCompleted,
-    ModelDelta,
-    ModelError,
-    ModelEvent,
-    ModelStarted,
-    RunEnded,
+    AgentToolResult,
+    MessageEndEvent,
+    MessageStartEvent,
+    MessageUpdateEvent,
     RunStatus,
+    ToolExecutionEndEvent,
+    ToolExecutionStartEvent,
+    ToolExecutionUpdateEvent,
+    TurnEndEvent,
+    TurnStartEvent,
 )
+from .permission import permits_tool
+from .provider_events import (
+    AssistantDoneEvent,
+    AssistantErrorEvent,
+    AssistantMessageEvent,
+    AssistantSnapshot,
+    AssistantStartEvent,
+)
+from .tool import INTERRUPTED, Tool, tool_result
+from .tool_execution import execute_tool
 from .trace import Stage
+
+MAX_MODEL_REQUESTS = 8
+REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
 
 
 @dataclass(frozen=True)
-class ModelInput:
-    instructions: str
-    messages: tuple[Message, ...]
+class _ModelRoundResult:
+    status: RunStatus
+    error: str | None
 
 
-class Model(Protocol):
-    def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]: ...
-
-
-async def stream_until_stopped(
-    context: ModelInput, model: Model, stop: asyncio.Event
-) -> AsyncGenerator[ModelEvent]:
-    if stop.is_set():
-        return
-
-    # Keep the provider context in one task and hand off one event at a time.
-    events = asyncio.Queue[ModelEvent | Exception | None]()
-    advance = asyncio.Event()
-
-    async def pump() -> None:
-        try:
-            async with aclosing(model.stream(context)) as stream:
-                async for event in stream:
-                    if stop.is_set():
-                        return
-                    events.put_nowait(event)
-                    await advance.wait()
-                    advance.clear()
-        except Exception as error:
-            if not stop.is_set():
-                events.put_nowait(error)
-        finally:
-            events.put_nowait(None)
-
-    async def cancel_on_stop(producer: asyncio.Task[None]) -> None:
-        await stop.wait()
-        producer.cancel()
-
-    producer = asyncio.create_task(pump())
-    watcher = asyncio.create_task(cancel_on_stop(producer))
-    try:
-        while (event := await events.get()) is not None:
-            if isinstance(event, Exception):
-                raise event
-            yield event
-            advance.set()
-    finally:
-        watcher.cancel()
-        if not producer.cancelling():
-            producer.cancel()
-        await asyncio.gather(producer, watcher, return_exceptions=True)
-
-
-async def run_model(
+async def run_agent_loop(
     context: ModelInput,
     model: Model,
     run_id: str,
     stop: asyncio.Event,
+    registered_tools: tuple[Tool, ...],
     record_model: Callable[[Stage, str | None, Usage | None], None],
 ) -> AsyncGenerator[AgentEvent]:
+    """逐轮回送配对的工具结果，执行停止、失败和模型请求上限的约定。"""
+    tools = {tool.definition.name: tool for tool in registered_tools}
+    request = replace(
+        context,
+        tools=tuple(
+            tool.definition for name, tool in tools.items() if permits_tool(name)
+        ),
+    )
+    for number in range(1, MAX_MODEL_REQUESTS + 1):
+        if stop.is_set():
+            yield AgentEndEvent(run_id=run_id, status="cancelled")
+            return
+        yield TurnStartEvent(run_id=run_id, round_number=number)
+        assistant = None
+        ending = None
+        async with aclosing(
+            _stream_message(model.stream_response(request, stop), run_id, record_model)
+        ) as stream:
+            async for event in stream:
+                if isinstance(event, _ModelRoundResult):
+                    ending = AgentEndEvent(
+                        run_id=run_id, status=event.status, error=event.error
+                    )
+                    continue
+                if isinstance(event, MessageEndEvent):
+                    assert isinstance(event.message, AssistantMessage)
+                    assistant = event.message
+                yield event
+
+        assert ending is not None
+        calls = (
+            [block for block in assistant.content if isinstance(block, ToolCallContent)]
+            if assistant is not None
+            else []
+        )
+        if not calls:
+            yield TurnEndEvent(
+                run_id=run_id,
+                round_number=number,
+                status=ending.status,
+                message=assistant,
+            )
+            yield ending
+            return
+
+        assert assistant is not None
+        history: list[Message] = [*request.messages, assistant]
+        tool_results = []
+        capped = number == MAX_MODEL_REQUESTS
+        for call in calls:
+            if stop.is_set() or ending.status == "cancelled":
+                result = tool_result(call, INTERRUPTED, is_error=True)
+            elif ending.status == "error" or assistant.finish_reason != "tool_calls":
+                result = tool_result(call, "模型未完成工具调用。", is_error=True)
+            elif capped:
+                result = tool_result(call, REQUEST_LIMIT, is_error=True)
+            else:
+                yield ToolExecutionStartEvent(
+                    run_id=run_id,
+                    tool_call_id=call.tool_call_id,
+                    tool_name=call.name,
+                    args=call.arguments,
+                )
+                final_result = None
+                async with aclosing(execute_tool(call, tools, stop)) as updates:
+                    async for update in updates:
+                        if isinstance(update, tuple):
+                            yield ToolExecutionUpdateEvent(
+                                run_id=run_id,
+                                tool_call_id=call.tool_call_id,
+                                tool_name=call.name,
+                                args=call.arguments,
+                                partial_result=AgentToolResult(content=update),
+                            )
+                        else:
+                            final_result = update
+                            break
+                assert final_result is not None
+                result = final_result
+                yield ToolExecutionEndEvent(
+                    run_id=run_id,
+                    tool_call_id=call.tool_call_id,
+                    tool_name=call.name,
+                    result=AgentToolResult(content=result.content),
+                    is_error=result.is_error,
+                )
+            history.append(result)
+            tool_results.append(result)
+            yield MessageStartEvent(
+                run_id=run_id, message_id=result.message_id, message=result
+            )
+            yield MessageEndEvent(
+                run_id=run_id, message_id=result.message_id, message=result
+            )
+
+        if ending.status == "ok":
+            if stop.is_set():
+                ending = AgentEndEvent(run_id=run_id, status="cancelled")
+            elif capped:
+                ending = AgentEndEvent(
+                    run_id=run_id, status="error", error=REQUEST_LIMIT
+                )
+            elif assistant.finish_reason != "tool_calls":
+                ending = AgentEndEvent(
+                    run_id=run_id, status="error", error="模型未完成工具调用。"
+                )
+        yield TurnEndEvent(
+            run_id=run_id,
+            round_number=number,
+            status=ending.status,
+            message=assistant,
+            tool_results=tool_results,
+        )
+        if ending.status != "ok":
+            yield ending
+            return
+        request = replace(request, messages=tuple(history))
+
+
+async def _stream_message(
+    source: AsyncGenerator[AssistantMessageEvent],
+    run_id: str,
+    record_model: Callable[[Stage, str | None, Usage | None], None],
+) -> AsyncGenerator[AgentEvent | _ModelRoundResult]:
+    """为助手流分配消息标识，并将供应商终态映射为消息和轮内状态。"""
     started = perf_counter()
     message_id = uuid4().hex
     model_name = None
-    usage: Usage | None = None
-    finish: CompletionReason | None = None
-    blocks: list[TextContent | ToolCallContent] = []
-    text_parts: list[str] = []
-    model_failed = False
-    try:
-        async with aclosing(stream_until_stopped(context, model, stop)) as stream:
-            async for event in stream:
-                match event:
-                    case ModelStarted(model=name):
-                        if model_name is not None:
-                            raise ValueError("Duplicate model start")
-                        model_name = name
-                        yield MessageStarted(run_id=run_id, message_id=message_id)
-                    case ModelDelta(delta=delta):
-                        if model_name is None:
-                            raise ValueError("Model delta before start")
-                        if isinstance(delta, TextContent):
-                            if not delta.text:
-                                continue
-                            text_parts.append(delta.text)
-                        else:
-                            if text_parts:
-                                blocks.append(TextContent(text="".join(text_parts)))
-                                text_parts.clear()
-                            blocks.append(delta)
-                        yield MessageUpdated(
-                            run_id=run_id, message_id=message_id, delta=delta
-                        )
-                    case ModelCompleted(finish_reason=reason, usage=tokens):
-                        finish, usage = reason, tokens
-                        break
-                    case ModelError():
-                        model_failed = True
-                        break
-    except Exception:
-        model_failed = True
+    terminal: AssistantSnapshot | None = None
+    async with aclosing(source) as stream:
+        async for event in stream:
+            match event:
+                case AssistantStartEvent(partial=message):
+                    model_name = message.model
+                    yield MessageStartEvent(
+                        run_id=run_id, message_id=message_id, message=message
+                    )
+                case (
+                    AssistantDoneEvent(message=message)
+                    | AssistantErrorEvent(error=message)
+                ):
+                    terminal = message
+                    break
+                case _:
+                    yield MessageUpdateEvent(
+                        run_id=run_id,
+                        message_id=message_id,
+                        message=event.partial,
+                        assistant_message_event=event,
+                    )
 
-    if text_parts:
-        blocks.append(TextContent(text="".join(text_parts)))
-    status: RunStatus = "ok"
+    status: RunStatus
     error = None
-    if finish is not None and blocks:
-        status = "ok"
-    elif finish is None and not model_failed and stop.is_set():
+    finish = terminal.finish_reason if terminal is not None else None
+    if finish == "interrupted":
         status = "cancelled"
-    else:
+    elif finish is None or finish == "error":
         status = "error"
         error = "模型回复失败，请检查模型配置或稍后重试。"
+    else:
+        status = "ok"
 
-    model_stage = Stage("model", status, (perf_counter() - started) * 1000)
-    if blocks:
-        reply = AssistantMessage(
-            message_id=message_id,
-            content=tuple(blocks),
-            model=model_name,
-            usage=usage,
-            finish_reason="interrupted"
-            if status == "cancelled"
-            else "error"
-            if status == "error"
-            else (finish or "stop"),
-        )
-        yield MessageEnded(run_id=run_id, message_id=message_id, message=reply)
-    record_model(model_stage, model_name, usage)
-    yield RunEnded(run_id=run_id, status=status, error=error)
+    usage = terminal.usage if terminal is not None else None
+    if terminal is not None:
+        model_name = terminal.model or model_name
+        if terminal.content:
+            reply = AssistantMessage(
+                message_id=message_id,
+                content=terminal.content,
+                model=model_name,
+                usage=usage,
+                finish_reason=finish or "error",
+            )
+            yield MessageEndEvent(run_id=run_id, message_id=message_id, message=reply)
+    record_model(
+        Stage("model", status, (perf_counter() - started) * 1000), model_name, usage
+    )
+    yield _ModelRoundResult(status, error)

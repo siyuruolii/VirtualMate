@@ -44,8 +44,30 @@ def verify_repository_classes() -> None:
         raise SystemExit("\n".join(violations))
 
 
+def verify_tool_modules(tools_dir: Path) -> None:
+    """Reject multiple direct Tool constructors in a single built-in tool module."""
+    violations = []
+    for path in sorted(tools_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        lines = sorted(
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "Tool"
+        )
+        if len(lines) > 1:
+            violations.append(
+                f"{path}:{lines[1]}: define one tool per file "
+                f"(Tool constructors on lines {', '.join(map(str, lines))})"
+            )
+    if violations:
+        raise SystemExit("\n".join(violations))
+
+
 def main() -> None:
     verify_repository_classes()
+    verify_tool_modules(Path("src/virtualmate/agent/tools"))
     python_paths = ("src/virtualmate", "tests", "scripts")
     for command in (
         ("ruff", "format", "--check", *python_paths),

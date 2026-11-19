@@ -1,1 +1,1 @@
-"""Synthetic memory evaluations through the normal desktop backend entry."""
+"""通过正常桌面后端入口运行合成角色记忆评估。"""

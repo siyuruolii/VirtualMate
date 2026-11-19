@@ -1,0 +1,553 @@
+import asyncio
+import os
+import subprocess
+import unittest
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from pydantic import JsonValue
+
+from virtualmate.adapters._provider_events import (
+    ProviderEvent,
+    ProviderResponseEndEvent,
+    ProviderResponseStartEvent,
+    ProviderTextDeltaEvent,
+    ProviderToolCallEvent,
+)
+from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider_stream import StreamingProvider
+from virtualmate.agent import (
+    AgentEndEvent,
+    AgentEvent,
+    MessageEndEvent,
+    MessageStartEvent,
+    RunTrace,
+    Tool,
+    local_time_tool,
+    run_turn,
+    workspace_tools,
+)
+from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.agent.tool import StopSignal, ToolError
+from virtualmate.agent.tools._file_io import _file_lock_for
+from virtualmate.messages import (
+    TextContent,
+    ToolCallContent,
+    ToolResultMessage,
+    message_text,
+)
+
+
+def call(identifier: str, name: str = "get_local_time") -> ToolCallContent:
+    return ToolCallContent(tool_call_id=identifier, name=name, arguments={})
+
+
+def file_call(identifier: str, name: str, **arguments: JsonValue) -> ToolCallContent:
+    return ToolCallContent(tool_call_id=identifier, name=name, arguments=arguments)
+
+
+class ScriptedModel(StreamingProvider):
+    def __init__(self, rounds: list[tuple[ToolCallContent, ...] | str]) -> None:
+        self.rounds = rounds
+        self.requests: list[ModelInput] = []
+
+    async def _stream_provider_events(
+        self, request: ModelInput
+    ) -> AsyncGenerator[ProviderEvent]:
+        reply = self.rounds[len(self.requests)]
+        self.requests.append(request)
+        yield ProviderResponseStartEvent(model="fixture")
+        if isinstance(reply, str):
+            yield ProviderTextDeltaEvent(delta=reply)
+            yield ProviderResponseEndEvent(
+                finish_reason="stop", message=AssistantSnapshot()
+            )
+        else:
+            for item in reply:
+                yield ProviderToolCallEvent(tool_call=item)
+            yield ProviderResponseEndEvent(
+                finish_reason="tool_calls", message=AssistantSnapshot()
+            )
+
+
+def results(events: list[AgentEvent]) -> list[ToolResultMessage]:
+    return [
+        event.message
+        for event in events
+        if isinstance(event, MessageEndEvent)
+        and isinstance(event.message, ToolResultMessage)
+    ]
+
+
+class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_workspace_tools_write_read_and_edit_in_one_round(self) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            path = "nested/notes.txt"
+            model = ScriptedModel(
+                [
+                    (
+                        file_call("create", "write", path=path, content="旧内容"),
+                        file_call(
+                            "overwrite", "write", path=path, content="甲\r\n乙\r\n丙"
+                        ),
+                        file_call(
+                            "edit",
+                            "edit",
+                            path=path,
+                            edits=[{"oldText": "乙", "newText": "新内容"}],
+                        ),
+                        file_call("read", "read", path=path, offset=2, limit=1),
+                    ),
+                    "Done.",
+                ]
+            )
+            events = [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    record_trace=lambda _: None,
+                    tools=(local_time_tool(), *workspace_tools(project)),
+                )
+            ]
+            tool_results = results(events)
+            self.assertEqual([item.is_error for item in tool_results], [False] * 4)
+            self.assertEqual(
+                [item.name for item in model.requests[0].tools],
+                ["get_local_time", "read", "write", "edit"],
+            )
+            self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
+            self.assertIn("新内容\r\n", message_text(tool_results[-1]))
+            self.assertIn("第 3 行", message_text(tool_results[-1]))
+            final = project / ".virtualmate/workspace" / path
+            self.assertEqual(final.read_bytes(), "甲\r\n新内容\r\n丙".encode())
+
+    async def test_workspace_rejects_escape_and_leaves_failed_edit_unchanged(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            outside = project / "outside.txt"
+            outside.write_text("private", encoding="utf-8")
+            workspace = project / ".virtualmate/workspace"
+            workspace.mkdir(parents=True)
+            os.link(outside, workspace / "alias.txt")
+            target = workspace / "notes.txt"
+            target.write_text("unique\nrepeated repeated\n", encoding="utf-8")
+            model = ScriptedModel(
+                [
+                    (
+                        file_call(
+                            "parent", "write", path="../../outside.txt", content="no"
+                        ),
+                        file_call("absolute", "read", path=str(outside)),
+                        file_call("alias", "read", path="alias.txt"),
+                        file_call(
+                            "ads", "write", path="notes.txt:stream", content="no"
+                        ),
+                        file_call(
+                            "edit",
+                            "edit",
+                            path="notes.txt",
+                            edits=[
+                                {"oldText": "unique", "newText": "changed"},
+                                {"oldText": "repeated", "newText": "ambiguous"},
+                            ],
+                        ),
+                    ),
+                    "Done.",
+                ]
+            )
+            events = [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    tools=workspace_tools(project),
+                    record_trace=lambda _: None,
+                )
+            ]
+            self.assertEqual([item.is_error for item in results(events)], [True] * 5)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "private")
+            self.assertEqual(
+                target.read_text(encoding="utf-8"), "unique\nrepeated repeated\n"
+            )
+
+    @unittest.skipUnless(os.name == "nt", "Windows directory junctions")
+    async def test_workspace_tools_reject_windows_junction(self) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            workspace = project / ".virtualmate/workspace"
+            workspace.mkdir(parents=True)
+            outside = project / "outside"
+            outside.mkdir()
+            target = outside / "notes.txt"
+            target.write_bytes(b"private")
+            subprocess.run(
+                [
+                    "cmd.exe",
+                    "/d",
+                    "/c",
+                    "mklink",
+                    "/J",
+                    r".virtualmate\workspace\junction",
+                    "outside",
+                ],
+                cwd=project,
+                check=True,
+                capture_output=True,
+            )
+            self.assertTrue((workspace / "junction").is_junction())
+            path = "junction/notes.txt"
+            model = ScriptedModel(
+                [
+                    (
+                        file_call("read", "read", path=path),
+                        file_call("write", "write", path=path, content="overwritten"),
+                        file_call(
+                            "edit",
+                            "edit",
+                            path=path,
+                            edits=[{"oldText": "private", "newText": "edited"}],
+                        ),
+                    ),
+                    "Done.",
+                ]
+            )
+            events = [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    tools=workspace_tools(project),
+                    record_trace=lambda _: None,
+                )
+            ]
+            self.assertEqual(
+                [(item.tool_call_id, item.is_error) for item in results(events)],
+                [("read", True), ("write", True), ("edit", True)],
+            )
+            for item in results(events):
+                self.assertIn("链接或重解析点", message_text(item))
+            self.assertEqual(target.read_bytes(), b"private")
+
+    async def test_stop_waiting_for_shared_workspace_lock_does_not_write(self) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            _, write, _ = workspace_tools(project)
+            _, _, edit = workspace_tools(project)
+            path = "notes.txt"
+            workspace = project.resolve() / ".virtualmate/workspace"
+            initial = "original"
+            await write.execute(
+                {"path": path, "content": initial}, lambda _: None, None
+            )
+            lock = _file_lock_for(workspace, path)
+            acquire = lock.acquire
+            requests: tuple[tuple[Tool, dict[str, JsonValue]], ...] = (
+                (write, {"content": "replacement"}),
+                (edit, {"edits": [{"oldText": initial, "newText": "replacement"}]}),
+            )
+            for tool, arguments in requests:
+                queued = asyncio.Event()
+                stop = asyncio.Event()
+
+                async def observe_wait() -> bool:
+                    queued.set()
+                    return await acquire()
+
+                async with lock, asyncio.timeout(5):
+                    with patch.object(lock, "acquire", new=observe_wait):
+                        pending = asyncio.ensure_future(
+                            tool.execute(
+                                {"path": path, **arguments}, lambda _: None, stop
+                            )
+                        )
+                        try:
+                            await queued.wait()
+                        finally:
+                            stop.set()
+                            with self.assertRaisesRegex(ToolError, "工具调用已中断"):
+                                await pending
+                        self.assertTrue(lock.locked())
+                self.assertEqual(
+                    (workspace / path).read_text(encoding="utf-8"), initial
+                )
+            self.assertFalse(lock.locked())
+
+    async def test_failed_workspace_replace_keeps_original_and_cleans_temporary_file(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            workspace = project / ".virtualmate/workspace"
+            workspace.mkdir(parents=True)
+            target = workspace / "notes.txt"
+            target.write_bytes(b"original")
+            model = ScriptedModel(
+                [
+                    (file_call("write", "write", path="notes.txt", content="new"),),
+                    "Done.",
+                ]
+            )
+            with patch.object(Path, "replace", side_effect=PermissionError):
+                events = [
+                    event
+                    async for event in run_turn(
+                        "soul",
+                        (),
+                        model=model,
+                        tools=workspace_tools(project),
+                        record_trace=lambda _: None,
+                    )
+                ]
+            self.assertTrue(results(events)[0].is_error)
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertEqual(list(workspace.iterdir()), [target])
+
+    async def test_unregistered_file_tool_is_not_declared_or_executed(self) -> None:
+        model = ScriptedModel([(file_call("read", "read", path="notes.txt"),), "Done."])
+        events = [
+            event
+            async for event in run_turn(
+                "soul",
+                (),
+                model=model,
+                tools=(local_time_tool(),),
+                record_trace=lambda _: None,
+            )
+        ]
+        self.assertEqual(
+            [item.name for item in model.requests[0].tools], ["get_local_time"]
+        )
+        self.assertTrue(results(events)[0].is_error)
+
+    async def test_results_are_ordered_and_fed_back_to_the_same_run(self) -> None:
+        model = ScriptedModel(
+            [
+                (
+                    call("time"),
+                    call("unknown", "unregistered"),
+                    call("invalid").model_copy(update={"arguments": {"unexpected": 1}}),
+                ),
+                "现在是上午九点。",
+            ]
+        )
+        local = datetime(2026, 11, 19, 9, tzinfo=timezone(timedelta(hours=8)))
+        traces: list[RunTrace] = []
+        events = [
+            event
+            async for event in run_turn(
+                "soul",
+                (),
+                model=model,
+                tools=(local_time_tool(lambda: local),),
+                record_trace=traces.append,
+            )
+        ]
+        self.assertEqual(
+            [item.name for item in model.requests[0].tools], ["get_local_time"]
+        )
+        tool_results = results(events)
+        self.assertEqual(
+            [item.tool_call_id for item in tool_results], ["time", "unknown", "invalid"]
+        )
+        self.assertEqual(message_text(tool_results[0]), "2026-11-19T09:00:00+08:00")
+        self.assertEqual([item.is_error for item in tool_results], [False, True, True])
+        self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
+        endings = [event for event in events if isinstance(event, AgentEndEvent)]
+        self.assertEqual(
+            [(end.status, end.run_id) for end in endings], [("ok", events[0].run_id)]
+        )
+        self.assertEqual(
+            [stage.name for stage in traces[0].stages], ["context", "model", "model"]
+        )
+
+    async def test_eighth_request_does_not_execute_unanswerable_calls(self) -> None:
+        model = ScriptedModel([(call(str(number)),) for number in range(8)])
+        events = [
+            event
+            async for event in run_turn(
+                "soul",
+                (),
+                model=model,
+                tools=(local_time_tool(),),
+                record_trace=lambda _: None,
+            )
+        ]
+        self.assertEqual(len(model.requests), 8)
+        self.assertEqual(
+            [item.is_error for item in results(events)], [False] * 7 + [True]
+        )
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.status, "error")
+        self.assertIn("8 次", end.error or "")
+
+    async def test_tool_progress_arrives_before_completion_and_round_end(self) -> None:
+        release = asyncio.Event()
+
+        async def execute(
+            _: object,
+            report: Callable[[tuple[TextContent, ...]], None],
+            _signal: object,
+        ) -> str:
+            report((TextContent(text="partial"),))
+            await release.wait()
+            return "final"
+
+        tool = Tool(local_time_tool().definition, execute)
+        model = ScriptedModel([(call("clock"),), "Done."])
+        events = []
+        async with (
+            asyncio.timeout(5),
+            aclosing(
+                run_turn(
+                    "soul", (), model=model, tools=(tool,), record_trace=lambda _: None
+                )
+            ) as stream,
+        ):
+            async for event in stream:
+                events.append(event)
+                if event.type == "tool_execution_update":
+                    self.assertEqual(event.tool_call_id, "clock")
+                    self.assertEqual(
+                        event.partial_result.content, (TextContent(text="partial"),)
+                    )
+                    self.assertEqual(len(model.requests), 1)
+                    release.set()
+
+        self.assertEqual(
+            [event.type for event in events],
+            [
+                "agent_start",
+                "turn_start",
+                "message_start",
+                "message_update",
+                "message_update",
+                "message_end",
+                "tool_execution_start",
+                "tool_execution_update",
+                "tool_execution_end",
+                "message_start",
+                "message_end",
+                "turn_end",
+                "turn_start",
+                "message_start",
+                "message_update",
+                "message_update",
+                "message_update",
+                "message_end",
+                "turn_end",
+                "agent_end",
+            ],
+        )
+        self.assertEqual(
+            [event.round_number for event in events if event.type == "turn_end"],
+            [1, 2],
+        )
+        self.assertEqual(message_text(results(events)[0]), "final")
+
+    async def test_stop_as_tool_returns_keeps_result_and_blocks_next_round(
+        self,
+    ) -> None:
+        stop = asyncio.Event()
+
+        async def execute(_: object, _report: object, _signal: object) -> str:
+            stop.set()
+            await asyncio.sleep(0)
+            return "completed"
+
+        model = ScriptedModel([(call("completed"),), "must not be requested"])
+        tool = Tool(local_time_tool().definition, execute)
+        async with asyncio.timeout(5):
+            events = [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    tools=(tool,),
+                    stop=stop,
+                    record_trace=lambda _: None,
+                )
+            ]
+
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            [
+                (item.tool_call_id, item.is_error, message_text(item))
+                for item in results(events)
+            ],
+            [("completed", False, "completed")],
+        )
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.status, "cancelled")
+
+    async def test_stop_pairs_completed_active_and_unstarted_calls(self) -> None:
+        stop = asyncio.Event()
+        waiting = asyncio.Event()
+        closed = asyncio.Event()
+        executions = 0
+
+        async def execute(_: object, _report: object, signal: StopSignal | None) -> str:
+            nonlocal executions
+            executions += 1
+            if executions == 1:
+                return "completed"
+            waiting.set()
+            try:
+                assert signal is not None
+                await signal.wait()
+                raise ToolError("工具调用已中断。")
+            finally:
+                closed.set()
+
+        model = ScriptedModel([(call("completed"), call("active"), call("queued"))])
+        tool = Tool(local_time_tool().definition, execute)
+
+        async def collect() -> list[AgentEvent]:
+            return [
+                event
+                async for event in run_turn(
+                    "soul",
+                    (),
+                    model=model,
+                    tools=(tool,),
+                    stop=stop,
+                    record_trace=lambda _: None,
+                )
+            ]
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            events_task = tasks.create_task(collect())
+            await waiting.wait()
+            stop.set()
+        events = events_task.result()
+        self.assertTrue(closed.is_set())
+        self.assertEqual(executions, 2)
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(
+            [(item.tool_call_id, item.is_error) for item in results(events)],
+            [("completed", False), ("active", True), ("queued", True)],
+        )
+        for index, event in enumerate(events):
+            if isinstance(event, MessageEndEvent) and isinstance(
+                event.message, ToolResultMessage
+            ):
+                start = events[index - 1]
+                assert isinstance(start, MessageStartEvent)
+                self.assertEqual(start.message_id, event.message_id)
+                self.assertEqual(start.message, event.message)
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.status, "cancelled")

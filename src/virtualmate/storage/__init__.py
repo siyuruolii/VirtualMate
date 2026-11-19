@@ -1,10 +1,11 @@
-"""Shared local database connection and schema."""
+"""初始化本机 SQLite 连接和共享表结构，具体读写由业务仓储负责。"""
 
 import sqlite3
 from pathlib import Path
 
 
 def connect(path: Path) -> sqlite3.Connection:
+    """创建或打开数据库，启用外键约束并返回由调用方关闭的连接。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row

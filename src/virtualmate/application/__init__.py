@@ -1,3 +1,5 @@
+"""公开聊天协调器、聊天历史和更新事件，供桌面协议层使用。"""
+
 from .chat import Chat as Chat
 from .chat import ChatHistory as ChatHistory
 from .chat import ChatUpdate as ChatUpdate

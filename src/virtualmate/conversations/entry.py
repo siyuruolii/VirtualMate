@@ -1,16 +1,10 @@
+"""定义承载会话消息的记录项，以对话内的位置保持历史顺序。"""
+
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from virtualmate.messages import Message
-
-
-class Conversation(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
-
-    id: str
-    role_id: str
-    created_at: str
 
 
 class MessageEntry(BaseModel):

@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from virtualmate.messages import Content, Usage
+from virtualmate.messages import ToolCallContent as ToolCall
+
+
+class WireModel(BaseModel):
+    """校验事件字段并保留 VirtualMate 的序列化字段命名。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+
+
+type CompletionReason = Literal["stop", "length", "tool_calls", "content_filter"]
+
+
+class AssistantSnapshot(WireModel):
+    """描述助手流中的内容，可为空且尚未分配会话消息 ID。"""
+
+    content: tuple[Content, ...] = ()
+    model: str | None = None
+    usage: Usage | None = None
+    finish_reason: CompletionReason | Literal["error", "interrupted"] | None = None
+
+
+class AssistantStartEvent(WireModel):
+    type: Literal["start"] = "start"
+    partial: AssistantSnapshot
+
+
+class TextStartEvent(WireModel):
+    type: Literal["text_start"] = "text_start"
+    content_index: int
+    partial: AssistantSnapshot
+
+
+class TextDeltaEvent(WireModel):
+    type: Literal["text_delta"] = "text_delta"
+    content_index: int
+    delta: str
+    partial: AssistantSnapshot
+
+
+class TextEndEvent(WireModel):
+    type: Literal["text_end"] = "text_end"
+    content_index: int
+    content: str
+    partial: AssistantSnapshot
+
+
+class ThinkingStartEvent(WireModel):
+    type: Literal["thinking_start"] = "thinking_start"
+    content_index: int
+    partial: AssistantSnapshot
+
+
+class ThinkingDeltaEvent(WireModel):
+    type: Literal["thinking_delta"] = "thinking_delta"
+    content_index: int
+    delta: str
+    partial: AssistantSnapshot
+
+
+class ThinkingEndEvent(WireModel):
+    type: Literal["thinking_end"] = "thinking_end"
+    content_index: int
+    content: str
+    partial: AssistantSnapshot
+
+
+class ToolCallStartEvent(WireModel):
+    type: Literal["toolcall_start"] = "toolcall_start"
+    content_index: int
+    partial: AssistantSnapshot
+
+
+class ToolCallDeltaEvent(WireModel):
+    type: Literal["toolcall_delta"] = "toolcall_delta"
+    content_index: int
+    delta: str
+    partial: AssistantSnapshot
+
+
+class ToolCallEndEvent(WireModel):
+    type: Literal["toolcall_end"] = "toolcall_end"
+    content_index: int
+    tool_call: ToolCall
+    partial: AssistantSnapshot
+
+
+DoneReason = Literal["stop", "length", "toolUse", "interrupted"]
+ErrorReason = Literal["aborted", "error"]
+
+
+class AssistantDoneEvent(WireModel):
+    type: Literal["done"] = "done"
+    reason: DoneReason
+    message: AssistantSnapshot
+
+
+class AssistantErrorEvent(WireModel):
+    type: Literal["error"] = "error"
+    reason: ErrorReason
+    error: AssistantSnapshot
+
+
+type AssistantMessageEvent = Annotated[
+    AssistantStartEvent
+    | TextStartEvent
+    | TextDeltaEvent
+    | TextEndEvent
+    | ThinkingStartEvent
+    | ThinkingDeltaEvent
+    | ThinkingEndEvent
+    | ToolCallStartEvent
+    | ToolCallDeltaEvent
+    | ToolCallEndEvent
+    | AssistantDoneEvent
+    | AssistantErrorEvent,
+    Field(discriminator="type"),
+]

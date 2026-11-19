@@ -2,22 +2,106 @@ import asyncio
 import unittest
 from collections.abc import AsyncGenerator
 
+from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
+    ProviderEvent,
+    ProviderResponseEndEvent,
+    ProviderResponseStartEvent,
+    ProviderTextDeltaEvent,
+)
+from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
-    MessageEnded,
-    ModelCompleted,
-    ModelDelta,
-    ModelError,
-    ModelEvent,
-    ModelInput,
-    ModelStarted,
-    RunEnded,
+    AgentEndEvent,
+    MessageEndEvent,
     RunTrace,
     run_turn,
 )
-from virtualmate.messages import TextContent, message_text
+from virtualmate.agent.provider_events import (
+    AssistantDoneEvent,
+    AssistantErrorEvent,
+    AssistantSnapshot,
+    TextDeltaEvent,
+)
+from virtualmate.messages import AssistantMessage, TextContent, message_text
 
 
 class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_distinguishes_user_stop_from_missing_terminal(self) -> None:
+        class Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="partial")
+
+        request = ModelInput("soul", ())
+        stop = asyncio.Event()
+        finished = [event async for event in Model().stream_response(request, stop)]
+        self.assertIsInstance(finished[-1], AssistantErrorEvent)
+        self.assertEqual(
+            finished[-1],
+            AssistantErrorEvent(
+                reason="error",
+                error=AssistantSnapshot(
+                    content=(TextContent(text="partial"),),
+                    model="fixture",
+                    finish_reason="error",
+                ),
+            ),
+        )
+
+        stopped = []
+        async for event in Model().stream_response(request, stop):
+            stopped.append(event)
+            if isinstance(event, TextDeltaEvent):
+                stop.set()
+        self.assertEqual(
+            stopped[-1],
+            AssistantDoneEvent(
+                reason="interrupted",
+                message=AssistantSnapshot(
+                    content=(TextContent(text="partial"),),
+                    model="fixture",
+                    finish_reason="interrupted",
+                ),
+            ),
+        )
+
+    async def test_stop_before_handoff_discards_queued_model_completion(self) -> None:
+        stop = asyncio.Event()
+
+        class Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="partial")
+                asyncio.get_running_loop().call_soon(stop.set)
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        async with asyncio.timeout(5):
+            events = [
+                event
+                async for event in run_turn(
+                    "soul", (), model=Model(), stop=stop, record_trace=lambda _: None
+                )
+            ]
+
+        messages = [
+            event.message for event in events if isinstance(event, MessageEndEvent)
+        ]
+        self.assertEqual(len(messages), 1)
+        message = messages[0]
+        assert isinstance(message, AssistantMessage)
+        self.assertEqual(message_text(message), "partial")
+        self.assertEqual(message.finish_reason, "interrupted")
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.status, "cancelled")
+
     async def test_stop_during_cleanup_preserves_accepted_model_completion(
         self,
     ) -> None:
@@ -25,12 +109,16 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         cleaning = asyncio.Event()
         release = asyncio.Event()
 
-        class Model:
-            async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
+        class Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
                 try:
-                    yield ModelStarted(model="fixture")
-                    yield ModelDelta(delta=TextContent(text="完整内容"))
-                    yield ModelCompleted(finish_reason="stop")
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(delta="完整内容")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
                 finally:
                     cleaning.set()
                     await release.wait()
@@ -49,11 +137,12 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
                 )
             ]
         message = next(
-            event.message for event in events if isinstance(event, MessageEnded)
+            event.message for event in events if isinstance(event, MessageEndEvent)
         )
+        assert isinstance(message, AssistantMessage)
         self.assertEqual(message.finish_reason, "stop")
         end = events[-1]
-        assert isinstance(end, RunEnded)
+        assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "ok")
 
     async def test_stop_interrupts_model_wait_and_discards_late_content(self) -> None:
@@ -63,18 +152,20 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         traces: list[RunTrace] = []
         model_tasks: list[asyncio.Task[object] | None] = []
 
-        class Model:
-            async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
+        class Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
                 try:
                     model_tasks.append(asyncio.current_task())
-                    yield ModelStarted(model="fixture")
-                    yield ModelDelta(delta=TextContent(text=" partial "))
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(delta=" partial ")
                     model_tasks.append(asyncio.current_task())
                     waiting.set()
                     try:
                         await asyncio.Future[None]()
                     except asyncio.CancelledError:
-                        yield ModelDelta(delta=TextContent(text="late"))
+                        yield ProviderTextDeltaEvent(delta="late")
                 finally:
                     model_tasks.append(asyncio.current_task())
                     closed.set()
@@ -95,9 +186,10 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(closed.is_set())
         self.assertEqual(len(set(model_tasks)), 1)
         message = next(
-            event.message for event in events if isinstance(event, MessageEnded)
+            event.message for event in events if isinstance(event, MessageEndEvent)
         )
         self.assertEqual(message_text(message), " partial ")
+        assert isinstance(message, AssistantMessage)
         self.assertEqual(message.finish_reason, "interrupted")
         self.assertEqual(
             {event.message_id for event in events if hasattr(event, "message_id")},
@@ -106,26 +198,32 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [event.type for event in events],
             [
-                "run_started",
-                "message_started",
-                "message_updated",
-                "message_ended",
-                "run_ended",
+                "agent_start",
+                "turn_start",
+                "message_start",
+                "message_update",
+                "message_update",
+                "message_update",
+                "message_end",
+                "turn_end",
+                "agent_end",
             ],
         )
         end = events[-1]
-        self.assertIsInstance(end, RunEnded)
-        assert isinstance(end, RunEnded)
+        self.assertIsInstance(end, AgentEndEvent)
+        assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "cancelled")
         self.assertEqual(traces[0].stages[-1].status, "cancelled")
 
     async def test_model_error_keeps_content_received_before_failure(self) -> None:
-        class Model:
-            async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
-                yield ModelStarted(model="fixture")
-                yield ModelDelta(delta=TextContent(text="可保留"))
-                yield ModelError()
-                yield ModelDelta(delta=TextContent(text="不应出现"))
+        class Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="可保留")
+                yield ProviderErrorEvent()
+                yield ProviderTextDeltaEvent(delta="不应出现")
 
         traces: list[RunTrace] = []
         events = [
@@ -135,11 +233,37 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
             )
         ]
         message = next(
-            event.message for event in events if isinstance(event, MessageEnded)
+            event.message for event in events if isinstance(event, MessageEndEvent)
         )
         self.assertEqual(message_text(message), "可保留")
+        assert isinstance(message, AssistantMessage)
         self.assertEqual(message.finish_reason, "error")
         end = events[-1]
-        assert isinstance(end, RunEnded)
+        assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "error")
         self.assertEqual(traces[0].stages[-1].status, "error")
+
+    async def test_adapter_exception_preserves_partial_message(self) -> None:
+        class FailingModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="部分回复")
+                raise OSError("simulated transport failure")
+
+        events = [
+            event
+            async for event in run_turn(
+                "soul", (), model=FailingModel(), record_trace=lambda _: None
+            )
+        ]
+        message = next(
+            event.message for event in events if isinstance(event, MessageEndEvent)
+        )
+        assert isinstance(message, AssistantMessage)
+        self.assertEqual(message_text(message), "部分回复")
+        self.assertEqual(message.finish_reason, "error")
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.status, "error")

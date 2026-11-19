@@ -1,34 +1,44 @@
+"""为桌面回归提供替代模型，支持固定输出、模拟失败和本机测试端控制的事件流。"""
+
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from dataclasses import asdict
 
 from pydantic import TypeAdapter
 
-from virtualmate.agent import (
-    ModelCompleted,
-    ModelDelta,
-    ModelError,
-    ModelEvent,
-    ModelInput,
-    ModelStarted,
+from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
+    ProviderEvent,
+    ProviderResponseEndEvent,
+    ProviderResponseStartEvent,
+    ProviderTextDeltaEvent,
 )
-from virtualmate.messages import TextContent, Usage, message_text
+from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider_stream import StreamingProvider
+from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.messages import Usage, message_text
 
-event_adapter = TypeAdapter[ModelEvent](ModelEvent)
+event_adapter = TypeAdapter[ProviderEvent](ProviderEvent)
 
 
-class FixtureModel:
+class FixtureModel(StreamingProvider):
     def __init__(self, mode: str, port: int | None = None) -> None:
+        """选择替代模型模式，指定端口时由本机测试端控制事件。"""
         self.mode = mode
         self.port = port
 
-    async def stream(self, request: ModelInput) -> AsyncGenerator[ModelEvent]:
+    async def _stream_provider_events(
+        self, request: ModelInput
+    ) -> AsyncGenerator[ProviderEvent]:
+        """按模式返回固定事件或模拟失败，受控模式通过本机连接复现取消时序。"""
         if self.port is not None:
             reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
             hold_cancel = False
             try:
                 payload = {
                     "instructions": request.instructions,
+                    "tools": [asdict(tool) for tool in request.tools],
                     "messages": [
                         message.model_dump(mode="json") for message in request.messages
                     ],
@@ -55,23 +65,20 @@ class FixtureModel:
         if self.mode == "fixture-error":
             raise RuntimeError("private provider response")
         if self.mode != "fixture":
-            yield ModelError()
+            yield ProviderErrorEvent()
             return
-        yield ModelStarted(model="fixture")
-        yield ModelDelta(
-            delta=TextContent(
-                text=f"{request.instructions} · 已收到 {len(request.messages)} 条消息。\n"
+        yield ProviderResponseStartEvent(model="fixture")
+        yield ProviderTextDeltaEvent(
+            delta=f"{request.instructions} · 已收到 {len(request.messages)} 条消息。\n"
+        )
+        yield ProviderTextDeltaEvent(
+            delta="对话输入："
+            + json.dumps(
+                [message_text(m) for m in request.messages if m.role == "user"],
+                ensure_ascii=False,
             )
         )
-        yield ModelDelta(
-            delta=TextContent(
-                text="对话输入："
-                + json.dumps(
-                    [message_text(m) for m in request.messages if m.role == "user"],
-                    ensure_ascii=False,
-                )
-            )
-        )
-        yield ModelCompleted(
-            finish_reason="stop", usage=Usage(input_tokens=10, output_tokens=5)
+        yield ProviderResponseEndEvent(
+            finish_reason="stop",
+            message=AssistantSnapshot(usage=Usage(input_tokens=10, output_tokens=5)),
         )

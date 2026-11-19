@@ -1,3 +1,5 @@
+"""组装本机后端，通过标准输入输出处理桌面请求和推送聊天事件。"""
+
 import argparse
 import asyncio
 import json
@@ -12,7 +14,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
-from virtualmate.agent import Model
+from virtualmate.agent import Model, Tool, local_time_tool, workspace_tools
 from virtualmate.application import Chat
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories
@@ -38,10 +40,15 @@ from .protocol import (
 
 
 def write(message: BaseModel) -> None:
+    """输出并立即刷新一行 ASCII 安全的 JSON，中文通过 JSON 转义保留。"""
     print(json.dumps(message.model_dump(mode="json"), ensure_ascii=True), flush=True)
 
 
-async def serve(data_dir: Path, model: Model) -> None:
+async def serve(data_dir: Path, model: Model, project_root: Path | None = None) -> None:
+    """按项目配置注册工具，处理桌面请求并在输入结束时等待聊天收尾。"""
+    tools: tuple[Tool, ...] = (local_time_tool(),)
+    if project_root is not None:
+        tools += workspace_tools(project_root)
     with closing(connect(data_dir / "virtualmate-v2.sqlite3")) as connection:
         roles = Roles(connection)
         conversations = Conversations(connection)
@@ -54,9 +61,11 @@ async def serve(data_dir: Path, model: Model) -> None:
             model,
             data_dir / "traces",
             lambda update: write(Notification(update=update)),
+            tools=tools,
         )
 
         def dispatch(request: Request) -> Result:
+            """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
             match request.method:
                 case "roles.list":
                     Params.model_validate(request.params)
@@ -128,6 +137,7 @@ async def serve(data_dir: Path, model: Model) -> None:
 
 
 async def run(data_dir: Path) -> None:
+    """读取环境配置选择模型，并管理真实模型客户端的生命周期。"""
     mode = os.environ.get("VIRTUALMATE_MODEL_MODE")
     async with AsyncExitStack() as stack:
         model: Model
@@ -155,10 +165,12 @@ async def run(data_dir: Path) -> None:
             model = OpenAIChatModel(
                 client, os.environ.get("OPENAI_MODEL", "deepseek-flash")
             )
-        await serve(data_dir, model)
+        project_root = os.environ.get("VIRTUALMATE_PROJECT_ROOT")
+        await serve(data_dir, model, Path(project_root) if project_root else None)
 
 
 def main() -> None:
+    """解析桌面端传入的数据目录并启动异步服务。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, required=True)
     args = parser.parse_args()

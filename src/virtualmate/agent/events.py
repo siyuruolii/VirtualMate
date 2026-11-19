@@ -1,78 +1,113 @@
+from __future__ import annotations
+
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
+from pydantic import JsonValue as JSONValue
 
-from virtualmate.messages import AssistantMessage, TextContent, ToolCallContent, Usage
+from virtualmate.messages import Message, TextContent, ToolResultMessage
 
-type CompletionReason = Literal["stop", "length", "tool_calls", "content_filter"]
+from .provider_events import (
+    AssistantMessageEvent,
+    AssistantSnapshot,
+    WireModel,
+)
+
 type RunStatus = Literal["ok", "error", "cancelled"]
-type ContentDelta = Annotated[
-    TextContent | ToolCallContent, Field(discriminator="type")
-]
 
 
-class Event(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+class RunEvent(WireModel):
+    """关联多个并发运行中的事件。"""
 
-
-class ModelStarted(Event):
-    type: Literal["model_started"] = "model_started"
-    model: str
-
-
-class ModelDelta(Event):
-    type: Literal["model_delta"] = "model_delta"
-    delta: ContentDelta
-
-
-class ModelCompleted(Event):
-    type: Literal["model_completed"] = "model_completed"
-    finish_reason: CompletionReason
-    usage: Usage | None = None
-
-
-class ModelError(Event):
-    type: Literal["model_error"] = "model_error"
-
-
-type ModelEvent = Annotated[
-    ModelStarted | ModelDelta | ModelCompleted | ModelError, Field(discriminator="type")
-]
-
-
-class RunEvent(Event):
     run_id: str
 
 
-class RunStarted(RunEvent):
-    type: Literal["run_started"] = "run_started"
+class AgentToolResult(WireModel):
+    """工具进度或最终结果的内容快照。"""
+
+    content: tuple[TextContent, ...] = ()
+    details: JSONValue = None
 
 
-class MessageStarted(RunEvent):
-    type: Literal["message_started"] = "message_started"
-    message_id: str
+class AgentStartEvent(RunEvent):
+    type: Literal["agent_start"] = "agent_start"
 
 
-class MessageUpdated(RunEvent):
-    type: Literal["message_updated"] = "message_updated"
-    message_id: str
-    delta: ContentDelta
-
-
-class MessageEnded(RunEvent):
-    type: Literal["message_ended"] = "message_ended"
-    message_id: str
-    message: AssistantMessage
-
-
-class RunEnded(RunEvent):
-    type: Literal["run_ended"] = "run_ended"
+class AgentEndEvent(RunEvent):
+    type: Literal["agent_end"] = "agent_end"
+    messages: list[Message] = Field(default_factory=list)
     status: RunStatus
     error: str | None = None
     warning: str | None = None
 
 
+class TurnStartEvent(RunEvent):
+    type: Literal["turn_start"] = "turn_start"
+    round_number: int
+
+
+class TurnEndEvent(RunEvent):
+    type: Literal["turn_end"] = "turn_end"
+    message: Message | None = None
+    round_number: int
+    status: RunStatus
+    tool_results: list[ToolResultMessage] = Field(default_factory=list)
+
+
+class MessageStartEvent(RunEvent):
+    type: Literal["message_start"] = "message_start"
+    message_id: str
+    message: AssistantSnapshot | ToolResultMessage
+
+
+class MessageUpdateEvent(RunEvent):
+    type: Literal["message_update"] = "message_update"
+    message_id: str
+    message: AssistantSnapshot
+    assistant_message_event: AssistantMessageEvent = Field(
+        serialization_alias="assistantMessageEvent"
+    )
+
+
+class MessageEndEvent(RunEvent):
+    type: Literal["message_end"] = "message_end"
+    message_id: str
+    message: Message
+
+
+class ToolExecutionStartEvent(RunEvent):
+    type: Literal["tool_execution_start"] = "tool_execution_start"
+    tool_call_id: str
+    tool_name: str
+    args: dict[str, JSONValue] = Field(default_factory=dict)
+
+
+class ToolExecutionUpdateEvent(RunEvent):
+    type: Literal["tool_execution_update"] = "tool_execution_update"
+    tool_call_id: str
+    tool_name: str
+    args: dict[str, JSONValue] = Field(default_factory=dict)
+    partial_result: AgentToolResult
+
+
+class ToolExecutionEndEvent(RunEvent):
+    type: Literal["tool_execution_end"] = "tool_execution_end"
+    tool_call_id: str
+    tool_name: str
+    result: AgentToolResult
+    is_error: bool
+
+
 type AgentEvent = Annotated[
-    RunStarted | MessageStarted | MessageUpdated | MessageEnded | RunEnded,
+    AgentStartEvent
+    | AgentEndEvent
+    | TurnStartEvent
+    | TurnEndEvent
+    | MessageStartEvent
+    | MessageUpdateEvent
+    | MessageEndEvent
+    | ToolExecutionStartEvent
+    | ToolExecutionUpdateEvent
+    | ToolExecutionEndEvent,
     Field(discriminator="type"),
 ]

@@ -1,3 +1,5 @@
+"""用固定合成对话直接运行 Agent，检查真实模型调用和轨迹输出。"""
+
 import argparse
 import asyncio
 import json
@@ -9,7 +11,7 @@ from pathlib import Path
 from openai import AsyncOpenAI
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
-from virtualmate.agent import MessageEnded, RunEnded, RunTrace, run_turn
+from virtualmate.agent import AgentEndEvent, MessageEndEvent, RunTrace, run_turn
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
@@ -35,6 +37,7 @@ MESSAGES = (
 
 
 async def main() -> int:
+    """读取命令行模型配置，执行固定用例并按运行结果返回退出码。"""
     parser = argparse.ArgumentParser(
         description="Run the fixed VirtualMate Harness case."
     )
@@ -45,6 +48,7 @@ async def main() -> int:
     trace_dir: Path = args.trace_dir
 
     def save_trace(trace: RunTrace) -> None:
+        """保存运行轨迹，附上案例版本、提示词版本和请求模型名，并报告文件路径。"""
         trace_dir.mkdir(parents=True, exist_ok=True)
         path = trace_dir / f"{trace.run_id}.json"
         record = {
@@ -67,9 +71,9 @@ async def main() -> int:
             model=OpenAIChatModel(client, args.model),
             record_trace=save_trace,
         ):
-            if isinstance(event, MessageEnded):
+            if isinstance(event, MessageEndEvent):
                 print(message_text(event.message))
-            if isinstance(event, RunEnded) and event.status != "ok":
+            if isinstance(event, AgentEndEvent) and event.status != "ok":
                 print(event.error or "Harness run was interrupted.", file=sys.stderr)
                 return 1
     return 0

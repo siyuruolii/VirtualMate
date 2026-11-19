@@ -1,3 +1,5 @@
+"""定义角色记忆的身份、归属和非空文本约束。"""
+
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, StringConstraints

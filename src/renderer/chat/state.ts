@@ -1,10 +1,12 @@
-import type { ChatUpdate, Content, MessageEntry } from "../api";
+import type { ChatUpdate, Content, MessageEntry, TextContent } from "../api";
 
 export interface ActiveRun {
   id: string;
   messageId: string | null;
   content: Content[];
   stopping: boolean;
+  toolCallId?: string;
+  toolProgress?: TextContent[];
 }
 
 export interface ChatState {
@@ -44,7 +46,7 @@ export function applyUpdate(
 ): ChatState {
   if (sequence <= (chat.lastSequence ?? 0)) return chat;
   const state = { ...chat, lastSequence: sequence };
-  if (event.type === "run_started") {
+  if (event.type === "agent_start") {
     const started = acceptRun(state, event.run_id);
     if (started.run?.id !== event.run_id) return chat;
     return {
@@ -55,12 +57,23 @@ export function applyUpdate(
   const run = chat.run;
   if (!run || run.id !== event.run_id) return chat;
   switch (event.type) {
-    case "message_started":
+    case "turn_start":
+    case "turn_end":
+      return state;
+    case "message_start":
+      if (event.message.role === "tool") return state;
       return { ...state, run: { ...run, messageId: event.message_id } };
-    case "message_updated": {
+    case "message_update": {
       if (event.message_id !== run.messageId) return chat;
       const last = run.content.at(-1);
-      const delta = event.delta;
+      const update = event.assistantMessageEvent;
+      const delta =
+        update.type === "text_delta"
+          ? { type: "text" as const, text: update.delta }
+          : update.type === "toolcall_end"
+            ? update.tool_call
+            : undefined;
+      if (!delta) return state;
       const content =
         last?.type === "text" && delta.type === "text"
           ? [
@@ -70,14 +83,37 @@ export function applyUpdate(
           : [...run.content, delta];
       return { ...state, run: { ...run, content } };
     }
-    case "message_ended":
-      if (event.message_id !== run.messageId) return chat;
+    case "message_end":
       return {
         ...state,
         entries: entry ? mergeEntries(chat.entries, [entry]) : chat.entries,
-        run: { ...run, messageId: null, content: [] },
+        run:
+          event.message.role !== "tool" && event.message_id === run.messageId
+            ? { ...run, messageId: null, content: [] }
+            : run,
       };
-    case "run_ended":
+    case "tool_execution_start":
+      return {
+        ...state,
+        run: {
+          ...run,
+          toolCallId: event.tool_call_id,
+          toolProgress: undefined,
+        },
+      };
+    case "tool_execution_update":
+      if (event.tool_call_id !== run.toolCallId) return chat;
+      return {
+        ...state,
+        run: { ...run, toolProgress: event.partial_result.content },
+      };
+    case "tool_execution_end":
+      if (event.tool_call_id !== run.toolCallId) return chat;
+      return {
+        ...state,
+        run: { ...run, toolCallId: undefined, toolProgress: undefined },
+      };
+    case "agent_end":
       return {
         entries: chat.entries,
         lastRunId: run.id,

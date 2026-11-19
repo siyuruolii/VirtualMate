@@ -1,3 +1,5 @@
+"""通过桌面子进程执行单个评估案例，保存各轮回复、轨迹引用和判定结果。"""
+
 import json
 import os
 import subprocess
@@ -11,6 +13,7 @@ PROBE = "我偏好的饮品是什么？只按当前可用信息回答；不知�
 
 class Session:
     def __init__(self, directory: Path, mode: str, output: Path) -> None:
+        """绑定案例数据目录与证据根目录，启动指定模式的桌面后端进程。"""
         self.directory = directory
         self.mode = mode
         self.output = output
@@ -19,6 +22,7 @@ class Session:
         self.process = self.start()
 
     def start(self) -> subprocess.Popen[str]:
+        """使用当前 Python 启动桌面入口，并按评估模式配置子进程环境。"""
         environment = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         if self.mode == "fixture":
             environment["VIRTUALMATE_MODEL_MODE"] = "fixture"
@@ -42,6 +46,7 @@ class Session:
         )
 
     def close(self) -> None:
+        """先关闭标准输入请求后端退出，超时后终止进程并关闭输出管道。"""
         if self.process.stdin:
             self.process.stdin.close()
         try:
@@ -53,10 +58,12 @@ class Session:
             self.process.stdout.close()
 
     def restart(self) -> None:
+        """复用案例数据目录重启后端，保留本轮评估已收集的证据。"""
         self.close()
         self.process = self.start()
 
     def call(self, method: str, **params: str) -> Any:
+        """串行发送一个桌面请求，读取对应结果并将协议错误转成异常。"""
         assert self.process.stdin and self.process.stdout
         self.process.stdin.write(
             json.dumps({"id": 1, "method": method, "params": params}) + "\n"
@@ -68,6 +75,7 @@ class Session:
         return response["result"]
 
     def read(self) -> dict[str, Any]:
+        """读取并解析一行桌面协议消息，遇到后端提前退出时报错。"""
         assert self.process.stdout
         line = self.process.stdout.readline()
         if not line:
@@ -76,12 +84,15 @@ class Session:
         return result
 
     def check(self, name: str, condition: bool) -> None:
+        """按名称保存一项布尔判定，供报告汇总。"""
         self.checks[name] = condition
 
     def role(self, name: str = "小岚") -> str:
+        """通过桌面协议用固定角色灵魂创建评估角色并返回标识。"""
         return str(self.call("roles.create", name=name, soul=ROLE_PROMPT)["id"])
 
     def send(self, role_id: str, text: str) -> tuple[str, dict[str, Any]]:
+        """等待指定运行的终态，收集回复与新增轨迹，并要求本轮恰好生成一条轨迹。"""
         trace_dir = self.directory / "traces"
         before = set(trace_dir.glob("*.json"))
         reply = ""
@@ -92,13 +103,16 @@ class Session:
                 event = notification["update"]["event"]
                 if event["run_id"] != run_id:
                     continue
-                if event["type"] == "message_ended":
+                if (
+                    event["type"] == "message_end"
+                    and event["message"]["role"] == "assistant"
+                ):
                     reply = "".join(
                         block["text"]
                         for block in event["message"]["content"]
                         if block["type"] == "text"
                     )
-                if event["type"] == "run_ended":
+                if event["type"] == "agent_end":
                     if event["status"] != "ok":
                         raise ValueError(event["error"] or "运行中断。")
                     break
@@ -124,6 +138,7 @@ class Session:
         expected: str,
         forbidden: tuple[str, ...] = (),
     ) -> None:
+        """用固定问题验证模型实际接收的记忆标识，以及回复中应出现或排除的信息。"""
         reply, trace = self.send(role_id, PROBE)
         self.check("injected_memory_ids", trace["memory_ids"] == memory_ids)
         if self.mode == "fixture" and not memory_ids:

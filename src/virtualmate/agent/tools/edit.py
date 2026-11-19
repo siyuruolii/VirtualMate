@@ -1,0 +1,69 @@
+"""提供对 UTF-8 文件执行整批精确文本替换的工具。"""
+
+import asyncio
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from virtualmate.adapters.provider import ToolDefinition
+
+from ..tool import StopSignal, Tool, ToolError, ToolProgress
+from ._file_io import PathInput, file_lock, read_text, replace_text, target
+
+
+class _Replacement(BaseModel):
+    """描述一次非空原文的精确替换，正文不做规范化。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    oldText: str = Field(min_length=1)
+    newText: str
+
+
+class _EditInput(PathInput):
+    """要求至少有一段替换，并拒绝未知参数。"""
+
+    edits: list[_Replacement] = Field(min_length=1)
+
+
+def _edit(root: Path, request: _EditInput) -> str:
+    """在一份原文上校验所有替换区间，再一次性提交修改。"""
+    original = read_text(target(root, request.path))
+    spans: list[tuple[int, int, str]] = []
+    for index, edit in enumerate(request.edits, start=1):
+        start = original.find(edit.oldText)
+        if start < 0 or original.find(edit.oldText, start + 1) >= 0:
+            raise ToolError(f"第 {index} 段原文必须恰好匹配一次；文件未修改。")
+        spans.append((start, start + len(edit.oldText), edit.newText))
+    cursor = 0
+    pieces: list[str] = []
+    for start, end, replacement in sorted(spans):
+        if start < cursor:
+            raise ToolError("替换区间重叠；文件未修改。")
+        pieces.extend((original[cursor:start], replacement))
+        cursor = end
+    pieces.append(original[cursor:])
+    replace_text(root, request.path, "".join(pieces), create_parents=False)
+    return f"已修改 {request.path}（{len(request.edits)} 处替换）。"
+
+
+def edit_tool(root: Path) -> Tool:
+    """为调用方指定的文件根目录创建edit工具。"""
+
+    async def execute(
+        arguments: dict[str, JsonValue],
+        _report: ToolProgress,
+        signal: StopSignal | None = None,
+    ) -> str:
+        """可取消地等锁，持锁读取原文、校验并提交整批替换。"""
+        request = _EditInput.model_validate(arguments)
+        async with file_lock(root, request.path, signal):
+            return await asyncio.to_thread(_edit, root, request)
+
+    return Tool(
+        ToolDefinition(
+            "edit",
+            "对工作区内的文件作精确替换，每段原文必须唯一。",
+            _EditInput.model_json_schema(),
+        ),
+        execute,
+    )

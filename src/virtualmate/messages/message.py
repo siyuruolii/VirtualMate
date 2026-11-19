@@ -1,3 +1,5 @@
+"""定义用户、助手和工具结果消息，以及各自允许的内容块与校验规则。"""
+
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -12,6 +14,7 @@ from pydantic import (
 
 
 def require_visible_text(value: str) -> str:
+    """拒绝空白用户输入，校验通过后返回原始文本。"""
     if not value.strip():
         raise ValueError("请输入消息。")
     return value
@@ -48,6 +51,7 @@ class UserMessage(BaseModel):
 
     @model_validator(mode="after")
     def validate_visible_text(self) -> Self:
+        """按顺序合并内容块校验用户输入，允许单个块为空。"""
         require_visible_text("".join(block.text for block in self.content))
         return self
 
@@ -73,6 +77,7 @@ class AssistantMessage(BaseModel):
 
     @model_validator(mode="after")
     def validate_content(self) -> Self:
+        """要求至少有一段非空文本或一次工具调用。"""
         if not any(
             isinstance(block, ToolCallContent) or block.text for block in self.content
         ):
@@ -97,6 +102,7 @@ type Message = Annotated[
 
 
 def message_text(message: Message) -> str:
+    """按原顺序拼接文本块，跳过结构化工具调用。"""
     return "".join(
         block.text for block in message.content if isinstance(block, TextContent)
     )

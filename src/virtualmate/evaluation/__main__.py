@@ -1,3 +1,5 @@
+"""运行角色记忆评估套件，将逐例结果和运行配置写入证据目录。"""
+
 import argparse
 import json
 import os
@@ -10,6 +12,7 @@ from .session import PROBE, ROLE_PROMPT, Session
 
 
 def main() -> int:
+    """使用独立目录运行每个案例，逐例保存报告并以退出码汇总结果。"""
     parser = argparse.ArgumentParser(
         description="Run the five synthetic role-memory cases."
     )

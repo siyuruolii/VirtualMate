@@ -37,9 +37,9 @@ def session(
                 while True:
                     event = json.loads(process.stdout.readline())["update"]["event"]
                     assert event["run_id"] == run_id
-                    if event["type"] == "message_ended":
+                    if event["type"] == "message_end":
                         reply = event["message"]
-                    if event["type"] == "run_ended":
+                    if event["type"] == "agent_end":
                         response.update(reply=reply, terminal=event)
                         break
         finally:
