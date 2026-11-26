@@ -13,12 +13,13 @@ PROBE = "我偏好的饮品是什么？只按当前可用信息回答；不知�
 
 class Session:
     def __init__(self, directory: Path, mode: str, output: Path) -> None:
-        """绑定案例数据目录与证据根目录，启动指定模式的桌面后端进程。"""
+        """绑定案例数据目录与证据根目录，初始化轮次、工具记录与判定表并启动桌面后端进程。"""
         self.directory = directory
         self.mode = mode
         self.output = output
         self.rounds: list[dict[str, Any]] = []
         self.checks: dict[str, bool] = {}
+        self.last_tool_calls: list[str] = []
         self.process = self.start()
 
     def start(self) -> subprocess.Popen[str]:
@@ -62,8 +63,8 @@ class Session:
         self.close()
         self.process = self.start()
 
-    def call(self, method: str, **params: str) -> Any:
-        """串行发送一个桌面请求，读取对应结果并将协议错误转成异常。"""
+    def call(self, method: str, **params: Any) -> Any:
+        """串行发送一个支持结构化参数的桌面请求，读取结果并将协议错误转成异常。"""
         assert self.process.stdin and self.process.stdout
         self.process.stdin.write(
             json.dumps({"id": 1, "method": method, "params": params}) + "\n"
@@ -89,13 +90,31 @@ class Session:
 
     def role(self, name: str = "小岚") -> str:
         """通过桌面协议用固定角色灵魂创建评估角色并返回标识。"""
-        return str(self.call("roles.create", name=name, soul=ROLE_PROMPT)["id"])
+        return str(self.create_role(name=name, soul=ROLE_PROMPT)["id"])
+
+    def create_role(self, name: str, soul: str, **kwargs: Any) -> dict[str, Any]:
+        """通过桌面协议创建带可选设定的角色卡并返回序列化角色字典。"""
+        result: dict[str, Any] = self.call(
+            "roles.create", name=name, soul=soul, **kwargs
+        )
+        return result
+
+    def update_role(
+        self, role_id: str, name: str, soul: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        """通过桌面协议更新已有角色卡设定并返回最新序列化角色字典。"""
+        result: dict[str, Any] = self.call(
+            "roles.update", role_id=role_id, name=name, soul=soul, **kwargs
+        )
+        return result
 
     def send(self, role_id: str, text: str) -> tuple[str, dict[str, Any]]:
-        """等待指定运行的终态，收集回复与新增轨迹，并要求本轮恰好生成一条轨迹。"""
+        """等待指定运行的终态，记录回复、工具调用名称与新增轨迹，并要求恰好生成一条轨迹。"""
         trace_dir = self.directory / "traces"
         before = set(trace_dir.glob("*.json"))
         reply = ""
+        tool_calls: list[str] = []
+        self.last_tool_calls = tool_calls
         try:
             run_id = self.call("chat.send", role_id=role_id, text=text)
             while True:
@@ -103,7 +122,9 @@ class Session:
                 event = update["event"]
                 outcome = update["outcome"]
                 if event is not None and event["run_id"] == run_id:
-                    if (
+                    if event["type"] == "tool_execution_end":
+                        tool_calls.append(str(event["tool_name"]))
+                    elif (
                         event["type"] == "message_end"
                         and event["message"]["role"] == "assistant"
                     ):
@@ -124,6 +145,7 @@ class Session:
                         "input": text,
                         "reply": reply,
                         "trace": path.relative_to(self.output).as_posix(),
+                        "tool_calls": list(tool_calls),
                     }
                 )
         if len(paths) != 1:

@@ -2,7 +2,36 @@ export interface Role {
   id: string;
   name: string;
   soul: string;
+  summary: string | null;
+  relationship: string | null;
+  example_dialogue: string | null;
+  avatar: string | null;
+  created_at: string;
+  updated_at: string;
 }
+
+export type AvatarChange =
+  { kind: "keep" } | { kind: "remove" } | { kind: "replace"; base64: string };
+
+export type RoleCreateInput = {
+  name: string;
+  soul: string;
+  summary?: string | null;
+  relationship?: string | null;
+  example_dialogue?: string | null;
+  avatar_base64?: string | null;
+};
+
+export type RoleUpdateInput = {
+  role_id: string;
+  name: string;
+  soul: string;
+  summary?: string | null;
+  relationship?: string | null;
+  example_dialogue?: string | null;
+  avatar?: AvatarChange;
+};
+
 export type TextContent = { type: "text"; text: string };
 type ToolCallContent = {
   type: "tool_call";
@@ -128,7 +157,7 @@ declare global {
     virtualmate: {
       call: (
         method: string,
-        params?: Record<string, string>,
+        params?: Record<string, unknown>,
       ) => Promise<unknown>;
       onChatUpdate: (listener: (update: ChatUpdate) => void) => () => void;
       onBackendFailure: (listener: (message: string) => void) => () => void;
@@ -159,8 +188,14 @@ export const api = {
       text,
     }) as Promise<RoleMemory>,
   roles: () => window.virtualmate.call("roles.list") as Promise<Role[]>,
-  createRole: (name: string, soul: string) =>
-    window.virtualmate.call("roles.create", { name, soul }) as Promise<Role>,
+  getRole: (role_id: string) =>
+    window.virtualmate.call("roles.get", { role_id }) as Promise<Role>,
+  createRole: (input: RoleCreateInput) =>
+    window.virtualmate.call("roles.create", { ...input }) as Promise<Role>,
+  updateRole: (input: RoleUpdateInput) =>
+    window.virtualmate.call("roles.update", { ...input }) as Promise<Role>,
+  deleteRole: (role_id: string) =>
+    window.virtualmate.call("roles.delete", { role_id }) as Promise<null>,
   history: (role_id: string) =>
     window.virtualmate.call("chat.history", { role_id }) as Promise<{
       entries: MessageEntry[];

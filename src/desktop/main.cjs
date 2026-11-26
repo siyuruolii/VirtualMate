@@ -1,8 +1,16 @@
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, protocol } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 const { Backend } = require("./backend.cjs");
 
 const root = path.resolve(__dirname, "../..");
+const MAX_AVATAR_BASE64_CHARS = 4_000_000;
+const AVATAR_FILENAME_RE = /^\/([0-9a-f]{32}\.(png|jpg|webp))$/;
+const AVATAR_MIME_TYPES = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  webp: "image/webp",
+};
 const methods = new Set([
   "roles.list",
   "roles.get",
@@ -22,6 +30,66 @@ const methods = new Set([
 ]);
 let backend;
 let quitting = false;
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "virtualmate-avatar",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: false,
+      bypassCSP: false,
+    },
+  },
+]);
+
+async function handleAvatarRequest(avatarsDir, request) {
+  if (request.method !== "GET") return new Response(null, { status: 405 });
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  const match =
+    url.hostname === "file" ? AVATAR_FILENAME_RE.exec(url.pathname) : null;
+  if (!match) return new Response(null, { status: 400 });
+
+  try {
+    const dirStat = await fs.promises.lstat(avatarsDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return new Response(null, { status: 400 });
+    }
+    const avatarsReal = await fs.promises.realpath(avatarsDir);
+    const candidate = path.join(avatarsReal, match[1]);
+    const stat = await fs.promises.lstat(candidate);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return new Response(null, { status: 400 });
+    }
+    const realCandidate = await fs.promises.realpath(candidate);
+    if (path.dirname(realCandidate) !== avatarsReal) {
+      return new Response(null, { status: 400 });
+    }
+    const buffer = await fs.promises.readFile(realCandidate);
+    const mime = AVATAR_MIME_TYPES[match[2]];
+    return new Response(buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": mime,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "public, max-age=31536000, immutable",
+      },
+    });
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return new Response(null, { status: 404 });
+    }
+    if (error && (error.code === "ENOTDIR" || error.code === "ELOOP")) {
+      return new Response(null, { status: 400 });
+    }
+    return new Response(null, { status: 500 });
+  }
+}
 
 function broadcast(channel, payload) {
   if (quitting) return;
@@ -54,17 +122,33 @@ async function openWindow() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else
   app.whenReady().then(async () => {
+    const dataDir = process.env.VIRTUALMATE_DATA_DIR || app.getPath("userData");
+    const avatarsDir = path.join(dataDir, "avatars");
     backend = new Backend(
       root,
-      process.env.VIRTUALMATE_DATA_DIR || app.getPath("userData"),
+      dataDir,
       (update) => broadcast("virtualmate:chat", update),
       (message) => broadcast("virtualmate:failure", message),
     );
     ipcMain.handle("virtualmate:call", async (event, method, params) => {
       if (event.senderFrame !== event.sender.mainFrame || !methods.has(method))
         throw new Error("无效操作。");
+      if (params && typeof params === "object") {
+        const hasOversizedBase64 =
+          (typeof params.avatar_base64 === "string" &&
+            params.avatar_base64.length > MAX_AVATAR_BASE64_CHARS) ||
+          (params.avatar &&
+            typeof params.avatar === "object" &&
+            typeof params.avatar.base64 === "string" &&
+            params.avatar.base64.length > MAX_AVATAR_BASE64_CHARS);
+        if (hasOversizedBase64)
+          throw new Error("头像图片过大，不能超过 2 MB。");
+      }
       return backend.call(method, params);
     });
+    protocol.handle("virtualmate-avatar", (request) =>
+      handleAvatarRequest(avatarsDir, request),
+    );
     await openWindow();
     app.on("activate", () => {
       if (!BrowserWindow.getAllWindows().length) void openWindow();

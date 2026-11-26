@@ -1,5 +1,7 @@
-"""公开角色、角色卡字段与角色仓储，供桌面协议和应用层使用。"""
+"""公开角色、角色卡字段、头像存储与角色仓储，供桌面协议和应用层使用。"""
 
+from .avatars import MAX_BASE64_CHARS as MAX_BASE64_CHARS
+from .avatars import AvatarStore as AvatarStore
 from .repository import Roles as Roles
 from .role import AvatarFilename as AvatarFilename
 from .role import OptionalExampleDialogue as OptionalExampleDialogue

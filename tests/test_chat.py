@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import json
+import struct
 import unittest
 from collections.abc import AsyncGenerator
 from contextlib import closing
@@ -36,7 +38,7 @@ from virtualmate.messages import (
     message_text,
 )
 from virtualmate.role_memory import RoleMemories
-from virtualmate.roles import Roles
+from virtualmate.roles import AvatarStore, Roles
 from virtualmate.storage import connect
 
 
@@ -585,3 +587,81 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 [message_text(msg) for msg in recorded_requests[1].messages],
                 ["第一句", "reply-1", "第二句"],
             )
+
+    async def test_role_lifecycle_cleans_avatar_on_delete_and_guards_active_run(
+        self,
+    ) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class ControlledModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                started.set()
+                await release.wait()
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="done")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        png_b64 = base64.b64encode(
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">II", 8, 8)
+            + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+        ).decode("ascii")
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            avatars_dir = Path(directory) / "avatars"
+            avatars = AvatarStore(avatars_dir)
+            roles = Roles(connection)
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                Conversations(connection),
+                RoleMemories(connection),
+                ControlledModel(),
+                Path(directory) / "traces",
+                notify,
+            )
+            lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
+            role = lifecycle.create("小岚", "温和", avatar_base64=png_b64)
+            assert role.avatar is not None
+            self.assertTrue((avatars_dir / role.avatar).is_file())
+
+            chat.start(role.id, text="你好")
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+
+                with self.assertRaisesRegex(
+                    ValueError, "当前角色正在回复，暂时无法编辑角色。"
+                ):
+                    lifecycle.update(
+                        role.id,
+                        name="小岚",
+                        soul="温和",
+                        avatar_action="remove",
+                    )
+                self.assertTrue((avatars_dir / role.avatar).is_file())
+
+                release.set()
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            deleted_avatar = lifecycle.delete(role.id)
+            self.assertEqual(deleted_avatar, role.avatar)
+            self.assertFalse((avatars_dir / role.avatar).exists())

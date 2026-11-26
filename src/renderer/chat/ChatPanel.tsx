@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Content, Role } from "../api";
+import { RoleAvatar } from "../roles/RoleAvatar";
 import type { ChatState } from "./state";
 
 function ContentBlocks({ blocks }: { blocks: Content[] }) {
@@ -48,7 +49,7 @@ export function ChatPanel({
       <div className="messages" aria-live="polite" aria-busy={blocked}>
         {!entries.length && !run && (
           <div className="chat-empty">
-            <div className="large-avatar">{role.name.slice(0, 1)}</div>
+            <RoleAvatar role={role} size="lg" />
             <h1>和{role.name}聊聊</h1>
             <p>从一句问候开始。</p>
           </div>

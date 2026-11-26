@@ -8,7 +8,7 @@ import sqlite3
 import sys
 from contextlib import AsyncExitStack, closing
 from pathlib import Path
-from typing import assert_never
+from typing import Literal, assert_never
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
@@ -18,7 +18,7 @@ from virtualmate.agent import Model, Tool, local_time_tool, workspace_tools
 from virtualmate.application import Chat, RoleLifecycle
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories
-from virtualmate.roles import Roles
+from virtualmate.roles import AvatarStore, Roles
 from virtualmate.storage import connect
 
 from .fixture import FixtureModel
@@ -28,8 +28,11 @@ from .protocol import (
     DeleteMemory,
     Failure,
     ForRole,
+    KeepAvatar,
     Notification,
     Params,
+    RemoveAvatar,
+    ReplaceAvatar,
     Request,
     Result,
     SendMessage,
@@ -52,6 +55,8 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
         tools += workspace_tools(project_root)
     with closing(connect(data_dir / "virtualmate-v3.sqlite3")) as connection:
         roles = Roles(connection)
+        avatars = AvatarStore(data_dir / "avatars")
+        avatars.prune_orphans(roles.list_avatar_filenames())
         conversations = Conversations(connection)
         memories = RoleMemories(connection)
 
@@ -64,7 +69,7 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
             lambda update: write(Notification(update=update)),
             tools=tools,
         )
-        role_lifecycle = RoleLifecycle(roles, chat)
+        role_lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
 
         def dispatch(request: Request) -> Result:
             """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
@@ -84,9 +89,24 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
                         summary=role.summary,
                         relationship=role.relationship,
                         example_dialogue=role.example_dialogue,
+                        avatar_base64=role.avatar_base64,
                     )
                 case "roles.update":
                     role_update = UpdateRole.model_validate(request.params)
+                    avatar_action: Literal["keep", "remove", "replace"]
+                    avatar_base64: str | None
+                    match role_update.avatar:
+                        case KeepAvatar():
+                            avatar_action = "keep"
+                            avatar_base64 = None
+                        case RemoveAvatar():
+                            avatar_action = "remove"
+                            avatar_base64 = None
+                        case ReplaceAvatar(base64=encoded):
+                            avatar_action = "replace"
+                            avatar_base64 = encoded
+                        case _:
+                            assert_never(role_update.avatar)
                     return role_lifecycle.update(
                         role_update.role_id,
                         name=role_update.name,
@@ -94,6 +114,8 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
                         summary=role_update.summary,
                         relationship=role_update.relationship,
                         example_dialogue=role_update.example_dialogue,
+                        avatar_action=avatar_action,
+                        avatar_base64=avatar_base64,
                     )
                 case "roles.delete":
                     role_lifecycle.delete(
