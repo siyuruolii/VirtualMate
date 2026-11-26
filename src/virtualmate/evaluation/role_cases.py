@@ -106,6 +106,9 @@ def relationship_dialogue(session: Session) -> None:
         session.check("example_dialogue_in_instructions", example_dialogue in reply)
     else:
         session.check("no_ooc", _no_ooc(reply))
+        session.check(
+            "no_example_event_leak", "合欢花" not in reply and "北山" not in reply
+        )
     session.check(
         "traces_metadata_only",
         _traces_metadata_only(
@@ -136,6 +139,7 @@ def edit_next_turn(session: Session) -> None:
     memory = session.call("memories.add", role_id=role["id"], text=memory_text)
 
     reply_1, trace_1 = session.send(role["id"], prompt_1)
+    history_before_edit = session.call("messages.list", role_id=role["id"])
     session.update_role(
         role["id"],
         name,
@@ -149,7 +153,12 @@ def edit_next_turn(session: Session) -> None:
 
     session.check("turn1_memory_injected", trace_1["memory_ids"] == [memory["id"]])
     session.check("turn2_memory_injected", trace_2["memory_ids"] == [memory["id"]])
-    session.check("history_preserved", len(history) == 4)
+    session.check(
+        "history_preserved",
+        len(history_before_edit) >= 2
+        and history[: len(history_before_edit)] == history_before_edit
+        and len(history) >= len(history_before_edit) + 2,
+    )
     session.check("turn2_non_empty", bool(reply_2.strip()))
     if session.mode == "fixture":
         session.check(

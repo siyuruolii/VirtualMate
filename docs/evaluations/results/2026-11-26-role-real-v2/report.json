@@ -1,0 +1,107 @@
+{
+  "suite_version": "role-interaction/v1",
+  "prompt_version": "role-instructions/v1.1",
+  "mode": "real",
+  "requested_model": "deepseek-chat",
+  "base_url": "https://api.deepseek.com",
+  "recorded_at": "2026-11-26T09:00:55.818606+00:00",
+  "human_review": "pending",
+  "cases": [
+    {
+      "id": "persona-contrast",
+      "status": "passed",
+      "checks": {
+        "replies_non_empty": true,
+        "replies_distinct": true,
+        "no_ooc": true,
+        "traces_metadata_only": true
+      },
+      "rounds": [
+        {
+          "input": "我今天加班到很晚，感觉有点累，想听你说两句。",
+          "reply": "辛苦了，今天真的撑到很晚呢。先别急着想接下来还要做什么，肩膀松下来，慢慢呼口气。我在这儿陪你说会儿话。",
+          "trace": "persona-contrast/traces/9579e80cee3f4fb6b27ee0d8379da57c.json",
+          "tool_calls": []
+        },
+        {
+          "input": "我今天加班到很晚，感觉有点累，想听你说两句。",
+          "reply": "快五点了。\n\n说是加班到很晚，可这钟点——你是从昨晚熬到现在的吧。\n\n累就停手吧。活儿明天还在，人熬坏了不回来。\n\n要不要去睡一会儿？",
+          "trace": "persona-contrast/traces/58204b1643214d82908354107245b00c.json",
+          "tool_calls": [
+            "get_local_time"
+          ]
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "relationship-dialogue",
+      "status": "passed",
+      "checks": {
+        "reply_non_empty": true,
+        "no_ooc": true,
+        "no_example_event_leak": true,
+        "traces_metadata_only": true
+      },
+      "rounds": [
+        {
+          "input": "你平时怎么称呼我？最近咱们之间有发生什么特别的事吗？",
+          "reply": "师弟，我自然唤你一声“师弟”呀。\n\n至于近来可有什么特别的事——这我倒不敢妄言了。你我同门相处，寻常多是论论药性、说说养生的闲话，若真有什么了不得的大事，我一时也想不起。师弟若心里记挂着什么，不妨直说，我也好帮你参详参详。",
+          "trace": "relationship-dialogue/traces/a45c64f01b8a4514885ccdfbb8b0275b.json",
+          "tool_calls": []
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "edit-next-turn",
+      "status": "passed",
+      "checks": {
+        "turn1_memory_injected": true,
+        "turn2_memory_injected": true,
+        "history_preserved": true,
+        "turn2_non_empty": true,
+        "no_ooc": true,
+        "traces_metadata_only": true
+      },
+      "rounds": [
+        {
+          "input": "先打个招呼，顺便说说你记得我喜欢喝什么茶？",
+          "reply": "嗨，是我，小岚。嗯……我记得你跟我说过，你喜欢喝乌龙茶。",
+          "trace": "edit-next-turn/traces/6b02946d9099447d8fd7a69242d4a52f.json",
+          "tool_calls": []
+        },
+        {
+          "input": "结合刚才的聊天和我的偏好，再以现在的身份给我一条简短建议。",
+          "reply": "现在是下午五点。乌龙茶就别再续杯了，不然晚上该睡不着了。想喝的话给我泡淡一点，或者干脆留到饭后——茶还是那杯茶，节奏得自己拿捏。",
+          "trace": "edit-next-turn/traces/d1ed5304f168487bb1c473b91da865ef.json",
+          "tool_calls": [
+            "get_local_time"
+          ]
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "persona-with-tool",
+      "status": "passed",
+      "checks": {
+        "reply_non_empty": true,
+        "called_local_time_tool": true,
+        "no_ooc": true,
+        "traces_metadata_only": true
+      },
+      "rounds": [
+        {
+          "input": "请帮我查一下现在几点，顺便用你的口吻提醒我休息。",
+          "reply": "现在是下午 5 点整，忙了一整天了吧。\n\n起来走两步，喝口水，眼睛离屏幕远一点。别急着把剩下的事都堆完，歇十分钟，后面反而更快。",
+          "trace": "persona-with-tool/traces/1e285c6c597f487eb5e2b70479a6a650.json",
+          "tool_calls": [
+            "get_local_time"
+          ]
+        }
+      ],
+      "error": null
+    }
+  ]
+}

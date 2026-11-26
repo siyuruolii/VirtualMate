@@ -31,7 +31,7 @@ def _build_report(
     if suite == "role":
         return {
             "suite_version": "role-interaction/v1",
-            "prompt_version": "role-instructions/v1",
+            "prompt_version": "role-instructions/v1.1",
             "mode": mode,
             "requested_model": requested_model,
             "base_url": base_url,

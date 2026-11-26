@@ -59,7 +59,7 @@ class RoleEvaluationTest(unittest.TestCase):
                 Path(directory, "report.json").read_text(encoding="utf-8")
             )
             self.assertEqual(report["suite_version"], "role-interaction/v1")
-            self.assertEqual(report["prompt_version"], "role-instructions/v1")
+            self.assertEqual(report["prompt_version"], "role-instructions/v1.1")
             self.assertEqual(report["human_review"], "not_applicable")
             self.assertEqual(
                 [case["id"] for case in report["cases"]],

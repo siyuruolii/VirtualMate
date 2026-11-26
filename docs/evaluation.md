@@ -42,7 +42,7 @@ CI 使用替代模型验证链路和状态。真实模型单独运行并报告�
 
 流式运行的单独验收见[可中断的桌面流式运行 v1](evaluations/streaming-v1.md)。
 
-完整角色卡与系统指令组装的交互质量评估见[角色交互质量评估 v1](evaluations/role-interaction-v1.md)，覆盖角色区分度与不 OOC、关系称呼与说话示例、编辑后次轮生效以及人设与 `get_local_time` 工具协同。
+完整角色卡与系统指令组装的交互质量评估见[角色交互质量评估 v1](evaluations/role-interaction-v1.md)，覆盖角色区分度与不 OOC、关系称呼与说话示例、编辑后次轮生效以及人设与 `get_local_time` 工具协同；真实模型调优前基线见[v1 结果](evaluations/results/2026-11-26-role-real/result.md)，收紧示例约束至 `role-instructions/v1.1` 后的复测见[v1.1 结果](evaluations/results/2026-11-26-role-real-v2/result.md)。
 
 ## 工具与多轮运行
 

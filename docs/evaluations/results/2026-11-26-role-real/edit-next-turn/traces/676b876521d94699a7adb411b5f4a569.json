@@ -1,0 +1,36 @@
+{
+  "run_id": "676b876521d94699a7adb411b5f4a569",
+  "message_ids": [
+    "eeac75af0e0841038465a406abff66cc",
+    "b32e573723ca42148fc5dcbe994fcf6b",
+    "c3747bdbc8684bd7aba39721d0b0c3e3"
+  ],
+  "stages": [
+    {
+      "name": "user_persistence",
+      "status": "ok",
+      "elapsed_ms": 17.904900014400482
+    },
+    {
+      "name": "context",
+      "status": "ok",
+      "elapsed_ms": 0.08719996549189091
+    },
+    {
+      "name": "model",
+      "status": "ok",
+      "elapsed_ms": 1145.6963999662548
+    },
+    {
+      "name": "persistence",
+      "status": "ok",
+      "elapsed_ms": 18.894500040914863
+    }
+  ],
+  "model": "deepseek-flash",
+  "input_tokens": 503,
+  "output_tokens": 14,
+  "memory_ids": [
+    "cc9c45aae3a14ba0b4d17436aa5febc9"
+  ]
+}
