@@ -9,6 +9,7 @@ FAST_PYTHON_TESTS = (
     "tests.test_chat",
     "tests.test_harness",
     "tests.test_streaming_harness",
+    "tests.test_traces",
 )
 
 

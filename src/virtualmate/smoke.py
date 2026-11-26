@@ -1,22 +1,22 @@
-"""用固定合成对话直接运行 Agent，检查真实模型调用和轨迹输出。"""
+"""用固定合成对话直接运行 Agent，检查真实模型调用和 SQLite 轨迹落盘。"""
 
 import argparse
 import asyncio
-import json
 import os
 import sys
-from dataclasses import asdict
 from pathlib import Path
+from typing import TextIO
 
 from openai import AsyncOpenAI
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
 from virtualmate.agent import (
     AgentEndEvent,
+    AgentEvent,
     MessageEndEvent,
     RoleProfile,
-    RunTrace,
-    run_turn,
+    TraceCaptureConfig,
+    run_observed_turn,
 )
 from virtualmate.messages import (
     AssistantMessage,
@@ -24,6 +24,7 @@ from virtualmate.messages import (
     UserMessage,
     message_text,
 )
+from virtualmate.traces import TraceStore, close_traces, connect_traces
 
 CASE_VERSION = "role-chat/v3"
 PROMPT_VERSION = "warm-role/v1"
@@ -42,46 +43,82 @@ MESSAGES = (
 )
 
 
+def _safe_print(text: str, *, stream: TextIO | None = None) -> None:
+    """安全输出控制台文本，遇到 cp1252 等非 UTF-8 编码限制时使用反斜杠转义回退。"""
+    target = sys.stdout if stream is None else stream
+    encoding = getattr(target, "encoding", None) or "utf-8"
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        safe_text = text.encode(encoding, errors="backslashreplace").decode(encoding)
+        print(safe_text, file=target)
+    else:
+        print(text, file=target)
+
+
 async def main() -> int:
-    """读取命令行模型配置，执行固定用例并按运行结果返回退出码。"""
+    """读取命令行模型配置，执行固定用例并写入轨迹数据库，按运行结果返回退出码。"""
     parser = argparse.ArgumentParser(
         description="Run the fixed VirtualMate Harness case."
     )
     parser.add_argument("--model", required=True)
     parser.add_argument("--base-url")
-    parser.add_argument("--trace-dir", type=Path, default=Path(".virtualmate/traces"))
+    parser.add_argument(
+        "--trace-db", type=Path, default=Path(".virtualmate/traces.sqlite3")
+    )
+    parser.add_argument("--capture-content", action="store_true")
     args = parser.parse_args()
-    trace_dir: Path = args.trace_dir
-
-    def save_trace(trace: RunTrace) -> None:
-        """保存运行轨迹，附上案例版本、提示词版本和请求模型名，并报告文件路径。"""
-        trace_dir.mkdir(parents=True, exist_ok=True)
-        path = trace_dir / f"{trace.run_id}.json"
-        record = {
-            "case_version": CASE_VERSION,
-            "prompt_version": PROMPT_VERSION,
-            "requested_model": args.model,
-            **asdict(trace),
-        }
-        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        print(f"Trace: {path}", file=sys.stderr)
+    trace_db: Path = args.trace_db
 
     if not os.environ.get("OPENAI_API_KEY"):
-        print("OPENAI_API_KEY is missing.", file=sys.stderr)
+        _safe_print("OPENAI_API_KEY is missing.", stream=sys.stderr)
         return 1
 
+    terminal_error: str | None = None
+
+    def handle_event(event: AgentEvent) -> None:
+        """打印最终助手消息文本并捕获运行结束时的错误消息。"""
+        nonlocal terminal_error
+        if isinstance(event, MessageEndEvent):
+            _safe_print(message_text(event.message))
+        elif isinstance(event, AgentEndEvent) and event.status != "ok":
+            terminal_error = event.error or "Harness run was interrupted."
+
     async with AsyncOpenAI(base_url=args.base_url, timeout=30, max_retries=0) as client:
-        async for event in run_turn(
+        trace = await run_observed_turn(
             RoleProfile(name="小岚", soul=SOUL),
             MESSAGES,
             model=OpenAIChatModel(client, args.model),
-            record_trace=save_trace,
-        ):
-            if isinstance(event, MessageEndEvent):
-                print(message_text(event.message))
-            if isinstance(event, AgentEndEvent) and event.status != "ok":
-                print(event.error or "Harness run was interrupted.", file=sys.stderr)
-                return 1
+            capture=TraceCaptureConfig(capture_content=args.capture_content),
+            on_event=handle_event,
+        )
+
+    enriched = trace.model_copy(
+        update={
+            "attributes": {
+                **trace.attributes,
+                "case_version": CASE_VERSION,
+                "prompt_version": PROMPT_VERSION,
+                "requested_model": args.model,
+            }
+        }
+    )
+    connection = connect_traces(trace_db)
+    try:
+        TraceStore(connection).record(enriched)
+    finally:
+        close_traces(connection)
+    _safe_print(
+        f"Trace: {trace_db} (run_id={enriched.run_id})",
+        stream=sys.stderr,
+    )
+
+    if enriched.status != "ok":
+        _safe_print(
+            terminal_error or "Harness run was interrupted.",
+            stream=sys.stderr,
+        )
+        return 1
     return 0
 
 

@@ -1,0 +1,273 @@
+"""提供面向 RunTrace 与 SQLite 轨迹库的确定性评估断言函数。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Sequence
+from contextlib import closing
+from pathlib import Path
+
+from virtualmate.agent import (
+    ErrorType,
+    RunTrace,
+    StopReason,
+    TraceSpan,
+    TraceStatus,
+)
+
+
+def _ordered_spans(trace: RunTrace) -> list[TraceSpan]:
+    """按 sequence 升序返回轨迹内的全部 Span。"""
+    return sorted(trace.spans, key=lambda span: span.sequence)
+
+
+def assert_span_tree_valid(trace: RunTrace) -> None:
+    """校验 Span 根拓扑、递增序号、父子时间边界以及零正文模式下的空载荷不变量。"""
+    ordered = _ordered_spans(trace)
+    if not ordered:
+        raise AssertionError("RunTrace spans must not be empty.")
+    roots = [span for span in ordered if span.parent_span_id is None]
+    if len(roots) != 1:
+        raise AssertionError(f"Expected exactly 1 root span, found {len(roots)}.")
+    root = roots[0]
+    if root.operation != "invoke_agent" or root.sequence != 0:
+        raise AssertionError(
+            f"Root span must be invoke_agent at sequence=0, got {root.operation}@{root.sequence}."
+        )
+    sequences = [span.sequence for span in ordered]
+    if sequences != list(range(len(ordered))):
+        raise AssertionError(
+            f"Span sequences must be contiguous starting at 0, got {sequences}."
+        )
+    by_id = {span.span_id: span for span in ordered}
+    for span in ordered:
+        if not trace.content_captured and span.payload is not None:
+            raise AssertionError(
+                f"Span {span.span_id} has non-null payload while content_captured=False."
+            )
+        if span.ended_at < span.started_at:
+            raise AssertionError(
+                f"Span {span.span_id} ended before it started: {span.ended_at} < {span.started_at}."
+            )
+        if span.parent_span_id is not None:
+            parent = by_id.get(span.parent_span_id)
+            if parent is None:
+                raise AssertionError(
+                    f"Span {span.span_id} references missing parent {span.parent_span_id}."
+                )
+            if span.started_at < parent.started_at or span.ended_at > parent.ended_at:
+                raise AssertionError(
+                    f"Child span {span.span_id} [{span.started_at}, {span.ended_at}] "
+                    f"escapes parent {parent.span_id} [{parent.started_at}, {parent.ended_at}]."
+                )
+
+
+def assert_run_status(
+    trace: RunTrace,
+    status: TraceStatus,
+    stop_reason: StopReason | None = None,
+) -> None:
+    """校验运行终态与可选的闭环停止原因。"""
+    if trace.status != status:
+        raise AssertionError(
+            f"Expected run status {status!r}, got {trace.status!r} (stop_reason={trace.stop_reason!r})."
+        )
+    if stop_reason is not None and trace.stop_reason != stop_reason:
+        raise AssertionError(
+            f"Expected stop_reason {stop_reason!r}, got {trace.stop_reason!r}."
+        )
+
+
+def assert_round_count(
+    trace: RunTrace,
+    *,
+    min_rounds: int | None = None,
+    max_rounds: int | None = None,
+    exact: int | None = None,
+) -> None:
+    """校验运行记录的模型交互轮次是否落在期望范围内。"""
+    rounds = trace.round_count
+    if exact is not None and rounds != exact:
+        raise AssertionError(f"Expected round_count == {exact}, got {rounds}.")
+    if min_rounds is not None and rounds < min_rounds:
+        raise AssertionError(f"Expected round_count >= {min_rounds}, got {rounds}.")
+    if max_rounds is not None and rounds > max_rounds:
+        raise AssertionError(f"Expected round_count <= {max_rounds}, got {rounds}.")
+
+
+def assert_tool_sequence(
+    trace: RunTrace,
+    expected: Sequence[tuple[str, bool, ErrorType | None]],
+) -> None:
+    """按发生顺序校验所有 execute_tool 跨度的工具名、失败标志与受控错误分类。"""
+    actual = [
+        (span.tool_name or "", bool(span.tool_is_error), span.error_type)
+        for span in _ordered_spans(trace)
+        if span.operation == "execute_tool"
+    ]
+    expected_list = list(expected)
+    if actual != expected_list:
+        raise AssertionError(
+            f"Tool sequence mismatch: expected {expected_list!r}, got {actual!r}."
+        )
+
+
+def assert_memory_ids(trace: RunTrace, expected_ids: Sequence[str]) -> None:
+    """校验本次运行实际注入上下文的记忆标识列表。"""
+    actual = list(trace.memory_ids)
+    expected_list = list(expected_ids)
+    if actual != expected_list:
+        raise AssertionError(
+            f"Injected memory_ids mismatch: expected {expected_list!r}, got {actual!r}."
+        )
+
+
+def assert_context_budget(
+    trace: RunTrace,
+    *,
+    min_memory_count: int | None = None,
+    max_memory_count: int | None = None,
+    min_history_count: int | None = None,
+    monotonic_history: bool = False,
+) -> None:
+    """校验上下文预算指标边界以及多轮 chat 跨度的历史消息数是否严格单调递增。"""
+    budget = trace.context_budget
+    if budget is None:
+        raise AssertionError("RunTrace.context_budget is missing.")
+    context_spans = [
+        span for span in _ordered_spans(trace) if span.operation == "context"
+    ]
+    initial_budget = (
+        context_spans[0].context_budget
+        if context_spans and context_spans[0].context_budget is not None
+        else budget
+    )
+    if min_memory_count is not None and initial_budget.memory_count < min_memory_count:
+        raise AssertionError(
+            f"Expected memory_count >= {min_memory_count}, got {initial_budget.memory_count}."
+        )
+    if max_memory_count is not None and initial_budget.memory_count > max_memory_count:
+        raise AssertionError(
+            f"Expected memory_count <= {max_memory_count}, got {initial_budget.memory_count}."
+        )
+    if (
+        min_history_count is not None
+        and initial_budget.history_message_count < min_history_count
+    ):
+        raise AssertionError(
+            f"Expected history_message_count >= {min_history_count}, "
+            f"got {initial_budget.history_message_count}."
+        )
+    if monotonic_history:
+        chat_spans = [
+            span for span in _ordered_spans(trace) if span.operation == "chat"
+        ]
+        if len(chat_spans) < 2:
+            raise AssertionError(
+                f"Expected at least 2 chat spans for monotonic history check, got {len(chat_spans)}."
+            )
+        prev_count: int | None = None
+        for span in chat_spans:
+            if span.context_budget is None:
+                raise AssertionError(
+                    f"Chat span {span.span_id} (round {span.round_number}) lacks context_budget."
+                )
+            current = span.context_budget.history_message_count
+            if prev_count is not None and current <= prev_count:
+                raise AssertionError(
+                    f"Expected strictly increasing history_message_count across chat spans, "
+                    f"got {prev_count} then {current}."
+                )
+            prev_count = current
+
+
+def _serialize_trace_variants(trace: RunTrace) -> tuple[str, str]:
+    """生成紧凑与格式化两份轨迹 JSON 文本，覆盖转义与非转义字符串扫描。"""
+    return (
+        trace.model_dump_json(),
+        json.dumps(trace.model_dump(mode="json"), ensure_ascii=False),
+    )
+
+
+def assert_redacted_payload(
+    trace: RunTrace,
+    forbidden_texts: Sequence[str],
+) -> None:
+    """校验开启或关闭正文捕获后的轨迹序列化结果中不包含任何明文禁用词或凭据。"""
+    raw_json, unicode_json = _serialize_trace_variants(trace)
+    for text in forbidden_texts:
+        if not text:
+            continue
+        if text in raw_json or text in unicode_json:
+            raise AssertionError(
+                f"Forbidden text {text!r} leaked into trace {trace.run_id}."
+            )
+
+
+def assert_metadata_only(
+    db_path: Path,
+    traces: Sequence[RunTrace],
+    sensitive_texts: Sequence[str],
+) -> None:
+    """同时扫描序列化 RunTrace JSON 与 traces.sqlite3 全表原始行，验证零正文与零敏感泄露。"""
+    if not traces:
+        raise AssertionError("Expected at least one RunTrace for metadata-only check.")
+    non_empty_sensitive = [text for text in sensitive_texts if text]
+    for trace in traces:
+        if trace.content_captured:
+            raise AssertionError(
+                f"Trace {trace.run_id} has content_captured=True in metadata-only check."
+            )
+        assert_span_tree_valid(trace)
+        assert_redacted_payload(trace, non_empty_sensitive)
+
+    if not db_path.is_file():
+        raise AssertionError(f"Trace database does not exist: {db_path}")
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        run_rows = conn.execute("SELECT * FROM runs").fetchall()
+        span_rows = conn.execute("SELECT * FROM spans").fetchall()
+        if len(run_rows) < len(traces):
+            raise AssertionError(
+                f"Expected at least {len(traces)} runs in {db_path}, found {len(run_rows)}."
+            )
+        run_cols = [
+            desc[0] for desc in conn.execute("SELECT * FROM runs LIMIT 0").description
+        ]
+        span_cols = [
+            desc[0] for desc in conn.execute("SELECT * FROM spans LIMIT 0").description
+        ]
+        captured_idx = run_cols.index("content_captured")
+        payload_idx = span_cols.index("payload_json")
+
+        for row in run_rows:
+            if row[captured_idx] != 0:
+                raise AssertionError(
+                    f"SQLite runs row has content_captured={row[captured_idx]!r}."
+                )
+        for row in span_rows:
+            if row[payload_idx] is not None:
+                raise AssertionError(
+                    "SQLite spans row has non-null payload_json in metadata-only mode."
+                )
+
+        tables = [
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        for table in tables:
+            rows = conn.execute(f'SELECT * FROM "{table}"').fetchall()
+            for row in rows:
+                for value in row:
+                    if value is None:
+                        continue
+                    text_value = str(value)
+                    for secret in non_empty_sensitive:
+                        if secret in text_value:
+                            raise AssertionError(
+                                f"Sensitive text {secret!r} found in SQLite table {table!r}."
+                            )

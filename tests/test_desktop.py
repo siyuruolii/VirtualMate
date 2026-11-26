@@ -14,6 +14,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import IO, Any
 
+from virtualmate.traces import TraceStore, close_traces, connect_traces
+
 AVATAR_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)\Z")
 MAX_AVATAR_BYTES = 2 * 1024 * 1024
 MAX_BASE64_CHARS = 4_000_000
@@ -36,10 +38,16 @@ def make_png_bytes(
 
 
 def session(
-    directory: str, *commands: dict[str, Any], mode: str = "fixture"
+    directory: str,
+    *commands: dict[str, Any],
+    mode: str = "fixture",
+    env: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     environment = {**os.environ, "VIRTUALMATE_MODEL_MODE": mode}
     environment.pop("OPENAI_API_KEY", None)
+    environment.pop("VIRTUALMATE_TRACE_CAPTURE_CONTENT", None)
+    if env is not None:
+        environment.update(env)
     with subprocess.Popen(
         [sys.executable, "-m", "virtualmate.desktop", "--data-dir", directory],
         stdin=subprocess.PIPE,
@@ -148,20 +156,36 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(reply["usage"], {"input_tokens": 10, "output_tokens": 5})
             self.assertEqual(reply["finish_reason"], "stop")
 
-            traces = [
-                json.loads(path.read_text(encoding="utf-8"))
-                for path in Path(directory, "traces").glob("*.json")
-            ]
-            self.assertEqual(len(traces), 2)
-            failure = next(trace for trace in traces if trace["model"] is None)
-            self.assertEqual(
-                failure["message_ids"], [history[0]["message"]["message_id"]]
-            )
-            self.assertEqual(
-                [(stage["name"], stage["status"]) for stage in failure["stages"]],
-                [("user_persistence", "ok"), ("context", "ok"), ("model", "error")],
-            )
-            self.assertNotIn("先保存我", json.dumps(traces, ensure_ascii=False))
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                runs = TraceStore(trace_conn).list_runs()
+                self.assertEqual(len(runs), 2)
+                failure = next(run for run in runs if run.status == "error")
+                self.assertEqual(failure.stop_reason, "model_error")
+                self.assertEqual(
+                    failure.message_ids, (history[0]["message"]["message_id"],)
+                )
+                self.assertEqual(
+                    [(span.operation, span.status) for span in failure.spans],
+                    [
+                        ("invoke_agent", "error"),
+                        ("user_persistence", "ok"),
+                        ("context", "ok"),
+                        ("chat", "error"),
+                    ],
+                )
+                for run in runs:
+                    self.assertFalse(run.content_captured)
+                    self.assertTrue(all(span.payload is None for span in run.spans))
+                self.assertNotIn(
+                    "先保存我",
+                    "".join(run.model_dump_json() for run in runs),
+                )
+                raw_rows = trace_conn.execute("SELECT * FROM spans").fetchall()
+                self.assertTrue(all(row["payload_json"] is None for row in raw_rows))
+                self.assertNotIn("先保存我", str([tuple(row) for row in raw_rows]))
+            finally:
+                close_traces(trace_conn)
 
     def test_protocol_rejects_missing_wrong_type_and_unknown_fields(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -294,6 +318,13 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM role_memories").fetchone()[0], 0
                 )
+
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                preserved_runs = TraceStore(trace_conn).list_runs(role_id=role_a["id"])
+                self.assertEqual(len(preserved_runs), 2)
+            finally:
+                close_traces(trace_conn)
 
     def test_role_protocol_rejects_invalid_types_and_unknown_fields(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -649,3 +680,53 @@ class DesktopTest(unittest.TestCase):
             self.assertIsNone(removed_res["result"]["avatar"])
             self.assertIsNone(deleted_res["result"])
             self.assertFalse((avatars_dir / avatar_2).exists())
+
+    def test_trace_capture_content_env_flag_and_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            role = session(
+                directory,
+                command("roles.create", name="小岚", soul="温和"),
+            )[0]["result"]
+            role_id = role["id"]
+
+            default_res = session(
+                directory,
+                command(
+                    "chat.send",
+                    role_id=role_id,
+                    text="普通问题 sk-secret1234567890",
+                ),
+            )[0]
+            captured_res = session(
+                directory,
+                command(
+                    "chat.send",
+                    role_id=role_id,
+                    text="opt-in sk-secret1234567890 " + ("z" * 2050),
+                ),
+                env={"VIRTUALMATE_TRACE_CAPTURE_CONTENT": " true "},
+            )[0]
+
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                store = TraceStore(trace_conn)
+                default_trace = store.get_run(default_res["result"])
+                captured_trace = store.get_run(captured_res["result"])
+                assert default_trace is not None
+                assert captured_trace is not None
+                self.assertFalse(default_trace.content_captured)
+                self.assertTrue(
+                    all(span.payload is None for span in default_trace.spans)
+                )
+                self.assertNotIn("普通问题", default_trace.model_dump_json())
+
+                self.assertTrue(captured_trace.content_captured)
+                self.assertTrue(
+                    any(span.payload is not None for span in captured_trace.spans)
+                )
+                captured_json = captured_trace.model_dump_json()
+                self.assertNotIn("sk-secret1234567890", captured_json)
+                self.assertIn("<REDACTED>", captured_json)
+                self.assertIn("... [truncated ", captured_json)
+            finally:
+                close_traces(trace_conn)

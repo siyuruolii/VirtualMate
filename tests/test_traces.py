@@ -1,0 +1,516 @@
+"""验证独立 SQLite 轨迹库建表、读写、90 天淘汰、24 小时节流、降级与 CLI 行为。"""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import unittest
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from virtualmate.agent import (
+    ChatPayload,
+    ContextBudget,
+    ContextPayload,
+    ExecuteToolPayload,
+    InvokeAgentPayload,
+    RunTrace,
+    RunTrigger,
+    StopReason,
+    TraceSpan,
+    TraceStatus,
+)
+from virtualmate.traces import (
+    TRACE_SCHEMA_VERSION,
+    FailingTraceSink,
+    TraceStore,
+    close_traces,
+    connect_traces,
+    export_runs_jsonl,
+    import_runs_jsonl,
+    iter_runs_jsonl,
+    open_traces_best_effort,
+)
+
+
+def _sample_budget(history_count: int = 1) -> ContextBudget:
+    return ContextBudget(
+        instructions_chars=120,
+        memory_count=1,
+        memory_chars=24,
+        history_message_count=history_count,
+        history_chars=48 * history_count,
+        tool_definition_count=2,
+        tool_definitions_chars=300,
+        total_input_chars=444 + 48 * history_count,
+        estimated_input_tokens=150,
+    )
+
+
+def _make_trace(
+    run_id: str,
+    *,
+    role_id: str | None = "role-1",
+    conversation_id: str | None = "conv-1",
+    trigger: RunTrigger = "send",
+    status: TraceStatus = "ok",
+    stop_reason: StopReason = "completed",
+    started_at: str = "2026-11-26T12:00:00.000000Z",
+    ended_at: str = "2026-11-26T12:00:01.250000Z",
+    content_captured: bool = False,
+) -> RunTrace:
+    root_id = f"{run_id[:12]}0000"
+    context_id = f"{run_id[:12]}0001"
+    chat_id = f"{run_id[:12]}0002"
+    tool_id = f"{run_id[:12]}0003"
+    budget = _sample_budget(1)
+    next_budget = _sample_budget(2)
+
+    spans = (
+        TraceSpan(
+            span_id=root_id,
+            parent_span_id=None,
+            sequence=0,
+            operation="invoke_agent",
+            name="invoke_agent",
+            status=status,
+            error_type="model_error" if status == "error" else None,
+            started_at=started_at,
+            ended_at=ended_at,
+            elapsed_ms=1250.0,
+            model="gpt-4o-mini",
+            input_tokens=100,
+            output_tokens=40,
+            attributes={"round_count": 1},
+            payload=(
+                InvokeAgentPayload(
+                    user_input_preview="你好，请帮我查时间",
+                    final_reply_preview="现在是中午十二点。",
+                    truncated=False,
+                )
+                if content_captured
+                else None
+            ),
+        ),
+        TraceSpan(
+            span_id=context_id,
+            parent_span_id=root_id,
+            sequence=1,
+            operation="context",
+            name="context",
+            status="ok",
+            started_at=started_at,
+            ended_at=started_at,
+            elapsed_ms=2.5,
+            context_budget=budget,
+            payload=(
+                ContextPayload(
+                    instructions_preview="你是耐心助手",
+                    user_input_preview="你好，请帮我查时间",
+                )
+                if content_captured
+                else None
+            ),
+        ),
+        TraceSpan(
+            span_id=chat_id,
+            parent_span_id=root_id,
+            sequence=2,
+            operation="chat",
+            name="chat",
+            status=status,
+            error_type="model_error" if status == "error" else None,
+            round_number=1,
+            started_at=started_at,
+            ended_at=ended_at,
+            elapsed_ms=900.0,
+            ttft_ms=120.5,
+            model="gpt-4o-mini",
+            finish_reason="tool_calls" if status == "ok" else "error",
+            input_tokens=100,
+            output_tokens=40,
+            context_budget=next_budget,
+            payload=(
+                ChatPayload(
+                    reply_preview="让我查一下时间",
+                    tool_calls_requested=("get_local_time",),
+                )
+                if content_captured
+                else None
+            ),
+        ),
+        TraceSpan(
+            span_id=tool_id,
+            parent_span_id=root_id,
+            sequence=3,
+            operation="execute_tool",
+            name="execute_tool:get_local_time",
+            status="ok" if status != "cancelled" else "cancelled",
+            error_type="interrupted" if status == "cancelled" else None,
+            round_number=1,
+            started_at=started_at,
+            ended_at=ended_at,
+            elapsed_ms=15.0,
+            tool_name="get_local_time",
+            tool_call_id="call-1",
+            tool_is_error=status == "cancelled",
+            attributes={"progress_count": 1},
+            payload=(
+                ExecuteToolPayload(
+                    tool_args={"timezone": "Asia/Shanghai"},
+                    tool_result_summary="2026-11-26 20:00:00",
+                )
+                if content_captured
+                else None
+            ),
+        ),
+    )
+
+    return RunTrace(
+        schema_version=1,
+        run_id=run_id,
+        trace_id=run_id,
+        role_id=role_id,
+        conversation_id=conversation_id,
+        trigger=trigger,
+        status=status,
+        stop_reason=stop_reason,
+        started_at=started_at,
+        ended_at=ended_at,
+        elapsed_ms=1250.0,
+        model="gpt-4o-mini",
+        input_tokens=100,
+        output_tokens=40,
+        round_count=1,
+        tool_call_count=1,
+        tool_error_count=1 if status == "cancelled" else 0,
+        message_ids=("msg-1", "msg-2"),
+        memory_ids=("mem-1",),
+        context_budget=budget,
+        content_captured=content_captured,
+        attributes={"trigger": trigger},
+        spans=spans,
+    )
+
+
+class TracesStoreTest(unittest.TestCase):
+    def test_connect_traces_schema_pragmas_and_version_mismatch(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "nested" / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                journal_mode = str(
+                    conn.execute("PRAGMA journal_mode").fetchone()[0]
+                ).lower()
+                foreign_keys = int(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+                busy_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+                tables = {
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                indexes = {
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'index'"
+                    ).fetchall()
+                }
+            finally:
+                close_traces(conn)
+
+            self.assertEqual(version, TRACE_SCHEMA_VERSION)
+            self.assertEqual(journal_mode, "wal")
+            self.assertEqual(foreign_keys, 1)
+            self.assertEqual(busy_timeout, 5000)
+            self.assertTrue({"runs", "spans"}.issubset(tables))
+            self.assertTrue(
+                {
+                    "idx_runs_started_at",
+                    "idx_runs_status_started_at",
+                    "idx_runs_role_started_at",
+                    "idx_spans_run_seq",
+                    "idx_spans_op_tool",
+                }.issubset(indexes)
+            )
+
+            # Existing DB with unexpected user_version must raise ValueError
+            bad_version_db = Path(directory) / "bad_version.sqlite3"
+            with closing(sqlite3.connect(bad_version_db)) as raw:
+                raw.execute("PRAGMA user_version = 2")
+            with self.assertRaises(ValueError):
+                connect_traces(bad_version_db)
+
+            # Existing tables with user_version = 0 must raise ValueError
+            unversioned_db = Path(directory) / "unversioned.sqlite3"
+            with closing(sqlite3.connect(unversioned_db)) as raw:
+                raw.execute("CREATE TABLE legacy (id TEXT PRIMARY KEY)")
+            with self.assertRaises(ValueError):
+                connect_traces(unversioned_db)
+
+    def test_close_traces_checkpoints_wal_and_allows_temp_cleanup(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            store = TraceStore(conn)
+            store.record(_make_trace("a" * 32))
+            close_traces(conn)
+
+            # Calling close_traces(None) is safe
+            close_traces(None)
+
+            # Re-open in read-only or normal mode to confirm data checkpointed cleanly
+            with closing(sqlite3.connect(db_path)) as verify_conn:
+                count = int(
+                    verify_conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+                )
+            self.assertEqual(count, 1)
+
+    def test_roundtrip_metadata_only_and_content_captured(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                store = TraceStore(conn)
+                metadata_only = _make_trace(
+                    "1" * 32,
+                    role_id="role-a",
+                    started_at="2026-11-26T10:00:00.000000Z",
+                    content_captured=False,
+                )
+                captured = _make_trace(
+                    "2" * 32,
+                    role_id="role-b",
+                    started_at="2026-11-26T11:00:00.000000Z",
+                    content_captured=True,
+                )
+                store.record(metadata_only)
+                store.record(captured)
+
+                loaded_meta = store.get_run("1" * 32)
+                self.assertEqual(loaded_meta, metadata_only)
+                assert loaded_meta is not None
+                self.assertFalse(loaded_meta.content_captured)
+                self.assertTrue(all(s.payload is None for s in loaded_meta.spans))
+
+                loaded_captured = store.get_run("2" * 32)
+                self.assertEqual(loaded_captured, captured)
+                self.assertIsNone(store.get_run("missing"))
+
+                all_runs = store.list_runs()
+                self.assertEqual([r.run_id for r in all_runs], ["2" * 32, "1" * 32])
+                self.assertEqual(
+                    [r.run_id for r in store.list_runs(role_id="role-a")],
+                    ["1" * 32],
+                )
+                self.assertEqual(
+                    [r.run_id for r in store.list_runs(limit=1)],
+                    ["2" * 32],
+                )
+            finally:
+                close_traces(conn)
+
+    def test_prune_expired_deletes_only_old_ok_runs_and_cascades_spans(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                store = TraceStore(conn)
+                now = datetime(2026, 11, 26, 12, 0, 0, tzinfo=UTC)
+                old_ts = (now - timedelta(days=91)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                fresh_ts = (now - timedelta(days=89)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+                store.record(_make_trace("a" * 32, status="ok", started_at=old_ts))
+                store.record(_make_trace("b" * 32, status="ok", started_at=fresh_ts))
+                store.record(
+                    _make_trace(
+                        "c" * 32,
+                        status="error",
+                        stop_reason="model_error",
+                        started_at=old_ts,
+                    )
+                )
+                store.record(
+                    _make_trace(
+                        "d" * 32,
+                        status="cancelled",
+                        stop_reason="cancelled",
+                        started_at=old_ts,
+                    )
+                )
+
+                deleted = store.prune_expired(retention_days=90, now=now)
+                self.assertEqual(deleted, 1)
+                self.assertIsNone(store.get_run("a" * 32))
+                self.assertIsNotNone(store.get_run("b" * 32))
+                self.assertIsNotNone(store.get_run("c" * 32))
+                self.assertIsNotNone(store.get_run("d" * 32))
+
+                orphan_spans = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM spans WHERE run_id = ?",
+                        ("a" * 32,),
+                    ).fetchone()[0]
+                )
+                self.assertEqual(orphan_spans, 0)
+            finally:
+                close_traces(conn)
+
+    def test_record_throttles_prune_to_24_hours(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                old_ts = "2020-01-01T00:00:00.000000Z"
+                fresh_ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                with patch(
+                    "virtualmate.traces.repository.time.monotonic",
+                    side_effect=[1000.0, 2000.0, 3000.0, 1000.0 + 86400.0],
+                ):
+                    store = TraceStore(conn)
+                    store.record(_make_trace("1" * 32, status="ok", started_at=old_ts))
+                    # Within 24h: old trace is NOT pruned yet
+                    store.record(
+                        _make_trace("2" * 32, status="ok", started_at=fresh_ts)
+                    )
+                    self.assertIsNotNone(store.get_run("1" * 32))
+                    # After 24h: prune runs and removes old ok trace
+                    store.record(
+                        _make_trace("3" * 32, status="ok", started_at=fresh_ts)
+                    )
+                    self.assertIsNone(store.get_run("1" * 32))
+                    self.assertIsNotNone(store.get_run("2" * 32))
+                    self.assertIsNotNone(store.get_run("3" * 32))
+            finally:
+                close_traces(conn)
+
+    def test_open_traces_best_effort_and_failing_trace_sink(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn, sink = open_traces_best_effort(db_path)
+            self.assertIsNotNone(conn)
+            self.assertIsInstance(sink, TraceStore)
+            close_traces(conn)
+
+            # Bad user_version triggers fallback to FailingTraceSink
+            bad_db = Path(directory) / "bad.sqlite3"
+            with closing(sqlite3.connect(bad_db)) as raw:
+                raw.execute("PRAGMA user_version = 99")
+            fallback_conn, fallback_sink = open_traces_best_effort(bad_db)
+            self.assertIsNone(fallback_conn)
+            self.assertIsInstance(fallback_sink, FailingTraceSink)
+            with self.assertRaises(OSError):
+                fallback_sink.record(_make_trace("9" * 32))
+
+    def test_jsonl_export_and_import_roundtrip(self) -> None:
+        with TemporaryDirectory() as directory:
+            src_db = Path(directory) / "src.sqlite3"
+            dst_db = Path(directory) / "dst.sqlite3"
+            jsonl_path = Path(directory) / "exports" / "runs.jsonl"
+
+            src_conn = connect_traces(src_db)
+            dst_conn = connect_traces(dst_db)
+            try:
+                src_store = TraceStore(src_conn)
+                t1 = _make_trace(
+                    "1" * 32,
+                    status="ok",
+                    started_at="2026-11-26T10:00:00.000000Z",
+                    content_captured=True,
+                )
+                t2 = _make_trace(
+                    "2" * 32,
+                    status="error",
+                    stop_reason="model_error",
+                    started_at="2026-11-26T11:00:00.000000Z",
+                    content_captured=False,
+                )
+                src_store.record(t1)
+                src_store.record(t2)
+
+                exported = export_runs_jsonl(src_store, jsonl_path)
+                self.assertEqual(exported, 2)
+                streamed = list(iter_runs_jsonl(jsonl_path))
+                self.assertEqual(streamed, [t2, t1])
+
+                dst_store = TraceStore(dst_conn)
+                imported = import_runs_jsonl(dst_store, jsonl_path)
+                self.assertEqual(imported, 2)
+                self.assertEqual(dst_store.get_run("1" * 32), t1)
+                self.assertEqual(dst_store.get_run("2" * 32), t2)
+            finally:
+                close_traces(src_conn)
+                close_traces(dst_conn)
+
+    def test_cli_inspect_and_export_safe_under_cp1252(self) -> None:
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            out_path = Path(directory) / "cli_out.jsonl"
+            conn = connect_traces(db_path)
+            try:
+                store = TraceStore(conn)
+                trace = _make_trace(
+                    "f" * 32,
+                    role_id="角色-小岚",
+                    content_captured=True,
+                )
+                store.record(trace)
+            finally:
+                close_traces(conn)
+
+            env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+            inspect_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "virtualmate.traces",
+                    "inspect",
+                    "--db",
+                    str(db_path),
+                    "--status",
+                    "ok",
+                    "--limit",
+                    "5",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="cp1252",
+                env=env,
+                check=False,
+            )
+            self.assertEqual(inspect_proc.returncode, 0, inspect_proc.stderr)
+            inspected = json.loads(inspect_proc.stdout)
+            self.assertEqual(len(inspected), 1)
+            self.assertEqual(inspected[0]["run_id"], "f" * 32)
+            self.assertEqual(inspected[0]["role_id"], "角色-小岚")
+
+            export_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "virtualmate.traces",
+                    "export",
+                    "--db",
+                    str(db_path),
+                    "--output",
+                    str(out_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="cp1252",
+                env=env,
+                check=False,
+            )
+            self.assertEqual(export_proc.returncode, 0, export_proc.stderr)
+            export_summary = json.loads(export_proc.stdout)
+            self.assertEqual(export_summary["exported"], 1)
+            self.assertEqual(list(iter_runs_jsonl(out_path)), [trace])
+
+
+if __name__ == "__main__":
+    unittest.main()

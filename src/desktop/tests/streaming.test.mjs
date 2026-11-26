@@ -1,13 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { on, once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { _electron as electron } from "playwright";
+import { readTraces } from "./trace-helpers.mjs";
 
 async function controlledModel() {
   const server = createServer();
@@ -367,20 +368,25 @@ test(
         2,
       );
 
-      const tracesDir = path.join(dataDir, "traces");
-      const traces = await Promise.all(
-        (await readdir(tracesDir)).map((file) =>
-          readFile(path.join(tracesDir, file), "utf8"),
-        ),
+      const traces = readTraces(dataDir);
+      const cancelled = traces.find(
+        (trace) =>
+          trace.status === "cancelled" &&
+          trace.spans.some((span) => span.status === "cancelled"),
       );
-      const cancelled = traces
-        .map(JSON.parse)
-        .find((trace) =>
-          trace.stages.some((stage) => stage.status === "cancelled"),
-        );
       assert.ok(cancelled);
-      assert.equal(cancelled.memory_ids.length, 1);
-      assert.doesNotMatch(traces.join(""), /小岚问题|阿衡问题|第一段|迟到片段/);
+      assert.equal(cancelled.stop_reason, "cancelled");
+      assert.equal(JSON.parse(cancelled.memory_ids_json).length, 1);
+      for (const trace of traces) {
+        assert.equal(trace.content_captured, 0);
+        for (const span of trace.spans) {
+          assert.equal(span.payload_json, null);
+        }
+      }
+      assert.doesNotMatch(
+        JSON.stringify(traces),
+        /小岚问题|阿衡问题|第一段|迟到片段/,
+      );
     }),
 );
 

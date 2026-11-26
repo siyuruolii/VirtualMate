@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from virtualmate.messages import TextContent, ToolCallContent, ToolResultMessage
 
-from .permission import checked_arguments
+from .permission import checked_arguments, permits_tool
 from .tool import (
     INTERRUPTED,
     Tool,
@@ -24,23 +24,30 @@ async def _execute_tool(
     stop: asyncio.Event,
     report: ToolProgress,
 ) -> ToolResultMessage:
-    """检查停止与权限，交给工具执行并生成关联结果。"""
+    """检查停止与权限，交给工具执行并生成附带错误分类的关联结果。"""
     if stop.is_set():
-        return failed_tool_result(call, INTERRUPTED)
+        return failed_tool_result(call, INTERRUPTED, error_type="interrupted")
     tool = tools.get(call.name)
-    if tool is None:
-        return failed_tool_result(call, "当前运行不允许调用此工具。")
+    if tool is None or not permits_tool(call.name, tool):
+        return failed_tool_result(
+            call, "当前运行不允许调用此工具。", error_type="denied"
+        )
 
     try:
         arguments = checked_arguments(call.name, tool, call.arguments)
         result = await tool.execute(arguments, report, stop)
         return tool_result(call, result)
     except ValidationError:
-        return failed_tool_result(call, "工具参数无效。")
+        return failed_tool_result(call, "工具参数无效。", error_type="invalid_args")
     except ToolError as error:
-        return failed_tool_result(call, str(error))
+        error_type = (
+            "interrupted"
+            if stop.is_set() and str(error) == INTERRUPTED
+            else "tool_error"
+        )
+        return failed_tool_result(call, str(error), error_type=error_type)
     except Exception:
-        return failed_tool_result(call, "工具执行失败。")
+        return failed_tool_result(call, "工具执行失败。", error_type="unexpected_error")
 
 
 async def execute_tool(

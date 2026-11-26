@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import AsyncExitStack, closing
+from contextlib import AsyncExitStack, closing, suppress
 from pathlib import Path
 from typing import Literal, assert_never
 
@@ -14,12 +14,19 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
-from virtualmate.agent import Model, Tool, local_time_tool, workspace_tools
+from virtualmate.agent import (
+    Model,
+    Tool,
+    TraceCaptureConfig,
+    local_time_tool,
+    workspace_tools,
+)
 from virtualmate.application import Chat, RoleLifecycle
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import AvatarStore, Roles
 from virtualmate.storage import connect
+from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
 
 from .fixture import FixtureModel
 from .protocol import (
@@ -43,146 +50,164 @@ from .protocol import (
 )
 
 
+def _capture_content_enabled() -> bool:
+    """从环境变量读取轨迹正文捕获开关，仅在显式设为 1 或 true 时开启。"""
+    raw = os.environ.get("VIRTUALMATE_TRACE_CAPTURE_CONTENT", "")
+    return raw.strip().lower() in ("1", "true")
+
+
 def write(message: BaseModel) -> None:
     """输出并立即刷新一行 ASCII 安全的 JSON，中文通过 JSON 转义保留。"""
     print(json.dumps(message.model_dump(mode="json"), ensure_ascii=True), flush=True)
 
 
 async def serve(data_dir: Path, model: Model, project_root: Path | None = None) -> None:
-    """按项目配置注册工具，处理桌面请求并在输入结束时等待聊天收尾。"""
+    """按项目配置注册工具，管理业务库与轨迹库生命周期并处理桌面请求。"""
     tools: tuple[Tool, ...] = (local_time_tool(),)
     if project_root is not None:
         tools += workspace_tools(project_root)
     with closing(connect(data_dir / "virtualmate-v3.sqlite3")) as connection:
-        roles = Roles(connection)
-        avatars = AvatarStore(data_dir / "avatars")
-        avatars.prune_orphans(roles.list_avatar_filenames())
-        conversations = Conversations(connection)
-        memories = RoleMemories(connection)
-
-        chat = Chat(
-            roles,
-            conversations,
-            memories,
-            model,
-            data_dir / "traces",
-            lambda update: write(Notification(update=update)),
-            tools=tools,
-        )
-        role_lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
-
-        def dispatch(request: Request) -> Result:
-            """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
-            match request.method:
-                case "roles.list":
-                    Params.model_validate(request.params)
-                    return role_lifecycle.list()
-                case "roles.get":
-                    return role_lifecycle.get(
-                        ForRole.model_validate(request.params).role_id
-                    )
-                case "roles.create":
-                    role = CreateRole.model_validate(request.params)
-                    return role_lifecycle.create(
-                        role.name,
-                        role.soul,
-                        summary=role.summary,
-                        relationship=role.relationship,
-                        example_dialogue=role.example_dialogue,
-                        avatar_base64=role.avatar_base64,
-                    )
-                case "roles.update":
-                    role_update = UpdateRole.model_validate(request.params)
-                    avatar_action: Literal["keep", "remove", "replace"]
-                    avatar_base64: str | None
-                    match role_update.avatar:
-                        case KeepAvatar():
-                            avatar_action = "keep"
-                            avatar_base64 = None
-                        case RemoveAvatar():
-                            avatar_action = "remove"
-                            avatar_base64 = None
-                        case ReplaceAvatar(base64=encoded):
-                            avatar_action = "replace"
-                            avatar_base64 = encoded
-                        case _:
-                            assert_never(role_update.avatar)
-                    return role_lifecycle.update(
-                        role_update.role_id,
-                        name=role_update.name,
-                        soul=role_update.soul,
-                        summary=role_update.summary,
-                        relationship=role_update.relationship,
-                        example_dialogue=role_update.example_dialogue,
-                        avatar_action=avatar_action,
-                        avatar_base64=avatar_base64,
-                    )
-                case "roles.delete":
-                    role_lifecycle.delete(
-                        ForRole.model_validate(request.params).role_id
-                    )
-                    return None
-                case "messages.list":
-                    role_id = ForRole.model_validate(request.params).role_id
-                    roles.get(role_id)
-                    return conversations.entries_for_role(role_id)
-                case "chat.history":
-                    return chat.history(ForRole.model_validate(request.params).role_id)
-                case "chat.send":
-                    message = SendMessage.model_validate(request.params)
-                    return chat.start(message.role_id, text=message.text)
-                case "chat.continue":
-                    choice = ForRole.model_validate(request.params)
-                    return chat.start(choice.role_id, recovery="continue")
-                case "chat.retry":
-                    choice = ForRole.model_validate(request.params)
-                    return chat.start(choice.role_id, recovery="retry")
-                case "chat.stop":
-                    chat.stop(StopRun.model_validate(request.params).run_id)
-                    return None
-                case "memories.list":
-                    role_id = ForRole.model_validate(request.params).role_id
-                    roles.get(role_id)
-                    return memories.list_for_role(role_id)
-                case "memories.add":
-                    addition = AddMemory.model_validate(request.params)
-                    roles.get(addition.role_id)
-                    return memories.add(addition.role_id, addition.text)
-                case "memories.update":
-                    update = UpdateMemory.model_validate(request.params)
-                    return memories.update(
-                        update.role_id, update.memory_id, update.text
-                    )
-                case "memories.delete":
-                    deletion = DeleteMemory.model_validate(request.params)
-                    memories.delete(deletion.role_id, deletion.memory_id)
-                    return None
-            assert_never(request.method)
-
+        trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
-            while line := await asyncio.to_thread(sys.stdin.readline):
-                request_id = None
-                try:
-                    raw = json.loads(line)
-                    if isinstance(raw, dict) and type(raw.get("id")) is int:
-                        request_id = raw["id"]
-                    request = Request.model_validate(raw)
-                    response: Success | Failure = Success(
-                        id=request.id, result=dispatch(request)
-                    )
-                except (ValidationError, json.JSONDecodeError):
-                    response = Failure(
-                        id=request_id, error="请求字段无效，请检查后重试。"
-                    )
-                except ValueError as error:
-                    response = Failure(id=request_id, error=str(error))
-                except (sqlite3.Error, OSError):
-                    response = Failure(
-                        id=request_id, error="本次操作失败，请检查本机数据目录后重试。"
-                    )
-                write(response)
+            if isinstance(trace_sink, TraceStore):
+                with suppress(sqlite3.Error, OSError):
+                    trace_sink.prune_expired(retention_days=90)
+            roles = Roles(connection)
+            avatars = AvatarStore(data_dir / "avatars")
+            avatars.prune_orphans(roles.list_avatar_filenames())
+            conversations = Conversations(connection)
+            memories = RoleMemories(connection)
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                model,
+                trace_sink,
+                lambda update: write(Notification(update=update)),
+                tools=tools,
+                capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
+            )
+            role_lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
+
+            def dispatch(request: Request) -> Result:
+                """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
+                match request.method:
+                    case "roles.list":
+                        Params.model_validate(request.params)
+                        return role_lifecycle.list()
+                    case "roles.get":
+                        return role_lifecycle.get(
+                            ForRole.model_validate(request.params).role_id
+                        )
+                    case "roles.create":
+                        role = CreateRole.model_validate(request.params)
+                        return role_lifecycle.create(
+                            role.name,
+                            role.soul,
+                            summary=role.summary,
+                            relationship=role.relationship,
+                            example_dialogue=role.example_dialogue,
+                            avatar_base64=role.avatar_base64,
+                        )
+                    case "roles.update":
+                        role_update = UpdateRole.model_validate(request.params)
+                        avatar_action: Literal["keep", "remove", "replace"]
+                        avatar_base64: str | None
+                        match role_update.avatar:
+                            case KeepAvatar():
+                                avatar_action = "keep"
+                                avatar_base64 = None
+                            case RemoveAvatar():
+                                avatar_action = "remove"
+                                avatar_base64 = None
+                            case ReplaceAvatar(base64=encoded):
+                                avatar_action = "replace"
+                                avatar_base64 = encoded
+                            case _:
+                                assert_never(role_update.avatar)
+                        return role_lifecycle.update(
+                            role_update.role_id,
+                            name=role_update.name,
+                            soul=role_update.soul,
+                            summary=role_update.summary,
+                            relationship=role_update.relationship,
+                            example_dialogue=role_update.example_dialogue,
+                            avatar_action=avatar_action,
+                            avatar_base64=avatar_base64,
+                        )
+                    case "roles.delete":
+                        role_lifecycle.delete(
+                            ForRole.model_validate(request.params).role_id
+                        )
+                        return None
+                    case "messages.list":
+                        role_id = ForRole.model_validate(request.params).role_id
+                        roles.get(role_id)
+                        return conversations.entries_for_role(role_id)
+                    case "chat.history":
+                        return chat.history(
+                            ForRole.model_validate(request.params).role_id
+                        )
+                    case "chat.send":
+                        message = SendMessage.model_validate(request.params)
+                        return chat.start(message.role_id, text=message.text)
+                    case "chat.continue":
+                        choice = ForRole.model_validate(request.params)
+                        return chat.start(choice.role_id, recovery="continue")
+                    case "chat.retry":
+                        choice = ForRole.model_validate(request.params)
+                        return chat.start(choice.role_id, recovery="retry")
+                    case "chat.stop":
+                        chat.stop(StopRun.model_validate(request.params).run_id)
+                        return None
+                    case "memories.list":
+                        role_id = ForRole.model_validate(request.params).role_id
+                        roles.get(role_id)
+                        return memories.list_for_role(role_id)
+                    case "memories.add":
+                        addition = AddMemory.model_validate(request.params)
+                        roles.get(addition.role_id)
+                        return memories.add(addition.role_id, addition.text)
+                    case "memories.update":
+                        update = UpdateMemory.model_validate(request.params)
+                        return memories.update(
+                            update.role_id, update.memory_id, update.text
+                        )
+                    case "memories.delete":
+                        deletion = DeleteMemory.model_validate(request.params)
+                        memories.delete(deletion.role_id, deletion.memory_id)
+                        return None
+                assert_never(request.method)
+
+            try:
+                while line := await asyncio.to_thread(sys.stdin.readline):
+                    request_id = None
+                    try:
+                        raw = json.loads(line)
+                        if isinstance(raw, dict) and type(raw.get("id")) is int:
+                            request_id = raw["id"]
+                        request = Request.model_validate(raw)
+                        response: Success | Failure = Success(
+                            id=request.id, result=dispatch(request)
+                        )
+                    except (ValidationError, json.JSONDecodeError):
+                        response = Failure(
+                            id=request_id, error="请求字段无效，请检查后重试。"
+                        )
+                    except ValueError as error:
+                        response = Failure(id=request_id, error=str(error))
+                    except (sqlite3.Error, OSError):
+                        response = Failure(
+                            id=request_id,
+                            error="本次操作失败，请检查本机数据目录后重试。",
+                        )
+                    write(response)
+            finally:
+                await chat.close()
         finally:
-            await chat.close()
+            if trace_conn is not None:
+                close_traces(trace_conn)
 
 
 async def run(data_dir: Path) -> None:

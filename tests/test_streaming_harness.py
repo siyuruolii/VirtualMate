@@ -13,9 +13,10 @@ from virtualmate.adapters.provider import ModelInput
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
+    AgentEvent,
     MessageEndEvent,
     RoleProfile,
-    RunTrace,
+    run_observed_turn,
     run_turn,
 )
 from virtualmate.agent.provider_events import (
@@ -91,7 +92,6 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=Model(),
                     stop=stop,
-                    record_trace=lambda _: None,
                 )
             ]
 
@@ -142,7 +142,6 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=Model(),
                     stop=stop,
-                    record_trace=lambda _: None,
                 )
             ]
         message = next(
@@ -158,7 +157,7 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         waiting = asyncio.Event()
         stop = asyncio.Event()
         closed = asyncio.Event()
-        traces: list[RunTrace] = []
+        events: list[AgentEvent] = []
         model_tasks: list[asyncio.Task[object] | None] = []
 
         class Model(StreamingProvider):
@@ -185,16 +184,13 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
 
         async with asyncio.timeout(5), asyncio.TaskGroup() as group:
             group.create_task(cancel_when_waiting())
-            events = [
-                event
-                async for event in run_turn(
-                    RoleProfile(name="test", soul="soul"),
-                    (),
-                    model=Model(),
-                    stop=stop,
-                    record_trace=traces.append,
-                )
-            ]
+            trace = await run_observed_turn(
+                RoleProfile(name="test", soul="soul"),
+                (),
+                model=Model(),
+                stop=stop,
+                on_event=events.append,
+            )
 
         self.assertTrue(closed.is_set())
         self.assertEqual(len(set(model_tasks)), 1)
@@ -226,7 +222,12 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(end, AgentEndEvent)
         assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "cancelled")
-        self.assertEqual(traces[0].stages[-1].status, "cancelled")
+        self.assertEqual(trace.status, "cancelled")
+        self.assertEqual(trace.stop_reason, "cancelled")
+        chat_span = next(s for s in trace.spans if s.operation == "chat")
+        self.assertEqual(chat_span.status, "cancelled")
+        self.assertEqual(chat_span.finish_reason, "interrupted")
+        self.assertIsNotNone(chat_span.ttft_ms)
 
     async def test_model_error_keeps_content_received_before_failure(self) -> None:
         class Model(StreamingProvider):
@@ -238,16 +239,13 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
                 yield ProviderErrorEvent()
                 yield ProviderTextDeltaEvent(delta="不应出现")
 
-        traces: list[RunTrace] = []
-        events = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="test", soul="soul"),
-                (),
-                model=Model(),
-                record_trace=traces.append,
-            )
-        ]
+        events: list[AgentEvent] = []
+        trace = await run_observed_turn(
+            RoleProfile(name="test", soul="soul"),
+            (),
+            model=Model(),
+            on_event=events.append,
+        )
         message = next(
             event.message for event in events if isinstance(event, MessageEndEvent)
         )
@@ -257,7 +255,11 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         end = events[-1]
         assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "error")
-        self.assertEqual(traces[0].stages[-1].status, "error")
+        self.assertEqual(trace.status, "error")
+        self.assertEqual(trace.stop_reason, "model_error")
+        chat_span = next(s for s in trace.spans if s.operation == "chat")
+        self.assertEqual(chat_span.status, "error")
+        self.assertEqual(chat_span.error_type, "model_error")
 
     async def test_adapter_exception_preserves_partial_message(self) -> None:
         class FailingModel(StreamingProvider):
@@ -274,7 +276,6 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
                 RoleProfile(name="test", soul="soul"),
                 (),
                 model=FailingModel(),
-                record_trace=lambda _: None,
             )
         ]
         message = next(

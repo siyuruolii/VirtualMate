@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright";
+import { readTraces } from "./trace-helpers.mjs";
 
 test(
   "manual role memory survives restart, stays isolated and is never extracted from chat",
@@ -91,16 +92,10 @@ test(
       await page.getByText("还没有保存记忆。", { exact: true }).waitFor();
       await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       assert.doesNotMatch(await send("推荐一种饮品"), /无糖咖啡|茉莉花茶/);
-      const traces = await Promise.all(
-        (await readdir(path.join(dataDir, "traces"))).map(async (file) =>
-          JSON.parse(
-            await readFile(path.join(dataDir, "traces", file), "utf8"),
-          ),
-        ),
-      );
+      const traces = readTraces(dataDir);
       assert.equal(traces.length, 5);
       const memoryRuns = traces.filter(
-        (trace) => trace.memory_ids.length === 1,
+        (trace) => JSON.parse(trace.memory_ids_json).length === 1,
       );
       assert.equal(memoryRuns.length, 4);
       assert.equal(
@@ -108,9 +103,18 @@ test(
         1,
       );
       assert.equal(
-        traces.filter((trace) => trace.memory_ids.length === 0).length,
+        traces.filter((trace) => JSON.parse(trace.memory_ids_json).length === 0)
+          .length,
         1,
       );
+      for (const trace of traces) {
+        assert.equal(trace.status, "ok");
+        assert.equal(trace.stop_reason, "completed");
+        assert.equal(trace.content_captured, 0);
+        for (const span of trace.spans) {
+          assert.equal(span.payload_json, null);
+        }
+      }
       assert.doesNotMatch(
         JSON.stringify(traces),
         /无糖咖啡|茉莉花茶|推荐一种饮品|温和而务实/,

@@ -1,4 +1,4 @@
-"""公开 Agent 运行入口、角色指令组装、事件和轨迹。"""
+"""公开 Agent 运行入口、角色指令组装、事件和轨迹契约。"""
 
 from virtualmate.adapters.provider import Model as Model
 from virtualmate.adapters.provider import ModelInput as ModelInput
@@ -15,6 +15,7 @@ from .events import ToolExecutionStartEvent as ToolExecutionStartEvent
 from .events import ToolExecutionUpdateEvent as ToolExecutionUpdateEvent
 from .events import TurnEndEvent as TurnEndEvent
 from .events import TurnStartEvent as TurnStartEvent
+from .harness import run_observed_turn as run_observed_turn
 from .harness import run_turn as run_turn
 from .instructions import RoleProfile as RoleProfile
 from .instructions import build_instructions as build_instructions
@@ -22,5 +23,22 @@ from .memory import Memory as Memory
 from .tool import Tool as Tool
 from .tools import local_time_tool as local_time_tool
 from .tools import workspace_tools as workspace_tools
+from .trace import ChatPayload as ChatPayload
+from .trace import ContextBudget as ContextBudget
+from .trace import ContextPayload as ContextPayload
+from .trace import ContextPrepared as ContextPrepared
+from .trace import ErrorType as ErrorType
+from .trace import ExecuteToolPayload as ExecuteToolPayload
+from .trace import InvokeAgentPayload as InvokeAgentPayload
+from .trace import PersistenceRecorded as PersistenceRecorded
+from .trace import RunObserver as RunObserver
 from .trace import RunTrace as RunTrace
-from .trace import Stage as Stage
+from .trace import RunTrigger as RunTrigger
+from .trace import SpanOperation as SpanOperation
+from .trace import SpanPayload as SpanPayload
+from .trace import StopReason as StopReason
+from .trace import TraceCaptureConfig as TraceCaptureConfig
+from .trace import TraceObserver as TraceObserver
+from .trace import TraceSink as TraceSink
+from .trace import TraceSpan as TraceSpan
+from .trace import TraceStatus as TraceStatus
