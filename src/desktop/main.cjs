@@ -5,7 +5,10 @@ const { Backend } = require("./backend.cjs");
 const root = path.resolve(__dirname, "../..");
 const methods = new Set([
   "roles.list",
+  "roles.get",
   "roles.create",
+  "roles.update",
+  "roles.delete",
   "messages.list",
   "chat.history",
   "chat.send",

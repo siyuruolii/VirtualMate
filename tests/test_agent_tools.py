@@ -27,6 +27,7 @@ from virtualmate.agent import (
     AgentEvent,
     MessageEndEvent,
     MessageStartEvent,
+    RoleProfile,
     RunTrace,
     Tool,
     local_time_tool,
@@ -161,7 +162,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     events = []
                     async with asyncio.timeout(12):
                         async for event in run_turn(
-                            "soul",
+                            RoleProfile(name="test", soul="soul"),
                             (),
                             model=model,
                             tools=workspace_tools(project),
@@ -224,7 +225,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     tools=workspace_tools(project),
@@ -275,7 +276,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     record_trace=lambda _: None,
@@ -317,7 +318,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     record_trace=lambda _: None,
@@ -380,7 +381,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     tools=workspace_tools(project),
@@ -444,7 +445,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     tools=workspace_tools(project),
@@ -523,7 +524,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                 events = [
                     event
                     async for event in run_turn(
-                        "soul",
+                        RoleProfile(name="test", soul="soul"),
                         (),
                         model=model,
                         tools=workspace_tools(project),
@@ -539,7 +540,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         events = [
             event
             async for event in run_turn(
-                "soul",
+                RoleProfile(name="test", soul="soul"),
                 (),
                 model=model,
                 tools=(local_time_tool(),),
@@ -567,7 +568,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         events = [
             event
             async for event in run_turn(
-                "soul",
+                RoleProfile(name="test", soul="soul"),
                 (),
                 model=model,
                 tools=(local_time_tool(lambda: local),),
@@ -597,7 +598,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         events = [
             event
             async for event in run_turn(
-                "soul",
+                RoleProfile(name="test", soul="soul"),
                 (),
                 model=model,
                 tools=(local_time_tool(),),
@@ -632,7 +633,11 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             asyncio.timeout(5),
             aclosing(
                 run_turn(
-                    "soul", (), model=model, tools=(tool,), record_trace=lambda _: None
+                    RoleProfile(name="test", soul="soul"),
+                    (),
+                    model=model,
+                    tools=(tool,),
+                    record_trace=lambda _: None,
                 )
             ) as stream,
         ):
@@ -695,7 +700,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     tools=(tool,),
@@ -744,7 +749,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             return [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
                     tools=(tool,),

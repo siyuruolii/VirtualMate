@@ -27,7 +27,7 @@ from virtualmate.agent.provider_events import (
     AssistantSnapshot,
     TextEndEvent,
 )
-from virtualmate.application import Chat, ChatOutcome, ChatUpdate
+from virtualmate.application import Chat, ChatOutcome, ChatUpdate, RoleLifecycle
 from virtualmate.conversations import Conversations
 from virtualmate.messages import (
     AssistantMessage,
@@ -369,4 +369,219 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 [(stage["name"], stage["status"]) for stage in trace["stages"]],
                 [("user_persistence", "ok"), ("context", "ok"), ("run", "error")],
+            )
+
+    async def test_role_lifecycle_guards_active_run_and_clears_state_on_delete(
+        self,
+    ) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class ControlledFailModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                started.set()
+                await release.wait()
+                raise RuntimeError("synthetic mid-stream failure")
+                yield  # pragma: no cover
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            memories = RoleMemories(connection)
+            role_a = roles.create("小岚", "温和")
+            role_b = roles.create("阿衡", "理性")
+            role_c = roles.create("林夏", "沉稳")
+            memories.add(role_a.id, "记住小岚的设定")
+            memories.add(role_c.id, "保留林夏的记忆")
+
+            ended = asyncio.Event()
+            active_during_outcome: list[bool] = []
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    active_during_outcome.append(chat.has_active_run(update.role_id))
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                ControlledFailModel(),
+                Path(directory) / "traces",
+                notify,
+            )
+            lifecycle = RoleLifecycle(roles, chat)
+            chat.start(role_a.id, text="你好")
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+
+                self.assertTrue(chat.has_active_run(role_a.id))
+                self.assertFalse(chat.has_active_run(role_b.id))
+                self.assertEqual(lifecycle.get(role_a.id), role_a)
+                self.assertEqual(
+                    [item.id for item in lifecycle.list()],
+                    [role_a.id, role_b.id, role_c.id],
+                )
+
+                with self.assertRaisesRegex(
+                    ValueError, "当前角色正在回复，暂时无法编辑角色。"
+                ):
+                    lifecycle.update(role_a.id, name="改名", soul="新灵魂")
+                with self.assertRaisesRegex(
+                    ValueError, "当前角色正在回复，暂时无法删除角色。"
+                ):
+                    lifecycle.delete(role_a.id)
+
+                updated_b = lifecycle.update(
+                    role_b.id,
+                    name="阿衡改",
+                    soul="更冷静",
+                    summary="副角色简介",
+                    relationship="同事",
+                    example_dialogue="阿衡：先看数据。",
+                )
+                self.assertEqual(updated_b.name, "阿衡改")
+                self.assertIsNone(lifecycle.delete(role_b.id))
+
+                release.set()
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            self.assertEqual(active_during_outcome, [False])
+            self.assertFalse(chat.has_active_run(role_a.id))
+            self.assertEqual(chat.recovery.get(role_a.id), "retry")
+
+            self.assertIsNone(lifecycle.delete(role_a.id))
+            self.assertNotIn(role_a.id, chat.recovery)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM roles WHERE id = ?", (role_a.id,)
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM conversations WHERE role_id = ?", (role_a.id,)
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM message_entries").fetchone()[
+                    0
+                ],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM role_memories WHERE role_id = ?", (role_a.id,)
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual([item.id for item in lifecycle.list()], [role_c.id])
+            self.assertEqual(
+                [item.text for item in memories.list_for_role(role_c.id)],
+                ["保留林夏的记忆"],
+            )
+
+    async def test_role_edit_updates_next_turn_instructions_preserving_history_and_memories(
+        self,
+    ) -> None:
+        recorded_requests: list[ModelInput] = []
+
+        class RecordingModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta=f"reply-{len(recorded_requests)}")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            memories = RoleMemories(connection)
+            role = roles.create(
+                "小岚",
+                "温和耐心",
+                summary="仅展示的初版简介",
+                relationship="老朋友",
+                example_dialogue="用户：在吗\n小岚：一直都在。",
+            )
+            memories.add(role.id, "喜欢喝热茶")
+
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                RecordingModel(),
+                Path(directory) / "traces",
+                notify,
+            )
+            lifecycle = RoleLifecycle(roles, chat)
+
+            try:
+                chat.start(role.id, text="第一句")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                lifecycle.update(
+                    role.id,
+                    name="阿岚",
+                    soul="干脆利落",
+                    summary="仅展示的新版简介",
+                    relationship="默契搭档",
+                    example_dialogue="用户：走吗\n阿岚：马上出发。",
+                )
+
+                ended.clear()
+                chat.start(role.id, text="第二句")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            self.assertEqual(len(recorded_requests), 2)
+            first_instructions = recorded_requests[0].instructions
+            self.assertIn("小岚", first_instructions)
+            self.assertIn("温和耐心", first_instructions)
+            self.assertIn("老朋友", first_instructions)
+            self.assertIn("一直都在。", first_instructions)
+            self.assertIn("喜欢喝热茶", first_instructions)
+            self.assertNotIn("仅展示的初版简介", first_instructions)
+
+            second_instructions = recorded_requests[1].instructions
+            self.assertIn("阿岚", second_instructions)
+            self.assertIn("干脆利落", second_instructions)
+            self.assertIn("默契搭档", second_instructions)
+            self.assertIn("马上出发。", second_instructions)
+            self.assertIn("喜欢喝热茶", second_instructions)
+            self.assertNotIn("小岚", second_instructions)
+            self.assertNotIn("温和耐心", second_instructions)
+            self.assertNotIn("老朋友", second_instructions)
+            self.assertNotIn("一直都在。", second_instructions)
+            self.assertNotIn("仅展示的新版简介", second_instructions)
+
+            self.assertEqual(
+                [message_text(msg) for msg in recorded_requests[1].messages],
+                ["第一句", "reply-1", "第二句"],
             )
