@@ -37,7 +37,7 @@ from .provider_events import (
     AssistantSnapshot,
     AssistantStartEvent,
 )
-from .tool import INTERRUPTED, Tool, tool_result
+from .tool import INTERRUPTED, Tool, failed_tool_result
 from .tool_execution import execute_tool
 from .trace import Stage
 
@@ -110,11 +110,11 @@ async def run_agent_loop(
         capped = number == MAX_MODEL_REQUESTS
         for call in calls:
             if stop.is_set() or ending.status == "cancelled":
-                result = tool_result(call, INTERRUPTED, is_error=True)
+                result = failed_tool_result(call, INTERRUPTED)
             elif ending.status == "error" or assistant.finish_reason != "tool_calls":
-                result = tool_result(call, "模型未完成工具调用。", is_error=True)
+                result = failed_tool_result(call, "模型未完成工具调用。")
             elif capped:
-                result = tool_result(call, REQUEST_LIMIT, is_error=True)
+                result = failed_tool_result(call, REQUEST_LIMIT)
             else:
                 yield ToolExecutionStartEvent(
                     run_id=run_id,
@@ -142,7 +142,9 @@ async def run_agent_loop(
                     run_id=run_id,
                     tool_call_id=call.tool_call_id,
                     tool_name=call.name,
-                    result=AgentToolResult(content=result.content),
+                    result=AgentToolResult(
+                        content=result.content, details=result.metadata
+                    ),
                     is_error=result.is_error,
                 )
             history.append(result)

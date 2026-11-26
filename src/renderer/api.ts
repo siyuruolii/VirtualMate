@@ -34,6 +34,7 @@ export type Message =
       tool_call_id: string;
       name: string;
       is_error: boolean;
+      metadata: Record<string, unknown>;
     };
 
 export interface MessageEntry {

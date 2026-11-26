@@ -9,7 +9,12 @@ from uuid import uuid4
 from pydantic import JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
-from virtualmate.messages import TextContent, ToolCallContent, ToolResultMessage
+from virtualmate.messages import (
+    TextContent,
+    ToolCallContent,
+    ToolResult,
+    ToolResultMessage,
+)
 
 INTERRUPTED = "工具调用已中断。"
 
@@ -38,19 +43,23 @@ class Tool:
 
     definition: ToolDefinition
     execute: Callable[
-        [dict[str, JsonValue], ToolProgress, StopSignal | None], Awaitable[str]
+        [dict[str, JsonValue], ToolProgress, StopSignal | None], Awaitable[ToolResult]
     ]
     workspace: Path | None = None
 
 
-def tool_result(
-    call: ToolCallContent, text: str, *, is_error: bool
-) -> ToolResultMessage:
-    """用原调用标识生成一条可保存和回送模型的工具结果。"""
+def tool_result(call: ToolCallContent, result: ToolResult) -> ToolResultMessage:
+    """为工具结果附加原调用标识，生成可保存和回送模型的消息。"""
     return ToolResultMessage(
         message_id=uuid4().hex,
         tool_call_id=call.tool_call_id,
         name=call.name,
-        content=(TextContent(text=text),),
-        is_error=is_error,
+        content=result.content,
+        is_error=result.is_error,
+        metadata=result.metadata,
     )
+
+
+def failed_tool_result(call: ToolCallContent, text: str) -> ToolResultMessage:
+    """为执行器判定的失败构造可与原调用配对的消息。"""
+    return tool_result(call, ToolResult.from_text(text, is_error=True))

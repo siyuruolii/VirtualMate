@@ -19,7 +19,7 @@ from virtualmate.messages import (
 from .events import AgentEndEvent, AgentEvent, AgentStartEvent, MessageEndEvent
 from .loop import run_agent_loop
 from .memory import Memory, instructions_with_memories
-from .tool import INTERRUPTED, Tool, tool_result
+from .tool import INTERRUPTED, Tool, failed_tool_result
 from .trace import RunTrace, Stage
 
 
@@ -33,7 +33,7 @@ def model_history(messages: Sequence[Message]) -> tuple[Message, ...]:
                 history.append(message)
             continue
         history.extend(
-            tool_result(call, INTERRUPTED, is_error=True) for call in pending.values()
+            failed_tool_result(call, INTERRUPTED) for call in pending.values()
         )
         pending.clear()
         if isinstance(message, AssistantMessage):
@@ -52,9 +52,7 @@ def model_history(messages: Sequence[Message]) -> tuple[Message, ...]:
                     }
                 )
         history.append(message)
-    history.extend(
-        tool_result(call, INTERRUPTED, is_error=True) for call in pending.values()
-    )
+    history.extend(failed_tool_result(call, INTERRUPTED) for call in pending.values())
     return tuple(history)
 
 

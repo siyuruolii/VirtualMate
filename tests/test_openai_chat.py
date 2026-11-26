@@ -108,6 +108,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(messages[1]["tool_calls"][0]["id"], "clock")
                 self.assertEqual(messages[2]["tool_call_id"], "clock")
+                self.assertEqual(set(messages[2]), {"role", "tool_call_id", "content"})
                 self.assertEqual(
                     messages[2]["content"] == "工具参数无效。", arguments == "{"
                 )

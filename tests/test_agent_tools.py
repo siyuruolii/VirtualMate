@@ -39,6 +39,7 @@ from virtualmate.agent.tools._file_io import _file_lock_for
 from virtualmate.messages import (
     TextContent,
     ToolCallContent,
+    ToolResult,
     ToolResultMessage,
     message_text,
 )
@@ -86,6 +87,15 @@ def results(events: list[AgentEvent]) -> list[ToolResultMessage]:
 
 
 class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_tool_result_message_defaults_to_empty_metadata(self) -> None:
+        result = ToolResultMessage.model_validate_json(
+            '{"role":"tool","message_id":"result","tool_call_id":"call",'
+            '"name":"write","content":[{"type":"text","text":"legacy"}],'
+            '"is_error":false}'
+        )
+        self.assertEqual(result.metadata, {})
+        self.assertEqual(message_text(result), "legacy")
+
     async def test_workspace_command_cleanup_closes_descendant(self) -> None:
         for outcome in ("stop", "timeout", "exit"):
             with self.subTest(outcome=outcome), TemporaryDirectory() as directory:
@@ -172,6 +182,15 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(disconnected.wait(), 1)
                     (result,) = results(events)
                     self.assertEqual(result.is_error, outcome != "exit")
+                    self.assertEqual(
+                        result.metadata["termination"],
+                        {"stop": "cancelled", "timeout": "timeout", "exit": "exited"}[
+                            outcome
+                        ],
+                    )
+                    self.assertEqual(
+                        result.metadata["exit_code"], 0 if outcome == "exit" else None
+                    )
                     self.assertIn("child-ready", message_text(result))
                     self.assertIn(
                         {"stop": "已中断", "timeout": "超过 4 秒", "exit": "退出码 0"}[
@@ -215,6 +234,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             (result,) = results(events)
             output = message_text(result)
             self.assertFalse(result.is_error)
+            self.assertIs(result.metadata["truncated"], True)
             self.assertIn("输出已截断", output)
             self.assertIn("tail-end", output)
             self.assertNotIn("prefix", output)
@@ -266,6 +286,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(denied.is_error)
             self.assertIn("工作区", message_text(denied))
             self.assertTrue(executed.is_error)
+            self.assertEqual(executed.metadata["exit_code"], 7)
             self.assertIn("local text", message_text(executed))
             self.assertIn("退出码 7", message_text(executed))
             self.assertIn("bash", [tool.name for tool in model.requests[0].tools])
@@ -312,6 +333,11 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
             self.assertIn("新内容\r\n", message_text(tool_results[-1]))
             self.assertIn("第 3 行", message_text(tool_results[-1]))
+            self.assertEqual(tool_results[0].metadata, {"path": path, "characters": 3})
+            self.assertEqual(
+                tool_results[2].metadata, {"path": path, "replacements": 1}
+            )
+            self.assertEqual(tool_results[3].metadata, {"path": path, "next_offset": 3})
             final = project / ".virtualmate/workspace" / path
             self.assertEqual(final.read_bytes(), "甲\r\n新内容\r\n丙".encode())
 
@@ -594,10 +620,10 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             _: object,
             report: Callable[[tuple[TextContent, ...]], None],
             _signal: object,
-        ) -> str:
+        ) -> ToolResult:
             report((TextContent(text="partial"),))
             await release.wait()
-            return "final"
+            return ToolResult.from_text("final", metadata={"count": 1})
 
         tool = Tool(local_time_tool().definition, execute)
         model = ScriptedModel([(call("clock"),), "Done."])
@@ -650,16 +676,18 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             [1, 2],
         )
         self.assertEqual(message_text(results(events)[0]), "final")
+        end = next(event for event in events if event.type == "tool_execution_end")
+        self.assertEqual(end.result.details, {"count": 1})
 
     async def test_stop_as_tool_returns_keeps_result_and_blocks_next_round(
         self,
     ) -> None:
         stop = asyncio.Event()
 
-        async def execute(_: object, _report: object, _signal: object) -> str:
+        async def execute(_: object, _report: object, _signal: object) -> ToolResult:
             stop.set()
             await asyncio.sleep(0)
-            return "completed"
+            return ToolResult.from_text("completed")
 
         model = ScriptedModel([(call("completed"),), "must not be requested"])
         tool = Tool(local_time_tool().definition, execute)
@@ -694,11 +722,13 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         closed = asyncio.Event()
         executions = 0
 
-        async def execute(_: object, _report: object, signal: StopSignal | None) -> str:
+        async def execute(
+            _: object, _report: object, signal: StopSignal | None
+        ) -> ToolResult:
             nonlocal executions
             executions += 1
             if executions == 1:
-                return "completed"
+                return ToolResult.from_text("completed")
             waiting.set()
             try:
                 assert signal is not None

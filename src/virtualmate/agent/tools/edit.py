@@ -6,6 +6,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
+from virtualmate.messages import ToolResult
 
 from ..tool import StopSignal, Tool, ToolError, ToolProgress
 from ._file_io import PathInput, file_lock, read_text, replace_text, target
@@ -25,7 +26,7 @@ class _EditInput(PathInput):
     edits: list[_Replacement] = Field(min_length=1)
 
 
-def _edit(root: Path, request: _EditInput) -> str:
+def _edit(root: Path, request: _EditInput) -> ToolResult:
     """在一份原文上校验所有替换区间，再一次性提交修改。"""
     original = read_text(target(root, request.path))
     spans: list[tuple[int, int, str]] = []
@@ -43,7 +44,11 @@ def _edit(root: Path, request: _EditInput) -> str:
         cursor = end
     pieces.append(original[cursor:])
     replace_text(root, request.path, "".join(pieces), create_parents=False)
-    return f"已修改 {request.path}（{len(request.edits)} 处替换）。"
+    replacements = len(request.edits)
+    return ToolResult.from_text(
+        f"已修改 {request.path}（{replacements} 处替换）。",
+        metadata={"path": request.path, "replacements": replacements},
+    )
 
 
 def edit_tool(root: Path) -> Tool:
@@ -53,7 +58,7 @@ def edit_tool(root: Path) -> Tool:
         arguments: dict[str, JsonValue],
         _report: ToolProgress,
         signal: StopSignal | None = None,
-    ) -> str:
+    ) -> ToolResult:
         """可取消地等锁，持锁读取原文、校验并提交整批替换。"""
         request = _EditInput.model_validate(arguments)
         async with file_lock(root, request.path, signal):

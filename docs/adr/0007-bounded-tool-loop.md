@@ -12,6 +12,14 @@
 
 Tau 的源码背景见[工具接入与循环研究](../research/tau-tools-and-agent-loop.md)。工具接入与权限判定继续遵循 [ADR 0003](0003-agent-runtime-boundary.md)。
 
+## 结构化工具结果
+
+内置工具的 `execute()` 返回 `ToolResult`，同时给出正文内容块、失败标记和 JSON 元数据。命令非零退出、超时或停止可以带部分输出返回失败结果，原因和退出码可直接读取。权限拒绝、参数错误、调用前停止和意外异常仍由执行器生成配对结果。
+
+Agent 用原调用标识生成 `ToolResultMessage`，保存最终正文和元数据。没有元数据的旧消息按空对象读取。工具结束事件可以携带元数据，进度继续使用文本预览。模型适配器仍发送调用标识和正文，模型判断后续操作所需的退出状态和读取位置保留在正文中。
+
+命令的元数据包括 `termination`、`exit_code`、`elapsed_ms`、`truncated` 和 `cleanup_timed_out`。命令未正常结束时，`exit_code` 为 `null`。读取工具的 `next_offset` 为可继续读取的行号，无后续内容时为 `null`。写入和修改工具分别记录字符数和替换数，时间工具记录 ISO 8601 时间。
+
 ## 基础文件工具
 
 保留现有时间查询工具。参照 Tau 的 `read`、`write`、`edit` 增加基础文件工具，文件操作以项目下的专用工作区为界，默认目录采用 `.virtualmate/workspace`，不要求用户首次手动选目录。基础文件工具先独立交付，宿主命令随后按 [ADR 0008](0008-host-command-tool.md) 接入。

@@ -6,6 +6,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
+from virtualmate.messages import ToolResult
 
 from ..tool import StopSignal, Tool, ToolProgress
 
@@ -23,11 +24,12 @@ def local_time_tool(now: Callable[[], datetime] | None = None) -> Tool:
         arguments: dict[str, JsonValue],
         _report: ToolProgress,
         _signal: StopSignal | None = None,
-    ) -> str:
+    ) -> ToolResult:
         """校验空参数对象，返回含 UTC 偏移的 ISO 8601 时间。"""
         LocalTimeArguments.model_validate(arguments)
         current = now() if now is not None else datetime.now().astimezone()
-        return current.isoformat(timespec="seconds")
+        value = current.isoformat(timespec="seconds")
+        return ToolResult.from_text(value, metadata={"iso_time": value})
 
     return Tool(
         ToolDefinition(

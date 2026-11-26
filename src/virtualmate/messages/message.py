@@ -85,15 +85,39 @@ class AssistantMessage(BaseModel):
         return self
 
 
-class ToolResultMessage(BaseModel):
+class ToolResult(BaseModel):
+    """承载工具输出、失败标记和可序列化的执行元数据。"""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    content: tuple[TextContent, ...]
+    is_error: bool = False
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @classmethod
+    def from_text(
+        cls,
+        text: str,
+        *,
+        is_error: bool = False,
+        metadata: dict[str, JsonValue] | None = None,
+    ) -> "ToolResult":
+        """用一个文本块构造工具结果，并为省略的元数据提供独立空字典。"""
+        return cls(
+            content=(TextContent(text=text),),
+            is_error=is_error,
+            metadata=metadata or {},
+        )
+
+
+class ToolResultMessage(ToolResult):
+    """为工具结果附加调用与消息标识，旧消息的元数据默认为空。"""
 
     role: Literal["tool"] = "tool"
     message_id: str
     tool_call_id: str
     name: str
-    content: tuple[TextContent, ...]
-    is_error: bool
+    is_error: bool = Field()
 
 
 type Message = Annotated[

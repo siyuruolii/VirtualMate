@@ -180,6 +180,7 @@ test(
       const result = second.request.messages[2];
       assert.equal(result.tool_call_id, "clock");
       assert.equal(result.is_error, false);
+      assert.equal(result.metadata.iso_time, result.content[0].text);
       assert.match(
         result.content[0].text,
         /T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/,
@@ -242,6 +243,8 @@ test(
         assert.equal(result.tool_call_id, "command");
         assert.equal(result.is_error, false);
         assert.match(result.content[0].text, /desktop-command/);
+        assert.equal(result.metadata.termination, "exited");
+        assert.equal(result.metadata.exit_code, 0);
         const [role] = await call(page, "roles.list");
         const history = await call(page, "messages.list", { role_id: role.id });
         assert.deepEqual(history[2].message, result);

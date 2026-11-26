@@ -5,6 +5,7 @@ from .message import Content as Content
 from .message import Message as Message
 from .message import TextContent as TextContent
 from .message import ToolCallContent as ToolCallContent
+from .message import ToolResult as ToolResult
 from .message import ToolResultMessage as ToolResultMessage
 from .message import Usage as Usage
 from .message import UserMessage as UserMessage

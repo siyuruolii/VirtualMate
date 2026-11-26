@@ -9,12 +9,12 @@ from base64 import b64encode
 from codecs import utf_8_decode
 from pathlib import Path
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
-from virtualmate.messages import TextContent
+from virtualmate.messages import TextContent, ToolResult
 
 from ..tool import INTERRUPTED, StopSignal, Tool, ToolError, ToolProgress
 from ._windows_job import WindowsJob
@@ -22,6 +22,7 @@ from ._windows_job import WindowsJob
 COMMAND_TOOL_NAME = "bash"
 _MAX_OUTPUT_BYTES = 50 * 1024
 _SHELL = {"win32": "PowerShell", "darwin": "Zsh"}.get(sys.platform, "Bash")
+type _CommandTermination = Literal["exited", "cancelled", "timeout", "process_error"]
 # Windows 启动器在被加入 Job 前只读取管道，不启动用户命令。
 _WINDOWS_LAUNCHER = (
     "import subprocess, sys\n"
@@ -63,7 +64,8 @@ class _CommandOutput(asyncio.SubprocessProtocol):
         now = monotonic()
         if now >= self._next_update:
             self._next_update = now + 0.1
-            self._report((TextContent(text=self.text(final=False)),))
+            text, _ = self.snapshot(final=False)
+            self._report((TextContent(text=text),))
 
     def process_exited(self) -> None:
         """即使后代仍持有管道，也立即通知主进程已退出。"""
@@ -73,8 +75,8 @@ class _CommandOutput(asyncio.SubprocessProtocol):
         """在进程退出且所有管道关闭后通知执行器。"""
         self.closed.set()
 
-    def text(self, *, final: bool = True) -> str:
-        """解码输出尾部，限制无效字节替换后产生的文本体积。"""
+    def snapshot(self, *, final: bool = True) -> tuple[str, bool]:
+        """返回有界文本和截断标记，限制无效字节替换后的体积。"""
         start = 0
         if self.truncated:
             while start < len(self.tail) and self.tail[start] & 0xC0 == 0x80:
@@ -84,7 +86,8 @@ class _CommandOutput(asyncio.SubprocessProtocol):
         expanded = len(encoded) > _MAX_OUTPUT_BYTES
         if expanded:
             text = encoded[-_MAX_OUTPUT_BYTES:].decode("utf-8", errors="ignore")
-        return f"[输出已截断，保留尾部]\n{text}" if self.truncated or expanded else text
+        truncated = self.truncated or expanded
+        return (f"[输出已截断，保留尾部]\n{text}" if truncated else text), truncated
 
 
 def _shell_command(command: str) -> tuple[str, ...]:
@@ -110,7 +113,7 @@ def _shell_command(command: str) -> tuple[str, ...]:
 
 async def _wait_for_command(
     output: _CommandOutput, timeout: float, stop: StopSignal | None
-) -> str:
+) -> _CommandTermination:
     """区分完成、用户停止和超时；已观察到退出时优先保留结果。"""
     exit_task = asyncio.create_task(output.exited.wait())
     stop_task = asyncio.create_task(stop.wait()) if stop is not None else None
@@ -118,10 +121,10 @@ async def _wait_for_command(
     try:
         await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
         if output.exited.is_set():
-            return ""
+            return "exited"
         if stop is not None and stop.is_set():
-            return INTERRUPTED
-        return f"命令运行超过 {timeout:g} 秒。"
+            return "cancelled"
+        return "timeout"
     finally:
         for task in tasks:
             task.cancel()
@@ -130,14 +133,15 @@ async def _wait_for_command(
 
 async def _run_command(
     request: _CommandInput, output: _CommandOutput, stop: StopSignal | None
-) -> tuple[int | None, str]:
+) -> tuple[int | None, _CommandTermination, bool]:
     """启动命令，结束前回收进程树并在有限时间内收完输出。"""
     if stop is not None and stop.is_set():
-        return None, INTERRUPTED
+        return None, "cancelled", False
     command = _shell_command(request.command)
     job = WindowsJob() if sys.platform == "win32" else None
     transport: asyncio.SubprocessTransport | None = None
-    status = ""
+    termination: _CommandTermination | None = None
+    cleanup_timed_out = False
     try:
         if job is not None:
             # Windows 虚拟环境的重定向器可能在加入 Job 前就派生解释器。
@@ -175,11 +179,11 @@ async def _run_command(
                 if stop is None or not stop.is_set():
                     gate.write(b"1")
                 else:
-                    status = INTERRUPTED
+                    termination = "cancelled"
             finally:
                 gate.close()
-        if not status:
-            status = await _wait_for_command(output, request.timeout, stop)
+        if termination is None:
+            termination = await _wait_for_command(output, request.timeout, stop)
     finally:
         try:
             if job is not None:
@@ -193,15 +197,12 @@ async def _run_command(
                 try:
                     await asyncio.wait_for(output.closed.wait(), timeout=2)
                 except TimeoutError:
-                    code = transport.get_returncode()
-                    previous = status or (
-                        f"命令退出码 {code}。" if code is not None else ""
-                    )
-                    status = f"{previous}未能在清理期限内确认输出管道已关闭。"
+                    cleanup_timed_out = True
         finally:
             if transport is not None:
                 transport.close()
-    return transport.get_returncode(), status
+    code = transport.get_returncode() if termination == "exited" else None
+    return code, termination, cleanup_timed_out
 
 
 def bash_tool(workspace: Path) -> Tool:
@@ -209,22 +210,39 @@ def bash_tool(workspace: Path) -> Tool:
 
     async def execute(
         arguments: dict[str, JsonValue], report: ToolProgress, stop: StopSignal | None
-    ) -> str:
+    ) -> ToolResult:
         """执行一次命令，保留退出、停止、超时和失败时的有限输出。"""
         request = _CommandInput.model_validate(arguments)
         if not request.command.strip() or "\0" in request.command:
             raise ToolError("工具参数无效。")
         output = _CommandOutput(report)
+        started = monotonic()
         try:
-            exit_code, status = await _run_command(request, output, stop)
-        except OSError as error:
-            raise ToolError("无法启动或清理本机命令进程。") from error
-        failed = bool(status) or exit_code != 0
-        status = status or f"命令退出码 {exit_code}。"
-        text = "\n".join(part for part in (output.text(), status) if part)
-        if failed:
-            raise ToolError(text)
-        return text
+            exit_code, termination, cleanup_timed_out = await _run_command(
+                request, output, stop
+            )
+        except OSError:
+            exit_code, termination, cleanup_timed_out = None, "process_error", False
+        status = {
+            "exited": f"命令退出码 {exit_code}。",
+            "cancelled": INTERRUPTED,
+            "timeout": f"命令运行超过 {request.timeout:g} 秒。",
+            "process_error": "无法启动或清理本机命令进程。",
+        }[termination]
+        if cleanup_timed_out:
+            status += "未能在清理期限内确认输出管道已关闭。"
+        text, truncated = output.snapshot()
+        return ToolResult.from_text(
+            "\n".join(part for part in (text, status) if part),
+            is_error=termination != "exited" or exit_code != 0 or cleanup_timed_out,
+            metadata={
+                "exit_code": exit_code,
+                "termination": termination,
+                "elapsed_ms": round((monotonic() - started) * 1000, 3),
+                "truncated": truncated,
+                "cleanup_timed_out": cleanup_timed_out,
+            },
+        )
 
     return Tool(
         ToolDefinition(
