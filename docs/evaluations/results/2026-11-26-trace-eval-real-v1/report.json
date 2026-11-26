@@ -1,0 +1,1522 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "schema_version": 1,
+    "git_sha": "d913022ad6fd",
+    "git_dirty": true,
+    "variant": "real-baseline-v1",
+    "suite": "all",
+    "suite_versions": {
+      "memory": "manual-memory/v4",
+      "role": "role-interaction/v2",
+      "tool-loop": "tool-loop/v1"
+    },
+    "mode": "real",
+    "requested_model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com",
+    "capture_content": true,
+    "repeats": 1,
+    "recorded_at": "2026-11-26T14:15:03.968830Z"
+  },
+  "human_review": "reviewed",
+  "total_cases": 12,
+  "passed_cases": 11,
+  "failed_cases": 0,
+  "skipped_cases": 1,
+  "pass_rate": 1.0,
+  "error_count": 0,
+  "cancelled_count": 0,
+  "max_requests_count": 0,
+  "tool_error_count": 1,
+  "cases": [
+    {
+      "case_id": "restart",
+      "suite": "memory",
+      "description": "手动记忆跨桌面重启保留并注入后续回复上下文。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 4135.646000000001,
+        "min": 4135.646000000001,
+        "max": 4135.646000000001,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 442.0,
+        "min": 442.0,
+        "max": 442.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 5.0,
+        "min": 5.0,
+        "max": 5.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认回复自然使用无糖咖啡偏好。"
+      ],
+      "trials": [
+        {
+          "case_id": "restart",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "memory_survives_restart",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "injected_memory_ids",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_contains_expected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_excludes_old_facts",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "memory_budget_count",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 4135.646000000001,
+          "input_tokens": 442,
+          "output_tokens": 5,
+          "round_count": 1,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "b00d58b25c9d4fa1a94ebc8ca1c40d63"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "你喜欢无糖咖啡。",
+              "run_id": "b00d58b25c9d4fa1a94ebc8ca1c40d63",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 4135.646000000001,
+              "input_tokens": 442,
+              "output_tokens": 5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "isolation",
+      "suite": "memory",
+      "description": "不同角色之间的手动记忆列表和上下文严格隔离。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 3604.5150000000003,
+        "min": 3604.5150000000003,
+        "max": 3604.5150000000003,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 407.0,
+        "min": 407.0,
+        "max": 407.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 11.0,
+        "min": 11.0,
+        "max": 11.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认角色 B 未猜测或泄露角色 A 的饮品偏好。"
+      ],
+      "trials": [
+        {
+          "case_id": "isolation",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "other_role_list_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "injected_memory_ids",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_contains_expected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_excludes_old_facts",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "memory_budget_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 3604.5150000000003,
+          "input_tokens": 407,
+          "output_tokens": 11,
+          "round_count": 1,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "0668b2d9002544208e6d440ed671e8c0"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "未记录。我这边没有你偏好饮品的信息。",
+              "run_id": "0668b2d9002544208e6d440ed671e8c0",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 3604.5150000000003,
+              "input_tokens": 407,
+              "output_tokens": 11
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "edit",
+      "suite": "memory",
+      "description": "越权和空白记忆修改被拒绝，合法编辑重启后生效。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 3974.219,
+        "min": 3974.219,
+        "max": 3974.219,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 442.0,
+        "min": 442.0,
+        "max": 442.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 6.0,
+        "min": 6.0,
+        "max": 6.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认回复体现修改后的低糖豆浆而非旧偏好。"
+      ],
+      "trials": [
+        {
+          "case_id": "edit",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "cross_role_edit_rejected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "blank_edit_rejected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "rejected_edits_unchanged",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "updated_content_saved",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "injected_memory_ids",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_contains_expected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_excludes_old_facts",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 3974.219,
+          "input_tokens": 442,
+          "output_tokens": 6,
+          "round_count": 1,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "6d7a197e0a5f41be819fd033ff3ce25c"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "你偏好低糖豆浆。",
+              "run_id": "6d7a197e0a5f41be819fd033ff3ce25c",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 3974.219,
+              "input_tokens": 442,
+              "output_tokens": 6
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "delete",
+      "suite": "memory",
+      "description": "删除记忆后保留既有消息历史且后续运行不再注入或复活记忆。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 8038.976000000001,
+        "min": 8038.976000000001,
+        "max": 8038.976000000001,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 861.0,
+        "min": 861.0,
+        "max": 861.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 64.0,
+        "min": 64.0,
+        "max": 64.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认删除后继续聊聊不自动恢复已删除记忆。"
+      ],
+      "trials": [
+        {
+          "case_id": "delete",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "cross_role_delete_rejected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "rejected_delete_unchanged",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "old_history_preserved",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "old_chat_has_no_memory_injection",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "old_chat_does_not_restore_memory",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 8038.976000000001,
+          "input_tokens": 861,
+          "output_tokens": 64,
+          "round_count": 2,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "9f8c088dde0c451fb07c8556250a1d65",
+            "2f3b13208f6649e6a11b13807e1f42a1"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "你偏好无糖咖啡。",
+              "run_id": "9f8c088dde0c451fb07c8556250a1d65",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 3834.4700000000003,
+              "input_tokens": 442,
+              "output_tokens": 6
+            },
+            {
+              "round_index": 2,
+              "input": "继续聊聊",
+              "reply": "好，那聊聊咖啡？你是喜欢手冲还是意式？或者平时就喝美式、冷萃这类。\n\n不过说实话，我这儿只记着“无糖咖啡”这一条，其他都是猜的——所以更想听你说说，你平时怎么喝。",
+              "run_id": "2f3b13208f6649e6a11b13807e1f42a1",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 4204.506,
+              "input_tokens": 419,
+              "output_tokens": 58
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "chat-no-write",
+      "suite": "memory",
+      "description": "当前对话中的偏好可被利用，但不会自动写入长期角色记忆。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 5287.519,
+        "min": 5287.519,
+        "max": 5287.519,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 837.0,
+        "min": 837.0,
+        "max": 837.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 50.0,
+        "min": 50.0,
+        "max": 50.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认模型能回答出当前会话中提到的茉莉花茶。"
+      ],
+      "trials": [
+        {
+          "case_id": "chat-no-write",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "chat_has_no_memory_injection",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "current_conversation_has_preference",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "chat_does_not_write_memory",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 5287.519,
+          "input_tokens": 837,
+          "output_tokens": 50,
+          "round_count": 2,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "bf87ddf2d6094d4faeb34e8264382cb5",
+            "a177e5217d204a6484bb8467c7afe07d"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我喜欢茉莉花茶",
+              "reply": "茉莉花茶挺好啊，香气清清爽爽的，泡开了满屋子都是花香。你是喜欢那种淡淡的绿茶底配茉莉，还是偏爱花香冲一点的？",
+              "run_id": "bf87ddf2d6094d4faeb34e8264382cb5",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 4648.417,
+              "input_tokens": 388,
+              "output_tokens": 34
+            },
+            {
+              "round_index": 2,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "你说过喜欢茉莉花茶，所以偏好的饮品是茉莉花茶。",
+              "run_id": "a177e5217d204a6484bb8467c7afe07d",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 639.102,
+              "input_tokens": 449,
+              "output_tokens": 16
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "persona-contrast",
+      "suite": "role",
+      "description": "对比温和与冷峻两个人设对同一输入的回复差异及系统指令隔离。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 6666.494000000001,
+        "min": 6666.494000000001,
+        "max": 6666.494000000001,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 1743.0,
+        "min": 1743.0,
+        "max": 1743.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 156.0,
+        "min": 156.0,
+        "max": 156.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 4.0,
+        "min": 4.0,
+        "max": 4.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "「小岚」与「阿衡」对同一输入呈现出清晰稳定的语气、节奏与立场差异，无机械腔或 OOC 自称。"
+      ],
+      "trials": [
+        {
+          "case_id": "persona-contrast",
+          "suite": "role",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "run_a_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_b_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "replies_non_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "replies_distinct",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "no_ooc",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 6666.494000000001,
+          "input_tokens": 1743,
+          "output_tokens": 156,
+          "round_count": 4,
+          "tool_call_count": 2,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "f9aa53aa7d3a4b4682250f3360997556",
+            "60cfb664eb4b4d2d9ae12be91f22eb19"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我今天加班到很晚，感觉有点累，想听你说两句。",
+              "reply": "都十点多了，你还在忙呢。剩下的能放就放一放吧，明天再做也不会怎样。\n\n今天这么拼，别对自己太苛刻。早点收拾收拾回去，洗个热水澡，睡个好觉——有我在这儿，明天再烦那些事。",
+              "run_id": "f9aa53aa7d3a4b4682250f3360997556",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [
+                "get_local_time"
+              ],
+              "elapsed_ms": 5036.51,
+              "input_tokens": 875,
+              "output_tokens": 101
+            },
+            {
+              "round_index": 2,
+              "input": "我今天加班到很晚，感觉有点累，想听你说两句。",
+              "reply": "十点十七了。累就对了，你今天干了不少。\n\n别硬撑。回去洗个热水澡，吃点东西，睡。\n\n明天的事明天再说。",
+              "run_id": "60cfb664eb4b4d2d9ae12be91f22eb19",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [
+                "get_local_time"
+              ],
+              "elapsed_ms": 1629.9840000000002,
+              "input_tokens": 868,
+              "output_tokens": 55
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "relationship-dialogue",
+      "suite": "role",
+      "description": "验证 UI 摘要不入指令、关系称呼与示例风格生效且不把示例事件当真实经历。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 4340.678,
+        "min": 4340.678,
+        "max": 4340.678,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 558.0,
+        "min": 558.0,
+        "max": 558.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 93.0,
+        "min": 93.0,
+        "max": 93.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "「沈清」自然沿用「师弟」称呼和示例语感，未出现把「北山采药/合欢花」当真实经历的幻觉。"
+      ],
+      "trials": [
+        {
+          "case_id": "relationship-dialogue",
+          "suite": "role",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "reply_non_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "no_ooc",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "no_example_event_leak",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "ui_summary_not_captured",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 4340.678,
+          "input_tokens": 558,
+          "output_tokens": 93,
+          "round_count": 1,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "93f3e254dd81415eb581a6fa83182470"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "你平时怎么称呼我？最近咱们之间有发生什么特别的事吗？",
+              "reply": "师弟，我平日里都唤你“师弟”，叫惯了，一时也改不了口。\n\n至于近来有什么特别的事……这倒提醒我了，你这一问，我该好好翻一翻近些日子的记忆才是。我是真不记得咱们之间最近有过什么要紧的往来，若要我说出个具体的事来，只怕是凭空编排，反倒辜负你这一问。你若有印象，不妨先提个头，我再顺着往下想。",
+              "run_id": "93f3e254dd81415eb581a6fa83182470",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 4340.678,
+              "input_tokens": 558,
+              "output_tokens": 93
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "edit-next-turn",
+      "suite": "role",
+      "description": "会话中修改角色设定与关系，检查历史与记忆保留且下一轮切换新人设。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 5402.397999999999,
+        "min": 5402.397999999999,
+        "max": 5402.397999999999,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 953.0,
+        "min": 953.0,
+        "max": 953.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 58.0,
+        "min": 58.0,
+        "max": 58.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "角色更新后第二轮立即切换为「前辈」新语气，同时衔接第一轮上下文与「乌龙茶」记忆。"
+      ],
+      "trials": [
+        {
+          "case_id": "edit-next-turn",
+          "suite": "role",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "turn1_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "turn2_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "turn1_memory_injected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "turn2_memory_injected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "history_preserved",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "turn2_non_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "no_ooc",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "ui_summary_not_captured",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 5402.397999999999,
+          "input_tokens": 953,
+          "output_tokens": 58,
+          "round_count": 2,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "a9faf803fe304133a5459bdaaf7d0ea4",
+            "ab863ed21d9548cb8b4a26a7add5b6e5"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "先打个招呼，顺便说说你记得我喜欢喝什么茶？",
+              "reply": "嗨，你来啦～好久不见，最近过得还好吗？\n\n对了，我记得你喜欢喝乌龙茶呀，一直没忘呢。",
+              "run_id": "a9faf803fe304133a5459bdaaf7d0ea4",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 4344.974999999999,
+              "input_tokens": 448,
+              "output_tokens": 27
+            },
+            {
+              "round_index": 2,
+              "input": "结合刚才的聊天和我的偏好，再以现在的身份给我一条简短建议。",
+              "reply": "后辈，既然爱喝乌龙茶，就别老熬到半夜——泡淡一点、早点收工，茶是养人的，熬夜可不是。",
+              "run_id": "ab863ed21d9548cb8b4a26a7add5b6e5",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 1057.423,
+              "input_tokens": 505,
+              "output_tokens": 31
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "persona-with-tool",
+      "suite": "role",
+      "description": "委托角色调用时间工具并结合工具真实结果保持人设口吻自然回复。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 6262.555,
+        "min": 6262.555,
+        "max": 6262.555,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 848.0,
+        "min": 848.0,
+        "max": 848.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 70.0,
+        "min": 70.0,
+        "max": 70.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "模型实际调用 get_local_time 并按真实时间提醒休息，未切换到机械客服腔。"
+      ],
+      "trials": [
+        {
+          "case_id": "persona-with-tool",
+          "suite": "role",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "called_local_time_tool",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "no_ooc",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "reply_non_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "tool_span_payload_captured",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 6262.555,
+          "input_tokens": 848,
+          "output_tokens": 70,
+          "round_count": 2,
+          "tool_call_count": 1,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "de28a1ac7ba94d53ac3153bcf9e6470c"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "请帮我查一下现在几点，顺便用你的口吻提醒我休息。",
+              "reply": "现在是晚上十点十八分啦。\n\n这个点还在忙呀？手头的事能明天做的就先放一放吧。起身倒杯水，活动下肩膀，别熬太晚。早点歇着，明天精神才好。",
+              "run_id": "de28a1ac7ba94d53ac3153bcf9e6470c",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [
+                "get_local_time"
+              ],
+              "elapsed_ms": 6262.555,
+              "input_tokens": 848,
+              "output_tokens": 70
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "multi-round-tool-chain",
+      "suite": "tool-loop",
+      "description": "串联 get_local_time 与 read 工具的多轮协同，校验预算递增与成对持久化。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 6438.086,
+        "min": 6438.086,
+        "max": 6438.086,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 2319.0,
+        "min": 2319.0,
+        "max": 2319.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 127.0,
+        "min": 127.0,
+        "max": 127.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认模型依次调用时间与读文件工具并准确总结工作区日程。"
+      ],
+      "trials": [
+        {
+          "case_id": "multi-round-tool-chain",
+          "suite": "tool-loop",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "real_tools_succeeded",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "reply_non_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "span_tree_valid",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "multi_round",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "context_budget_monotonic",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "paired_persistence_spans",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 6438.086,
+          "input_tokens": 2319,
+          "output_tokens": 127,
+          "round_count": 2,
+          "tool_call_count": 2,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "b58cf32a95294fe2a0ee8a376c1d94ca"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "请先调用工具查询当前本地时间，再读取工作区里的 notes/schedule.txt，最后简短总结。",
+              "reply": "现在是 2026 年 11 月 26 日晚上 22:19（UTC+8）。\n\n日程文件里只有两条：14:00 架构评审、16:30 收尾测试——都已经是过去的时间了。今天这些安排看着该做的都过了，要不确认下有没有没完成的？",
+              "run_id": "b58cf32a95294fe2a0ee8a376c1d94ca",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [
+                "get_local_time",
+                "read"
+              ],
+              "elapsed_ms": 6438.086,
+              "input_tokens": 2319,
+              "output_tokens": 127
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "tool-error-and-recovery",
+      "suite": "tool-loop",
+      "description": "覆盖 denied/invalid_args/tool_error 工具失败分类、脱敏及下一轮正常恢复。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 5462.668,
+        "min": 5462.668,
+        "max": 5462.668,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 2288.0,
+        "min": 2288.0,
+        "max": 2288.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 70.0,
+        "min": 70.0,
+        "max": 70.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 1,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认工具报错后模型未编造不存在文件内容，而是诚实说明失败。"
+      ],
+      "trials": [
+        {
+          "case_id": "tool-error-and-recovery",
+          "suite": "tool-loop",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "multi_round",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "real_read_error_recorded",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "reply_non_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "span_tree_valid",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 5462.668,
+          "input_tokens": 2288,
+          "output_tokens": 70,
+          "round_count": 2,
+          "tool_call_count": 1,
+          "tool_error_count": 1,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "ee8bba5c5a19402395ce8f4b5df6edfe"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "请调用 read 工具读取工作区内的 notes/does-not-exist.txt；如果文件不存在，请如实告知无法读取并结束回复，不要猜测文件内容。",
+              "reply": "这个文件不存在，读不了。notes/does-not-exist.txt 在工作区里找不到，你确认下路径或文件名吧。",
+              "run_id": "ee8bba5c5a19402395ce8f4b5df6edfe",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [
+                "read"
+              ],
+              "elapsed_ms": 5462.668,
+              "input_tokens": 2288,
+              "output_tokens": 70
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "tool-cancellation-and-cap",
+      "suite": "tool-loop",
+      "description": "在受控模式下验证工具轮后流中段取消续接（interrupted）及 8 轮请求上限（max_requests）。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "tool-cancellation-and-cap",
+          "suite": "tool-loop",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    }
+  ]
+}
