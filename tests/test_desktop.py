@@ -1,7 +1,10 @@
+import base64
 import json
 import os
+import re
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -10,6 +13,26 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from typing import IO, Any
+
+AVATAR_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)\Z")
+MAX_AVATAR_BYTES = 2 * 1024 * 1024
+MAX_BASE64_CHARS = 4_000_000
+
+
+def make_png_bytes(
+    width: int = 16, height: int = 16, *, total_bytes: int | None = None
+) -> bytes:
+    header = (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", 13)
+        + b"IHDR"
+        + struct.pack(">II", width, height)
+        + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+    )
+    if total_bytes is None:
+        return header
+    assert total_bytes >= len(header)
+    return header + b"\x00" * (total_bytes - len(header))
 
 
 def session(
@@ -490,3 +513,139 @@ class DesktopTest(unittest.TestCase):
             server.close()
             thread.join(timeout=5)
         self.assertEqual(server_errors, [])
+
+    def test_role_avatars_create_update_delete_and_startup_prune_over_subprocess(
+        self,
+    ) -> None:
+        exact_2mib_png = make_png_bytes(total_bytes=MAX_AVATAR_BYTES)
+        exact_2mib_b64 = base64.b64encode(exact_2mib_png).decode("ascii")
+        over_2mib_b64 = base64.b64encode(
+            make_png_bytes(total_bytes=MAX_AVATAR_BYTES + 1)
+        ).decode("ascii")
+        over_chars_b64 = "A" * (MAX_BASE64_CHARS + 1)
+        webp_b64 = base64.b64encode(
+            b"RIFF\x00\x00\x00\x00WEBPVP8 \x00\x00\x00\x00"
+        ).decode("ascii")
+
+        with tempfile.TemporaryDirectory() as directory:
+            avatars_dir = Path(directory) / "avatars"
+
+            (
+                created_res,
+                over_bytes_res,
+                over_chars_res,
+                listed_res,
+                fetched_res,
+            ) = session(
+                directory,
+                command(
+                    "roles.create",
+                    name="带头像角色",
+                    soul="温和",
+                    avatar_base64=exact_2mib_b64,
+                ),
+                command(
+                    "roles.create",
+                    name="超限字节",
+                    soul="温和",
+                    avatar_base64=over_2mib_b64,
+                ),
+                command(
+                    "roles.create",
+                    name="超限字符",
+                    soul="温和",
+                    avatar_base64=over_chars_b64,
+                ),
+                command("roles.list"),
+                # placeholder replaced below after knowing role_id
+                command("roles.list"),
+            )
+
+            role = created_res["result"]
+            avatar_1 = role["avatar"]
+            self.assertIsNotNone(avatar_1)
+            assert isinstance(avatar_1, str)
+            self.assertRegex(avatar_1, AVATAR_RE)
+            self.assertTrue(avatar_1.endswith(".png"))
+            self.assertEqual((avatars_dir / avatar_1).read_bytes(), exact_2mib_png)
+
+            self.assertEqual(over_bytes_res["error"], "头像图片不能超过 2 MB。")
+            self.assertIn("error", over_chars_res)
+            self.assertNotIn("AAAA", over_chars_res["error"])
+
+            self.assertEqual(listed_res["result"], [role])
+            self.assertEqual(fetched_res["result"], [role])
+
+            got_res, keep_omitted_res, invalid_remove_res, invalid_replace_res = (
+                session(
+                    directory,
+                    command("roles.get", role_id=role["id"]),
+                    command(
+                        "roles.update",
+                        role_id=role["id"],
+                        name="改名不改头像",
+                        soul="依然温和",
+                    ),
+                    command(
+                        "roles.update",
+                        role_id=role["id"],
+                        name="非法移除",
+                        soul="温和",
+                        avatar={"kind": "remove", "base64": webp_b64},
+                    ),
+                    command(
+                        "roles.update",
+                        role_id=role["id"],
+                        name="非法替换",
+                        soul="温和",
+                        avatar={"kind": "replace", "base64": ""},
+                    ),
+                )
+            )
+            self.assertEqual(got_res["result"]["avatar"], avatar_1)
+            self.assertEqual(keep_omitted_res["result"]["avatar"], avatar_1)
+            self.assertTrue((avatars_dir / avatar_1).is_file())
+            self.assertIn("error", invalid_remove_res)
+            self.assertIn("error", invalid_replace_res)
+
+            (replaced_res,) = session(
+                directory,
+                command(
+                    "roles.update",
+                    role_id=role["id"],
+                    name="替换头像",
+                    soul="依然温和",
+                    avatar={"kind": "replace", "base64": webp_b64},
+                ),
+            )
+            avatar_2 = replaced_res["result"]["avatar"]
+            self.assertRegex(avatar_2, AVATAR_RE)
+            self.assertTrue(avatar_2.endswith(".webp"))
+            self.assertNotEqual(avatar_2, avatar_1)
+            self.assertFalse((avatars_dir / avatar_1).exists())
+            self.assertTrue((avatars_dir / avatar_2).is_file())
+
+            # Place an orphan managed file and restart backend to verify startup prune_orphans
+            orphan_file = avatars_dir / "0123456789abcdef0123456789abcdef.png"
+            orphan_file.write_bytes(make_png_bytes())
+            non_managed_file = avatars_dir / "note.txt"
+            non_managed_file.write_text("keep", encoding="utf-8")
+
+            restarted_list, removed_res, deleted_res = session(
+                directory,
+                command("roles.list"),
+                command(
+                    "roles.update",
+                    role_id=role["id"],
+                    name="移除头像",
+                    soul="依然温和",
+                    avatar={"kind": "remove"},
+                ),
+                command("roles.delete", role_id=role["id"]),
+            )
+            self.assertEqual(restarted_list["result"][0]["avatar"], avatar_2)
+            self.assertFalse(orphan_file.exists())
+            self.assertTrue(non_managed_file.exists())
+            self.assertIsNone(removed_res["result"]["avatar"])
+            self.assertIsNone(deleted_res["result"])
+            self.assertFalse((avatars_dir / avatar_2).exists())

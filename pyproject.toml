@@ -80,7 +80,7 @@ forbidden_modules = ["virtualmate.agent", "virtualmate.application", "virtualmat
 [[tool.importlinter.contracts]]
 name = "Role callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.roles.repository", "virtualmate.roles.role"]
+protected_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.roles.role"]
 allowed_importers = ["virtualmate.roles"]
 
 [[tool.importlinter.contracts]]
@@ -118,4 +118,4 @@ allowed_importers = ["virtualmate.desktop"]
 name = "Domain models are independent of persistence"
 type = "forbidden"
 source_modules = ["virtualmate.roles.role", "virtualmate.role_memory.memory", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message"]
-forbidden_modules = ["virtualmate.roles.repository", "virtualmate.role_memory.repository", "virtualmate.conversations.repository", "virtualmate.storage", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]
+forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.role_memory.repository", "virtualmate.conversations.repository", "virtualmate.storage", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]

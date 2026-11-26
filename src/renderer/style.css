@@ -46,6 +46,11 @@ textarea {
   background: white;
   color: inherit;
 }
+input[type="file"] {
+  width: auto;
+  padding: 8px 10px;
+  font-size: 13px;
+}
 textarea {
   resize: vertical;
   line-height: 1.8;
@@ -106,19 +111,40 @@ textarea {
   border-radius: 12px;
   margin-bottom: 6px;
 }
+.role-button span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .selected {
   background: #dcdff1 !important;
 }
-.avatar,
-.large-avatar {
-  display: grid;
-  place-items: center;
-  background: #c8cce7;
-  color: #434780;
+.role-avatar {
+  display: block;
+  flex-shrink: 0;
   border-radius: 50%;
+  object-fit: cover;
+}
+.avatar-fallback {
+  display: inline-grid;
+  place-items: center;
+  font-weight: 600;
+  user-select: none;
+}
+.avatar-sm {
   width: 38px;
   height: 38px;
-  font-weight: 600;
+  font-size: 15px;
+}
+.avatar-md {
+  width: 44px;
+  height: 44px;
+  font-size: 17px;
+}
+.avatar-lg {
+  width: 72px;
+  height: 72px;
+  font-size: 28px;
 }
 .local-note {
   margin-top: auto;
@@ -159,18 +185,29 @@ header p {
 header > div {
   min-width: 0;
 }
+.header-role {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.header-role > div {
+  min-width: 0;
+}
 .quiet {
   background: #eceef7;
   color: #4d5574;
   white-space: nowrap;
 }
-.welcome,
-.role-editor {
+.danger {
+  background: #9b4254;
+  color: white;
+  white-space: nowrap;
+}
+.welcome {
   margin: auto;
   width: min(550px, 85%);
   padding: 35px 0;
-}
-.welcome {
   text-align: center;
 }
 .welcome h1 {
@@ -188,18 +225,108 @@ header > div {
   color: #7377b3;
   margin-bottom: 18px;
 }
+.role-editor,
+.role-detail {
+  flex: 1;
+  overflow: auto;
+  padding: 32px max(28px, calc((100% - 620px) / 2));
+}
 .role-editor h1 {
   font-size: 25px;
+  margin-top: 0;
 }
 label {
   display: block;
-  margin-bottom: 20px;
+  margin-bottom: 10px;
   font-size: 13px;
 }
-label input,
-label textarea {
-  display: block;
-  margin-top: 10px;
+.field-group {
+  margin-bottom: 20px;
+}
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #6c7489;
+  line-height: 1.5;
+}
+.field-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #8c3449;
+  line-height: 1.5;
+}
+.avatar-picker {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.avatar-picker-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.avatar-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.role-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 24px;
+}
+.role-detail-title {
+  min-width: 0;
+}
+.role-detail-title h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.role-detail-section {
+  background: white;
+  border: 1px solid #dfe3ee;
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin-bottom: 14px;
+}
+.role-detail-section h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #626d83;
+}
+.role-detail-section p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.role-detail-empty {
+  color: #8b93a7;
+}
+.role-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+.delete-confirm {
+  margin-top: 20px;
+  background: #fae9ed;
+  border: 1px solid #ecc6cf;
+  border-radius: 12px;
+  padding: 16px 20px;
+}
+.delete-confirm p {
+  margin: 0 0 14px;
+  color: #7a2c3f;
+  line-height: 1.6;
 }
 .form-actions {
   display: flex;
@@ -241,15 +368,12 @@ label textarea {
   padding: 12vh 0 0;
   color: #6b7489;
 }
+.chat-empty .role-avatar {
+  margin: auto;
+}
 .chat-empty h1 {
   font-weight: 500;
   color: #3e4862;
-}
-.large-avatar {
-  width: 72px;
-  height: 72px;
-  margin: auto;
-  font-size: 28px;
 }
 .composer {
   display: flex;

@@ -11,8 +11,10 @@ Electron 管理窗口和本机 Python 后端的生命周期，React 负责界面
 ```text
 src/virtualmate/
 ├── application/
-│   └── chat.py           # 协调一次回复并保存业务结果
+│   ├── chat.py           # 协调一次回复并保存业务结果
+│   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像清理
 ├── agent/
+│   ├── instructions.py   # RoleProfile 角色设定投影与系统指令组装
 │   ├── harness.py        # 组装单次运行上下文
 │   ├── loop.py           # 将模型事件转为运行事件，编排模型与工具轮次
 │   ├── events.py         # 对应用层发布的 AgentEvent
@@ -28,9 +30,13 @@ src/virtualmate/
 │   ├── _provider_events.py # 适配器内部的解析事件
 │   └── provider_stream.py # 归并解析事件，管理流交接和停止
 ├── roles/                # 角色与角色卡
+│   ├── role.py           # 角色字段模型与单对象文本/头像文件名校验
+│   ├── repository.py     # 角色 SQLite CRUD 与 RETURNING 级联删除
+│   └── avatars.py        # 本机头像 Base64 校验、原子写入、删除与孤儿清理
 ├── conversations/        # 对话与线性消息记录
 ├── messages/             # 统一消息与内容块
-└── role_memory/          # 记忆归属与手动添加、查看、编辑和删除
+├── role_memory/          # 记忆归属与手动添加、查看、编辑和删除
+└── storage/              # SQLite v3 建表、user_version 校验与外键级联
 ```
 
 同一套目录原则适用于 Agent 运行包和各业务包。业务数据模型与规则放在对应的业务包内。模块长出多项职责时，在模块内部按职责组织子目录或文件，保持模块的公开入口清晰。文件同时承担多个独立职责时，沿职责边界拆分，并把经常一起修改的代码留在同一模块。文件长度由评审结合职责判断。
@@ -53,8 +59,8 @@ Pydantic 校验结构与单个对象的不变量，业务逻辑检查归属、�
 
 ## 一次对话如何执行
 
-1. [应用层](../src/virtualmate/application/chat.py)读取当前角色的历史与手动记忆，在调用模型前保存新用户消息，并管理每个角色的活动运行。
-2. [Harness](../src/virtualmate/agent/harness.py)用角色灵魂（`soul`）和角色记忆组装本轮模型的系统指令（`ModelInput.instructions`）。曾中断的回复会在模型上下文的历史副本中标注。
+1. [应用层](../src/virtualmate/application/chat.py)读取当前角色最新设定、历史与手动记忆，在调用模型前保存新用户消息，并管理每个角色的活动运行；[角色生命周期](../src/virtualmate/application/roles.py)负责角色创建、查看、编辑与级联删除编排，在活动运行期间拒绝编辑或删除并协调托管头像写入与清理。
+2. [Harness](../src/virtualmate/agent/harness.py)通过[指令组装](../src/virtualmate/agent/instructions.py)将角色设定（`name`、`soul`、`relationship`、`example_dialogue`，不包含仅用于界面展示的 `summary`）与角色记忆组装为本轮模型的系统指令（`ModelInput.instructions`）。曾中断的回复会在模型上下文的历史副本中标注。
 3. [模型适配器](../src/virtualmate/adapters/openai_chat.py)发送供应商请求、管理 SDK 流并产生私有解析事件。[适配器的流处理](../src/virtualmate/adapters/provider_stream.py)按 [模型适配层的 Provider 接口](../src/virtualmate/adapters/provider.py)归并内容，交付统一的助手流并管理停止。[Loop](../src/virtualmate/agent/loop.py)作为唯一 `AgentEvent` 生成点，将助手流包装为运行事件，在一次运行内发布模型轮次、串行执行获准的工具、转发工具进度，并用带有工具结果的输入开启下一轮。
 4. 应用层保存已收到的助手内容，同一轮的调用消息和工具结果在一个事务中提交，并通过 `ChatUpdate.outcome` 报告持久化结果、轨迹写入警告与恢复动作。[渲染状态](../src/renderer/chat/state.ts)按角色、运行标识与事件顺序处理更新。
 

@@ -9,14 +9,22 @@ import {
   type ChatState,
 } from "./chat/state";
 import { MemoryPanel } from "./role-memory/MemoryPanel";
+import { RoleAvatar } from "./roles/RoleAvatar";
+import { RoleDetail } from "./roles/RoleDetail";
 import { RoleForm } from "./roles/RoleForm";
+
+type ViewMode =
+  | { kind: "chat" }
+  | { kind: "create" }
+  | { kind: "role-view" }
+  | { kind: "role-edit" }
+  | { kind: "memories" };
 
 export function App() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [role, setRole] = useState<Role>();
   const [chats, setChats] = useState<Record<string, ChatState>>({});
-  const [creating, setCreating] = useState(false);
-  const [showMemories, setShowMemories] = useState(false);
+  const [view, setView] = useState<ViewMode>({ kind: "chat" });
   const [memories, setMemories] = useState<RoleMemory[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -35,8 +43,7 @@ export function App() {
         },
       };
     });
-    setCreating(false);
-    setShowMemories(false);
+    setView({ kind: "chat" });
     setMemories([]);
   }
   async function perform(action: () => Promise<void>): Promise<boolean> {
@@ -98,7 +105,7 @@ export function App() {
   }, []);
 
   const chat = (role && chats[role.id]) || emptyChat;
-  const notice = error || (!creating && !showMemories ? chat.notice : "");
+  const notice = error || (view.kind === "chat" ? chat.notice : "");
 
   function recordAcceptedRun(roleId: string, runId: string) {
     setChats((current) => ({
@@ -117,6 +124,7 @@ export function App() {
       };
     });
   }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -130,8 +138,7 @@ export function App() {
             aria-label="创建角色"
             disabled={busy}
             onClick={() => {
-              setCreating(true);
-              setShowMemories(false);
+              setView({ kind: "create" });
               setError("");
             }}
           >
@@ -146,7 +153,7 @@ export function App() {
               disabled={busy}
               onClick={() => void perform(() => selectRole(item))}
             >
-              <span className="avatar">{item.name.slice(0, 1)}</span>
+              <RoleAvatar role={item} size="sm" />
               <span>{item.name}</span>
             </button>
           ))}
@@ -156,32 +163,61 @@ export function App() {
       </aside>
       <main>
         <header>
-          <div>
-            <strong>
-              {creating ? "创建角色" : role?.name || "欢迎来到 VirtualMate"}
-            </strong>
-            <p>
-              {creating
-                ? "写下角色的灵魂设定"
-                : role?.soul || "为日常留一个可以说话的地方"}
-            </p>
-          </div>
-          {role && !creating && (
+          {view.kind === "create" ? (
+            <div>
+              <strong>创建角色</strong>
+              <p>写下角色的灵魂设定</p>
+            </div>
+          ) : view.kind === "role-edit" && role ? (
+            <div>
+              <strong>编辑角色</strong>
+              <p>{role.name}</p>
+            </div>
+          ) : role ? (
+            <div className="header-role">
+              <RoleAvatar role={role} size="md" />
+              <div>
+                <strong>{role.name}</strong>
+                {role.summary && <p>{role.summary}</p>}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <strong>欢迎来到 VirtualMate</strong>
+              <p>为日常留一个可以说话的地方</p>
+            </div>
+          )}
+          {role && view.kind !== "create" && view.kind !== "role-edit" && (
             <div className="form-actions">
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() => {
+                  setError("");
+                  setView((current) =>
+                    current.kind === "role-view"
+                      ? { kind: "chat" }
+                      : { kind: "role-view" },
+                  );
+                }}
+              >
+                {view.kind === "role-view" ? "返回聊天" : "角色卡"}
+              </button>
               <button
                 className="quiet"
                 disabled={busy}
                 onClick={() =>
                   void perform(async () => {
-                    if (showMemories) setShowMemories(false);
-                    else {
+                    if (view.kind === "memories") {
+                      setView({ kind: "chat" });
+                    } else {
                       setMemories(await api.memories(role.id));
-                      setShowMemories(true);
+                      setView({ kind: "memories" });
                     }
                   })
                 }
               >
-                {showMemories ? "返回聊天" : "角色记忆"}
+                {view.kind === "memories" ? "返回聊天" : "角色记忆"}
               </button>
             </div>
           )}
@@ -191,19 +227,74 @@ export function App() {
             {notice}
           </div>
         )}
-        {creating ? (
+        {view.kind === "create" ? (
           <RoleForm
+            key="create"
+            mode="create"
             busy={busy}
-            onCancel={() => setCreating(false)}
-            onSave={async (name, soul) => {
+            onCancel={() => {
+              setError("");
+              setView({ kind: "chat" });
+            }}
+            onCreate={async (input) => {
               await perform(async () => {
-                const created = await api.createRole(name, soul);
+                const created = await api.createRole(input);
                 setRoles(await api.roles());
                 await selectRole(created);
               });
             }}
           />
-        ) : role && showMemories ? (
+        ) : role && view.kind === "role-view" ? (
+          <RoleDetail
+            key={role.id}
+            role={role}
+            running={Boolean(chat.run)}
+            busy={busy}
+            onEdit={() => {
+              setError("");
+              setView({ kind: "role-edit" });
+            }}
+            onDelete={async () => {
+              const deletingId = role.id;
+              await perform(async () => {
+                await api.deleteRole(deletingId);
+                setChats((current) => {
+                  const next = { ...current };
+                  delete next[deletingId];
+                  return next;
+                });
+                setMemories([]);
+                const items = await api.roles();
+                setRoles(items);
+                if (items[0]) {
+                  await selectRole(items[0]);
+                } else {
+                  setRole(undefined);
+                  setView({ kind: "chat" });
+                }
+              });
+            }}
+          />
+        ) : role && view.kind === "role-edit" ? (
+          <RoleForm
+            key={`edit-${role.id}`}
+            mode="edit"
+            role={role}
+            busy={busy}
+            onCancel={() => {
+              setError("");
+              setView({ kind: "role-view" });
+            }}
+            onUpdate={async (input) => {
+              await perform(async () => {
+                const updated = await api.updateRole(input);
+                setRoles(await api.roles());
+                setRole(updated);
+                setView({ kind: "role-view" });
+              });
+            }}
+          />
+        ) : role && view.kind === "memories" ? (
           <MemoryPanel
             key={role.id}
             role={role}
@@ -258,7 +349,13 @@ export function App() {
             <div className="editor-symbol">✦</div>
             <h1>让陪伴，有自己的性格。</h1>
             <p>创建一个角色，从今天想说的话开始。</p>
-            <button disabled={busy} onClick={() => setCreating(true)}>
+            <button
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setView({ kind: "create" });
+              }}
+            >
               创建第一个角色
             </button>
           </section>
