@@ -89,7 +89,6 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                             (),
                             model=OpenAIChatModel(client, "synthetic-model"),
                             tools=(local_time_tool(),),
-                            record_trace=lambda _: None,
                         )
                     ]
 
@@ -155,7 +154,6 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                     RoleProfile(name="test", soul="soul"),
                     (),
                     model=OpenAIChatModel(client, "synthetic-model"),
-                    record_trace=lambda _: None,
                 )
             ]
 
@@ -222,7 +220,6 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=OpenAIChatModel(client, "synthetic-model"),
                     stop=stop,
-                    record_trace=lambda _: None,
                 )
             ]
             self.assertTrue(closed.is_set())

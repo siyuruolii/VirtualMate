@@ -1,12 +1,11 @@
 """协调持续角色聊天，负责活动运行、消息持久化、恢复状态与桌面通知。"""
 
 import asyncio
-import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import aclosing
-from dataclasses import asdict, dataclass, replace
-from pathlib import Path
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Literal
 from uuid import uuid4
@@ -17,16 +16,25 @@ from virtualmate.agent import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    ContextPrepared,
+    ErrorType,
     Memory,
     MessageEndEvent,
     MessageStartEvent,
     Model,
+    PersistenceRecorded,
     RoleProfile,
+    RunObserver,
     RunStatus,
     RunTrace,
-    Stage,
+    RunTrigger,
+    StopReason,
     Tool,
+    TraceCaptureConfig,
+    TraceObserver,
+    TraceSink,
     TurnEndEvent,
+    TurnStartEvent,
     run_turn,
 )
 from virtualmate.conversations import Conversations, MessageEntry
@@ -80,6 +88,67 @@ class ActiveRun:
     task: asyncio.Task[None]
 
 
+_UTC_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+_TRACE_WRITE_WARNING = "运行轨迹写入失败，请检查数据目录权限。"
+
+type ObserverFactory = Callable[[str, str, RunTrigger], RunObserver]
+
+
+def _utc_now_iso() -> str:
+    """返回当前 UTC 时间的固定宽度 ISO-8601 字符串。"""
+    return datetime.now(UTC).strftime(_UTC_TIMESTAMP_FORMAT)
+
+
+def _advance_utc_iso(started_at: str, elapsed_ms: float) -> str:
+    """按起点时间与非负耗时推算结束时间戳，保证结束时间不早于起点。"""
+    start_dt = datetime.strptime(started_at, _UTC_TIMESTAMP_FORMAT).replace(tzinfo=UTC)
+    return (start_dt + timedelta(milliseconds=max(0.0, elapsed_ms))).strftime(
+        _UTC_TIMESTAMP_FORMAT
+    )
+
+
+def _fan_out_context(
+    primary: TraceObserver,
+    extras: tuple[RunObserver, ...],
+    fact: ContextPrepared,
+) -> None:
+    """将上下文边界事实先交付主轨迹观察者，再隔离转发给额外订阅者。"""
+    primary.on_context(fact)
+    for observer in extras:
+        try:
+            observer.on_context(fact)
+        except Exception:
+            pass
+
+
+def _fan_out_event(
+    primary: TraceObserver,
+    extras: tuple[RunObserver, ...],
+    event: AgentEvent,
+) -> None:
+    """将 AgentEvent 先交付主轨迹观察者，再隔离转发给额外订阅者。"""
+    primary.on_event(event)
+    for observer in extras:
+        try:
+            observer.on_event(event)
+        except Exception:
+            pass
+
+
+def _fan_out_persistence(
+    primary: TraceObserver,
+    extras: tuple[RunObserver, ...],
+    fact: PersistenceRecorded,
+) -> None:
+    """将持久化边界事实先交付主轨迹观察者，再隔离转发给额外订阅者。"""
+    primary.on_persistence(fact)
+    for observer in extras:
+        try:
+            observer.on_persistence(fact)
+        except Exception:
+            pass
+
+
 def recovery_for(message: Message | None) -> Recovery | None:
     """从历史末尾判断重试原输入，还是使用已有助手内容或工具结果继续。"""
     if isinstance(message, UserMessage):
@@ -98,28 +167,46 @@ def recovery_for(message: Message | None) -> Recovery | None:
 
 
 class Chat:
+    """协调单角色持续聊天：管理活动运行、原子消息持久化、轨迹采集与桌面通知。"""
+
     def __init__(
         self,
         roles: Roles,
         conversations: Conversations,
         memories: RoleMemories,
         model: Model,
-        trace_dir: Path,
+        trace_sink: TraceSink,
         emit: Callable[[ChatUpdate], None],
         *,
         tools: tuple[Tool, ...] = (),
+        capture: TraceCaptureConfig = TraceCaptureConfig(),
+        observer_factories: Sequence[ObserverFactory] = (),
     ) -> None:
-        """接收仓储、模型和通知出口，初始化本进程的运行状态与事件序号。"""
+        """接收仓储、模型、轨迹写入器与通知出口，初始化本进程运行状态。"""
         self.roles = roles
         self.conversations = conversations
         self.memories = memories
         self.model = model
         self.tools = tools
-        self.trace_dir = trace_dir
+        self.trace_sink = trace_sink
+        self.capture = capture
+        self.observer_factories = tuple(observer_factories)
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
+
+    def _build_extra_observers(
+        self, run_id: str, role_id: str, trigger: RunTrigger
+    ) -> tuple[RunObserver, ...]:
+        """按工厂列表创建额外运行订阅者，隔离订阅者初始化异常。"""
+        built: list[RunObserver] = []
+        for factory in self.observer_factories:
+            try:
+                built.append(factory(run_id, role_id, trigger))
+            except Exception:
+                pass
+        return tuple(built)
 
     def has_active_run(self, role_id: str) -> bool:
         """判断指定角色当前是否存在尚未释放的活动运行。"""
@@ -141,7 +228,7 @@ class Chat:
     def start(
         self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
     ) -> str:
-        """为角色启动一次运行，新输入先入库，继续或重试复用已保存历史。"""
+        """为角色启动一次运行，新输入先入库并向订阅者报告持久化事实。"""
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
         role = self.roles.get(role_id)
@@ -155,32 +242,85 @@ class Chat:
         available = self.recovery.get(
             role_id, recovery_for(history[-1] if history else None)
         )
-        if text is None and (recovery is None or recovery != available):
+        if text is not None:
+            trigger: RunTrigger = "send"
+        elif recovery is not None and recovery == available:
+            trigger = recovery
+        else:
             raise ValueError("当前聊天没有可继续或重试的回复。")
 
         run_id = uuid4().hex
-        started = perf_counter()
+        started_at = _utc_now_iso()
+        started_perf = perf_counter()
         user_entry = None
+        conversation_id: str | None = None
         try:
             conversation = self.conversations.for_role(role_id)
+            conversation_id = conversation.id
             if text is not None:
                 user = UserMessage(
                     message_id=uuid4().hex, content=(TextContent(text=text),)
                 )
                 user_entry = self.conversations.append(conversation.id, user)
                 history = (*history, user)
-        except (sqlite3.Error, ValueError):
-            failed = Stage(
-                "user_persistence", "error", (perf_counter() - started) * 1000
+        except (sqlite3.Error, ValueError) as exc:
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            error_type: ErrorType = (
+                "validation_error" if isinstance(exc, ValueError) else "storage_error"
             )
-            self.record(RunTrace(run_id, (), (failed,), None, None, None))
+            failed_observer = TraceObserver(
+                run_id,
+                role_id=role_id,
+                conversation_id=conversation_id,
+                trigger=trigger,
+                capture=self.capture,
+            )
+            failed_extras = self._build_extra_observers(run_id, role_id, trigger)
+            _fan_out_persistence(
+                failed_observer,
+                failed_extras,
+                PersistenceRecorded(
+                    operation="user_persistence",
+                    status="error",
+                    started_at=started_at,
+                    ended_at=_advance_utc_iso(started_at, elapsed_ms),
+                    elapsed_ms=elapsed_ms,
+                    saved_message_ids=(),
+                    error_type=error_type,
+                ),
+            )
+            self.record(
+                failed_observer.finalize(
+                    "error",
+                    stop_reason="persistence_error",
+                    error_type=error_type,
+                )
+            )
             raise
 
-        stages = (
-            (Stage("user_persistence", "ok", (perf_counter() - started) * 1000),)
-            if user_entry
-            else ()
+        observer = TraceObserver(
+            run_id,
+            role_id=role_id,
+            conversation_id=conversation.id,
+            trigger=trigger,
+            capture=self.capture,
         )
+        extra_observers = self._build_extra_observers(run_id, role_id, trigger)
+        if user_entry is not None:
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            _fan_out_persistence(
+                observer,
+                extra_observers,
+                PersistenceRecorded(
+                    operation="user_persistence",
+                    status="ok",
+                    started_at=started_at,
+                    ended_at=_advance_utc_iso(started_at, elapsed_ms),
+                    elapsed_ms=elapsed_ms,
+                    saved_message_ids=(user_entry.message.message_id,),
+                ),
+            )
+
         profile = RoleProfile(
             name=role.name,
             soul=role.soul,
@@ -196,7 +336,8 @@ class Chat:
                 memories,
                 conversation.id,
                 user_entry,
-                stages,
+                observer,
+                extra_observers,
                 run_id,
                 stop,
             )
@@ -226,21 +367,28 @@ class Chat:
         memories: tuple[Memory, ...],
         conversation_id: str,
         user_entry: MessageEntry | None,
-        stages: tuple[Stage, ...],
+        observer: TraceObserver,
+        extra_observers: tuple[RunObserver, ...],
         run_id: str,
         stop: asyncio.Event,
     ) -> None:
-        """转发事件，原子保存同轮调用和结果，先定稿恢复状态并释放运行占位再通知终态。"""
-        traces: list[RunTrace] = []
-        persistence: list[Stage] = []
+        """转发事件并向订阅者扇出上下文、持久化与运行事件，最后落盘轨迹并通知终态。"""
         save_failed = False
         save_error: str | None = None
+        save_error_type: ErrorType | None = None
         unexpected_error: str | None = None
+        unexpected_error_type: ErrorType | None = None
         saved_message: Message | None = None
         ending: AgentEndEvent | None = None
         batch: list[MessageEndEvent] = []
         tool_message_starts: dict[str, MessageStartEvent] = {}
         results_left = 0
+        current_round: int | None = None
+
+        def handle_context(fact: ContextPrepared) -> None:
+            """将上下文准备事实扇出给主观察者与额外订阅者。"""
+            _fan_out_context(observer, extra_observers, fact)
+
         try:
             try:
                 async with aclosing(
@@ -249,13 +397,16 @@ class Chat:
                         history,
                         model=self.model,
                         memories=memories,
-                        record_trace=traces.append,
                         run_id=run_id,
                         stop=stop,
                         tools=self.tools,
+                        on_context=handle_context,
                     )
                 ) as stream:
                     async for event in stream:
+                        _fan_out_event(observer, extra_observers, event)
+                        if isinstance(event, TurnStartEvent):
+                            current_round = event.round_number
                         entry = (
                             user_entry if isinstance(event, AgentStartEvent) else None
                         )
@@ -279,31 +430,65 @@ class Chat:
                                 results_left -= 1
                             if results_left:
                                 continue
-                            started = perf_counter()
+                            persist_started_at = _utc_now_iso()
+                            persist_started_perf = perf_counter()
                             try:
                                 entries = self.conversations.append_batch(
                                     conversation_id,
                                     tuple(item.message for item in batch),
                                 )
-                            except (sqlite3.Error, ValueError):
-                                persistence.append(
-                                    Stage(
-                                        "persistence",
-                                        "error",
-                                        (perf_counter() - started) * 1000,
-                                    )
+                            except (sqlite3.Error, ValueError) as exc:
+                                persist_elapsed_ms = max(
+                                    0.0,
+                                    (perf_counter() - persist_started_perf) * 1000.0,
+                                )
+                                error_type: ErrorType = (
+                                    "validation_error"
+                                    if isinstance(exc, ValueError)
+                                    else "storage_error"
+                                )
+                                _fan_out_persistence(
+                                    observer,
+                                    extra_observers,
+                                    PersistenceRecorded(
+                                        operation="persistence",
+                                        status="error",
+                                        started_at=persist_started_at,
+                                        ended_at=_advance_utc_iso(
+                                            persist_started_at, persist_elapsed_ms
+                                        ),
+                                        elapsed_ms=persist_elapsed_ms,
+                                        round_number=current_round,
+                                        saved_message_ids=(),
+                                        error_type=error_type,
+                                    ),
                                 )
                                 save_failed = True
                                 save_error = "助手回复保存失败，未写入聊天记录。"
+                                save_error_type = error_type
                                 batch.clear()
                                 tool_message_starts.clear()
                                 continue
-                            persistence.append(
-                                Stage(
-                                    "persistence",
-                                    "ok",
-                                    (perf_counter() - started) * 1000,
-                                )
+                            persist_elapsed_ms = max(
+                                0.0, (perf_counter() - persist_started_perf) * 1000.0
+                            )
+                            _fan_out_persistence(
+                                observer,
+                                extra_observers,
+                                PersistenceRecorded(
+                                    operation="persistence",
+                                    status="ok",
+                                    started_at=persist_started_at,
+                                    ended_at=_advance_utc_iso(
+                                        persist_started_at, persist_elapsed_ms
+                                    ),
+                                    elapsed_ms=persist_elapsed_ms,
+                                    round_number=current_round,
+                                    saved_message_ids=tuple(
+                                        saved_entry.message.message_id
+                                        for saved_entry in entries
+                                    ),
+                                ),
                             )
                             saved_message = event.message
                             for item, saved_entry in zip(batch, entries, strict=True):
@@ -316,27 +501,37 @@ class Chat:
                         if save_failed and isinstance(event, TurnEndEvent):
                             stop.set()
                         self.notify(role_id, event, entry=entry)
-            except Exception:
+            except Exception as exc:
                 unexpected_error = "本次运行失败，请重新查看聊天记录。"
+                if isinstance(exc, sqlite3.Error):
+                    unexpected_error_type = "storage_error"
+                elif isinstance(exc, ValueError):
+                    unexpected_error_type = "validation_error"
+                else:
+                    unexpected_error_type = "unexpected_error"
 
             status: RunStatus
             error: str | None
+            stop_reason: StopReason | None = None
+            root_error_type: ErrorType | None = None
             if unexpected_error is not None:
                 status, error = "error", unexpected_error
+                stop_reason = "internal_error"
+                root_error_type = unexpected_error_type
             elif save_error is not None:
                 status, error = "error", save_error
+                stop_reason = "persistence_error"
+                root_error_type = save_error_type
             else:
                 assert ending is not None
                 status, error = ending.status, ending.error
 
-            trace = (
-                traces[0]
-                if traces
-                else RunTrace(run_id, (), (Stage("run", "error", 0),), None, None, None)
+            trace = observer.finalize(
+                status,
+                stop_reason=stop_reason,
+                error_type=root_error_type,
             )
-            warning = self.record(
-                replace(trace, stages=(*stages, *trace.stages, *persistence))
-            )
+            warning = self.record(trace)
             recovery = recovery_for(saved_message)
             if saved_message is None:
                 latest = history[-1]
@@ -386,12 +581,9 @@ class Chat:
             pass
 
     def record(self, trace: RunTrace) -> str | None:
-        """按运行标识写入 JSON 轨迹，文件写入失败时返回可展示的警告。"""
+        """将完整运行轨迹写入 TraceSink，写入失败时返回可展示的非致命警告。"""
         try:
-            self.trace_dir.mkdir(parents=True, exist_ok=True)
-            (self.trace_dir / f"{trace.run_id}.json").write_text(
-                json.dumps(asdict(trace), indent=2) + "\n", encoding="utf-8"
-            )
-        except OSError:
-            return "运行轨迹写入失败，请检查数据目录权限。"
+            self.trace_sink.record(trace)
+        except (sqlite3.Error, OSError, ValueError):
+            return _TRACE_WRITE_WARNING
         return None

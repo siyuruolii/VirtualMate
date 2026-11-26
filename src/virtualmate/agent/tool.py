@@ -60,6 +60,17 @@ def tool_result(call: ToolCallContent, result: ToolResult) -> ToolResultMessage:
     )
 
 
-def failed_tool_result(call: ToolCallContent, text: str) -> ToolResultMessage:
-    """为执行器判定的失败构造可与原调用配对的消息。"""
-    return tool_result(call, ToolResult.from_text(text, is_error=True))
+def failed_tool_result(
+    call: ToolCallContent,
+    text: str,
+    *,
+    error_type: str | None = None,
+) -> ToolResultMessage:
+    """为执行器判定的失败构造可与原调用配对的消息，可选附带错误分类。"""
+    metadata: dict[str, JsonValue] | None = (
+        {"error_type": error_type} if error_type is not None else None
+    )
+    return tool_result(
+        call,
+        ToolResult.from_text(text, is_error=True, metadata=metadata),
+    )

@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import json
 import struct
 import unittest
 from collections.abc import AsyncGenerator
@@ -19,8 +18,18 @@ from virtualmate.adapters.provider import ModelInput
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
+    AgentEvent,
+    ChatPayload,
+    ContextPayload,
+    ContextPrepared,
+    InvokeAgentPayload,
     MessageStartEvent,
     MessageUpdateEvent,
+    PersistenceRecorded,
+    RunObserver,
+    RunTrace,
+    RunTrigger,
+    TraceCaptureConfig,
     TurnEndEvent,
     local_time_tool,
 )
@@ -40,6 +49,20 @@ from virtualmate.messages import (
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import AvatarStore, Roles
 from virtualmate.storage import connect
+from virtualmate.traces import (
+    FailingTraceSink,
+    TraceStore,
+    close_traces,
+    connect_traces,
+)
+
+
+class RecordingTraceSink:
+    def __init__(self) -> None:
+        self.traces: list[RunTrace] = []
+
+    def record(self, trace: RunTrace) -> None:
+        self.traces.append(trace)
 
 
 class ChatTest(unittest.IsolatedAsyncioTestCase):
@@ -88,7 +111,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     Conversations(connection),
                     RoleMemories(connection),
                     Model(),
-                    Path(directory) / "traces",
+                    RecordingTraceSink(),
                     notify,
                 )
                 run_id = chat.start(role.id, text="user question")
@@ -165,12 +188,13 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 if update.outcome is not None:
                     ended.set()
 
+            sink = RecordingTraceSink()
             chat = Chat(
                 roles,
                 Conversations(connection),
                 RoleMemories(connection),
                 model,
-                Path(directory) / "traces",
+                sink,
                 notify,
                 tools=(local_time_tool(),),
             )
@@ -210,6 +234,17 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 [(event.round_number, event.status) for event in rounds], [(1, "ok")]
             )
+            self.assertEqual(len(sink.traces), 1)
+            self.assertEqual(sink.traces[0].status, "error")
+            self.assertEqual(sink.traces[0].stop_reason, "persistence_error")
+            self.assertTrue(
+                any(
+                    span.operation == "persistence"
+                    and span.status == "error"
+                    and span.error_type == "storage_error"
+                    for span in sink.traces[0].spans
+                )
+            )
 
     async def test_notification_failure_does_not_lose_committed_reply(self) -> None:
         class Model(StreamingProvider):
@@ -248,7 +283,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     Conversations(connection),
                     RoleMemories(connection),
                     Model(),
-                    Path(directory) / "traces",
+                    RecordingTraceSink(),
                     notify,
                 )
                 run_id = chat.start(role.id, text="user question")
@@ -269,7 +304,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     Conversations(reopened),
                     RoleMemories(reopened),
                     Model(),
-                    Path(directory) / "traces",
+                    RecordingTraceSink(),
                     notify,
                 )
                 messages = [entry.message for entry in chat.history(role.id).entries]
@@ -308,8 +343,6 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         ):
             roles = Roles(connection)
             role = roles.create("角色", "耐心")
-            blocked_trace_dir = Path(directory) / "not-a-dir"
-            blocked_trace_dir.write_text("file", encoding="utf-8")
 
             ended = asyncio.Event()
             updates: list[ChatUpdate] = []
@@ -324,7 +357,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 Conversations(connection),
                 RoleMemories(connection),
                 GoodModel(),
-                blocked_trace_dir,
+                FailingTraceSink("read-only traces db"),
                 notify,
             )
             chat.start(role.id, text="hello")
@@ -337,41 +370,65 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             terminal = updates[-1]
             assert terminal.outcome is not None
             self.assertEqual(terminal.outcome.status, "ok")
-            self.assertIsNotNone(terminal.outcome.warning)
+            self.assertEqual(
+                terminal.outcome.warning, "运行轨迹写入失败，请检查数据目录权限。"
+            )
             assert isinstance(terminal.event, AgentEndEvent)
             self.assertEqual(terminal.event.status, "ok")
             self.assertFalse(hasattr(terminal.event, "warning"))
+            self.assertEqual(
+                [
+                    message_text(entry.message)
+                    for entry in chat.history(role.id).entries
+                ],
+                ["hello", "ok"],
+            )
 
             ended.clear()
             updates.clear()
-            trace_dir = Path(directory) / "traces"
-            broken_chat = Chat(
-                roles,
-                Conversations(connection),
-                RoleMemories(connection),
-                BrokenRawModel(),
-                trace_dir,
-                notify,
-            )
-            run_id = broken_chat.start(role.id, text="trigger crash")
+            trace_db = Path(directory) / "traces.sqlite3"
+            trace_conn = connect_traces(trace_db)
             try:
-                async with asyncio.timeout(5):
-                    await ended.wait()
-            finally:
-                await broken_chat.close()
+                store = TraceStore(trace_conn)
+                broken_chat = Chat(
+                    roles,
+                    Conversations(connection),
+                    RoleMemories(connection),
+                    BrokenRawModel(),
+                    store,
+                    notify,
+                )
+                run_id = broken_chat.start(role.id, text="trigger crash")
+                try:
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await broken_chat.close()
 
-            failed = updates[-1]
-            assert failed.outcome is not None
-            self.assertEqual(failed.outcome.status, "error")
-            self.assertEqual(failed.outcome.recovery, "retry")
-            assert isinstance(failed.event, AgentEndEvent)
-            self.assertEqual(failed.event.status, "error")
-            self.assertEqual(failed.event.error, failed.outcome.error)
-            trace = json.loads((trace_dir / f"{run_id}.json").read_text("utf-8"))
-            self.assertEqual(
-                [(stage["name"], stage["status"]) for stage in trace["stages"]],
-                [("user_persistence", "ok"), ("context", "ok"), ("run", "error")],
-            )
+                failed = updates[-1]
+                assert failed.outcome is not None
+                self.assertEqual(failed.outcome.status, "error")
+                self.assertIsNone(failed.outcome.warning)
+                self.assertEqual(failed.outcome.recovery, "retry")
+                assert isinstance(failed.event, AgentEndEvent)
+                self.assertEqual(failed.event.status, "error")
+                self.assertEqual(failed.event.error, failed.outcome.error)
+                trace = store.get_run(run_id)
+                assert trace is not None
+                self.assertEqual(trace.status, "error")
+                self.assertEqual(trace.stop_reason, "model_error")
+                self.assertFalse(trace.content_captured)
+                self.assertEqual(
+                    [(span.operation, span.status) for span in trace.spans],
+                    [
+                        ("invoke_agent", "error"),
+                        ("user_persistence", "ok"),
+                        ("context", "ok"),
+                        ("chat", "error"),
+                    ],
+                )
+            finally:
+                close_traces(trace_conn)
 
     async def test_role_lifecycle_guards_active_run_and_clears_state_on_delete(
         self,
@@ -414,7 +471,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 conversations,
                 memories,
                 ControlledFailModel(),
-                Path(directory) / "traces",
+                RecordingTraceSink(),
                 notify,
             )
             lifecycle = RoleLifecycle(roles, chat)
@@ -536,7 +593,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 conversations,
                 memories,
                 RecordingModel(),
-                Path(directory) / "traces",
+                RecordingTraceSink(),
                 notify,
             )
             lifecycle = RoleLifecycle(roles, chat)
@@ -632,7 +689,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 Conversations(connection),
                 RoleMemories(connection),
                 ControlledModel(),
-                Path(directory) / "traces",
+                RecordingTraceSink(),
                 notify,
             )
             lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
@@ -665,3 +722,189 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             deleted_avatar = lifecycle.delete(role.id)
             self.assertEqual(deleted_avatar, role.avatar)
             self.assertFalse((avatars_dir / role.avatar).exists())
+
+    async def test_observer_factories_fan_out_facts_and_isolate_errors(self) -> None:
+        class Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="已收到。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        recorded: list[tuple[str, object]] = []
+
+        class RecordingObserver:
+            def __init__(self, run_id: str, role_id: str, trigger: RunTrigger) -> None:
+                self.meta = (run_id, role_id, trigger)
+
+            def on_context(self, fact: ContextPrepared) -> None:
+                recorded.append(("context", fact))
+
+            def on_event(self, event: AgentEvent) -> None:
+                recorded.append(("event", event.type))
+
+            def on_persistence(self, fact: PersistenceRecorded) -> None:
+                recorded.append(("persistence", fact.operation))
+
+        class BrokenObserver:
+            def on_context(self, fact: ContextPrepared) -> None:
+                raise RuntimeError("context observer crash")
+
+            def on_event(self, event: AgentEvent) -> None:
+                raise RuntimeError("event observer crash")
+
+            def on_persistence(self, fact: PersistenceRecorded) -> None:
+                raise RuntimeError("persistence observer crash")
+
+        def make_recording(
+            run_id: str, role_id: str, trigger: RunTrigger
+        ) -> RunObserver:
+            return RecordingObserver(run_id, role_id, trigger)
+
+        def make_broken(run_id: str, role_id: str, trigger: RunTrigger) -> RunObserver:
+            return BrokenObserver()
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            role = roles.create("小岚", "温和")
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+            outcomes: list[ChatOutcome] = []
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    outcomes.append(update.outcome)
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                Conversations(connection),
+                RoleMemories(connection),
+                Model(),
+                sink,
+                notify,
+                observer_factories=(make_recording, make_broken),
+            )
+            run_id = chat.start(role.id, text="测试扇出")
+            try:
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            self.assertEqual(len(outcomes), 1)
+            self.assertEqual(outcomes[0].status, "ok")
+            self.assertIsNone(outcomes[0].warning)
+            self.assertEqual(len(sink.traces), 1)
+            self.assertEqual(sink.traces[0].run_id, run_id)
+            self.assertEqual(sink.traces[0].trigger, "send")
+            self.assertEqual(recorded[0], ("persistence", "user_persistence"))
+            self.assertEqual(recorded[1][0], "context")
+            self.assertIn(("persistence", "persistence"), recorded)
+            self.assertIn(("event", "agent_end"), recorded)
+
+    async def test_capture_content_redacts_and_truncates_while_default_omits_payload(
+        self,
+    ) -> None:
+        class SecretModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(
+                    delta="Authorization: Bearer supersecretvalue12345 " + ("x" * 90)
+                )
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            role = roles.create("小岚", "温和")
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                store = TraceStore(trace_conn)
+                ended = asyncio.Event()
+
+                def notify(update: ChatUpdate) -> None:
+                    if update.outcome is not None:
+                        ended.set()
+
+                default_chat = Chat(
+                    roles,
+                    Conversations(connection),
+                    RoleMemories(connection),
+                    SecretModel(),
+                    store,
+                    notify,
+                )
+                default_run = default_chat.start(
+                    role.id, text="token sk-secret1234567890"
+                )
+                try:
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await default_chat.close()
+
+                default_trace = store.get_run(default_run)
+                assert default_trace is not None
+                self.assertFalse(default_trace.content_captured)
+                self.assertTrue(
+                    all(span.payload is None for span in default_trace.spans)
+                )
+                self.assertNotIn("sk-secret1234567890", default_trace.model_dump_json())
+
+                ended.clear()
+                captured_chat = Chat(
+                    roles,
+                    Conversations(connection),
+                    RoleMemories(connection),
+                    SecretModel(),
+                    store,
+                    notify,
+                    capture=TraceCaptureConfig(capture_content=True, max_text_chars=50),
+                )
+                captured_run = captured_chat.start(
+                    role.id,
+                    text="use sk-secret1234567890 " + ("y" * 80),
+                )
+                try:
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await captured_chat.close()
+
+                captured_trace = store.get_run(captured_run)
+                assert captured_trace is not None
+                self.assertTrue(captured_trace.content_captured)
+                serialized = captured_trace.model_dump_json()
+                self.assertNotIn("sk-secret1234567890", serialized)
+                self.assertNotIn("supersecretvalue12345", serialized)
+                self.assertIn("<REDACTED>", serialized)
+                self.assertIn("... [truncated ", serialized)
+
+                root_span = captured_trace.spans[0]
+                assert isinstance(root_span.payload, InvokeAgentPayload)
+                self.assertTrue(root_span.payload.truncated)
+                ctx_span = next(
+                    span for span in captured_trace.spans if span.operation == "context"
+                )
+                assert isinstance(ctx_span.payload, ContextPayload)
+                self.assertTrue(ctx_span.payload.user_input_truncated)
+                chat_span = next(
+                    span for span in captured_trace.spans if span.operation == "chat"
+                )
+                assert isinstance(chat_span.payload, ChatPayload)
+                self.assertTrue(chat_span.payload.reply_truncated)
+            finally:
+                close_traces(trace_conn)

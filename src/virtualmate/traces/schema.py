@@ -1,0 +1,118 @@
+"""初始化独立轨迹 SQLite WAL 连接、版本校验与安全关闭流程。"""
+
+import sqlite3
+from contextlib import suppress
+from pathlib import Path
+
+from .repository import FailingTraceSink, TraceStore
+
+TRACE_SCHEMA_VERSION = 1
+
+
+def connect_traces(path: Path) -> sqlite3.Connection:
+    """创建或打开轨迹数据库，校验 user_version、配置 WAL 模式并初始化表与索引。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout = 5000")
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    tables = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    if (tables and version != TRACE_SCHEMA_VERSION) or (
+        version not in (0, TRACE_SCHEMA_VERSION)
+    ):
+        connection.close()
+        raise ValueError(
+            f"不支持的轨迹数据库结构版本（user_version={version}，期望 {TRACE_SCHEMA_VERSION}）。"
+        )
+
+    connection.executescript(f"""
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS runs (
+            run_id TEXT PRIMARY KEY,
+            trace_id TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            role_id TEXT,
+            conversation_id TEXT,
+            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct')),
+            status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+            stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL,
+            elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+            model TEXT,
+            input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+            output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+            round_count INTEGER NOT NULL DEFAULT 0 CHECK (round_count >= 0),
+            tool_call_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_call_count >= 0),
+            tool_error_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_error_count >= 0),
+            message_ids_json TEXT NOT NULL DEFAULT '[]',
+            memory_ids_json TEXT NOT NULL DEFAULT '[]',
+            context_budget_json TEXT,
+            content_captured INTEGER NOT NULL DEFAULT 0 CHECK (content_captured IN (0, 1)),
+            attributes_json TEXT NOT NULL DEFAULT '{{}}'
+        );
+
+        CREATE TABLE IF NOT EXISTS spans (
+            span_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+            parent_span_id TEXT REFERENCES spans(span_id) ON DELETE CASCADE,
+            sequence INTEGER NOT NULL CHECK (sequence >= 0),
+            operation TEXT NOT NULL CHECK (length(trim(operation)) > 0),
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+            error_type TEXT,
+            round_number INTEGER CHECK (round_number IS NULL OR round_number >= 1),
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL,
+            elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+            ttft_ms REAL CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+            model TEXT,
+            finish_reason TEXT,
+            input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+            output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+            tool_name TEXT,
+            tool_call_id TEXT,
+            tool_is_error INTEGER CHECK (tool_is_error IS NULL OR tool_is_error IN (0, 1)),
+            context_budget_json TEXT,
+            attributes_json TEXT NOT NULL DEFAULT '{{}}',
+            payload_json TEXT,
+            UNIQUE (run_id, sequence)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_runs_status_started_at ON runs(status, started_at);
+        CREATE INDEX IF NOT EXISTS idx_runs_role_started_at ON runs(role_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_spans_run_seq ON spans(run_id, sequence);
+        CREATE INDEX IF NOT EXISTS idx_spans_op_tool ON spans(operation, tool_name, status);
+
+        PRAGMA user_version = {TRACE_SCHEMA_VERSION};
+    """)
+    return connection
+
+
+def close_traces(connection: sqlite3.Connection | None) -> None:
+    """尽力执行 WAL checkpoint 截断并确保关闭 SQLite 连接，避免 Windows 文件句柄残留。"""
+    if connection is None:
+        return
+    try:
+        with suppress(sqlite3.Error):
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        connection.close()
+
+
+def open_traces_best_effort(
+    db_path: Path,
+) -> tuple[sqlite3.Connection, TraceStore] | tuple[None, FailingTraceSink]:
+    """尽力打开轨迹数据库并返回连接与仓储；失败时降级返回 (None, FailingTraceSink())。"""
+    try:
+        connection = connect_traces(db_path)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        return None, FailingTraceSink(f"无法打开轨迹数据库：{type(exc).__name__}")
+    return connection, TraceStore(connection)

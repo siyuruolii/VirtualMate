@@ -5,7 +5,7 @@ import subprocess
 import sys
 import unittest
 from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing, suppress
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,10 +31,11 @@ from virtualmate.agent import (
     RunTrace,
     Tool,
     local_time_tool,
+    run_observed_turn,
     run_turn,
     workspace_tools,
 )
-from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.agent.provider_events import AssistantSnapshot, CompletionReason
 from virtualmate.agent.tool import StopSignal, ToolError
 from virtualmate.agent.tools._file_io import _file_lock_for
 from virtualmate.messages import (
@@ -55,8 +56,14 @@ def file_call(identifier: str, name: str, **arguments: JsonValue) -> ToolCallCon
 
 
 class ScriptedModel(StreamingProvider):
-    def __init__(self, rounds: list[tuple[ToolCallContent, ...] | str]) -> None:
+    def __init__(
+        self,
+        rounds: list[tuple[ToolCallContent, ...] | str],
+        *,
+        tool_finish_reason: CompletionReason = "tool_calls",
+    ) -> None:
         self.rounds = rounds
+        self.tool_finish_reason = tool_finish_reason
         self.requests: list[ModelInput] = []
 
     async def _stream_provider_events(
@@ -74,7 +81,7 @@ class ScriptedModel(StreamingProvider):
             for item in reply:
                 yield ProviderToolCallEvent(tool_call=item)
             yield ProviderResponseEndEvent(
-                finish_reason="tool_calls", message=AssistantSnapshot()
+                finish_reason=self.tool_finish_reason, message=AssistantSnapshot()
             )
 
 
@@ -166,7 +173,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                             (),
                             model=model,
                             tools=workspace_tools(project),
-                            record_trace=lambda _: None,
                             stop=stop,
                         ):
                             events.append(event)
@@ -229,7 +235,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
-                    record_trace=lambda _: None,
                 )
             ]
             (result,) = results(events)
@@ -279,12 +284,12 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
-                    record_trace=lambda _: None,
                     tools=workspace_tools(project),
                 )
             ]
             denied, executed = results(events)
             self.assertTrue(denied.is_error)
+            self.assertEqual(denied.metadata.get("error_type"), "tool_error")
             self.assertIn("工作区", message_text(denied))
             self.assertTrue(executed.is_error)
             self.assertEqual(executed.metadata["exit_code"], 7)
@@ -321,7 +326,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
-                    record_trace=lambda _: None,
                     tools=(local_time_tool(), *workspace_tools(project)),
                 )
             ]
@@ -385,7 +389,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
-                    record_trace=lambda _: None,
                 )
             ]
             self.assertEqual([item.is_error for item in results(events)], [True] * 5)
@@ -449,7 +452,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
-                    record_trace=lambda _: None,
                 )
             ]
             self.assertEqual(
@@ -528,7 +530,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                         (),
                         model=model,
                         tools=workspace_tools(project),
-                        record_trace=lambda _: None,
                     )
                 ]
             self.assertTrue(results(events)[0].is_error)
@@ -544,13 +545,13 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                 (),
                 model=model,
                 tools=(local_time_tool(),),
-                record_trace=lambda _: None,
             )
         ]
         self.assertEqual(
             [item.name for item in model.requests[0].tools], ["get_local_time"]
         )
         self.assertTrue(results(events)[0].is_error)
+        self.assertEqual(results(events)[0].metadata.get("error_type"), "denied")
 
     async def test_results_are_ordered_and_fed_back_to_the_same_run(self) -> None:
         model = ScriptedModel(
@@ -564,17 +565,14 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
         local = datetime(2026, 11, 19, 9, tzinfo=timezone(timedelta(hours=8)))
-        traces: list[RunTrace] = []
-        events = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="test", soul="soul"),
-                (),
-                model=model,
-                tools=(local_time_tool(lambda: local),),
-                record_trace=traces.append,
-            )
-        ]
+        events: list[AgentEvent] = []
+        trace = await run_observed_turn(
+            RoleProfile(name="test", soul="soul"),
+            (),
+            model=model,
+            tools=(local_time_tool(lambda: local),),
+            on_event=events.append,
+        )
         self.assertEqual(
             [item.name for item in model.requests[0].tools], ["get_local_time"]
         )
@@ -584,35 +582,107 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(message_text(tool_results[0]), "2026-11-19T09:00:00+08:00")
         self.assertEqual([item.is_error for item in tool_results], [False, True, True])
+        self.assertEqual(
+            [item.metadata.get("error_type") for item in tool_results],
+            [None, "denied", "invalid_args"],
+        )
         self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
         endings = [event for event in events if isinstance(event, AgentEndEvent)]
         self.assertEqual(
             [(end.status, end.run_id) for end in endings], [("ok", events[0].run_id)]
         )
         self.assertEqual(
-            [stage.name for stage in traces[0].stages], ["context", "model", "model"]
+            [span.operation for span in trace.spans],
+            [
+                "invoke_agent",
+                "context",
+                "chat",
+                "execute_tool",
+                "execute_tool",
+                "execute_tool",
+                "chat",
+            ],
+        )
+        self.assertEqual(trace.round_count, 2)
+        self.assertEqual(trace.tool_call_count, 3)
+        self.assertEqual(trace.tool_error_count, 2)
+        chat_spans = [span for span in trace.spans if span.operation == "chat"]
+        assert chat_spans[0].context_budget is not None
+        assert chat_spans[1].context_budget is not None
+        self.assertGreater(
+            chat_spans[1].context_budget.history_message_count,
+            chat_spans[0].context_budget.history_message_count,
+        )
+        self.assertGreater(
+            chat_spans[1].context_budget.history_chars,
+            chat_spans[0].context_budget.history_chars,
         )
 
     async def test_eighth_request_does_not_execute_unanswerable_calls(self) -> None:
         model = ScriptedModel([(call(str(number)),) for number in range(8)])
-        events = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="test", soul="soul"),
-                (),
-                model=model,
-                tools=(local_time_tool(),),
-                record_trace=lambda _: None,
-            )
-        ]
+        events: list[AgentEvent] = []
+        trace = await run_observed_turn(
+            RoleProfile(name="test", soul="soul"),
+            (),
+            model=model,
+            tools=(local_time_tool(),),
+            on_event=events.append,
+        )
         self.assertEqual(len(model.requests), 8)
         self.assertEqual(
             [item.is_error for item in results(events)], [False] * 7 + [True]
+        )
+        self.assertEqual(
+            results(events)[-1].metadata.get("error_type"), "request_limit"
         )
         end = events[-1]
         assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "error")
         self.assertIn("8 次", end.error or "")
+        self.assertEqual(trace.status, "error")
+        self.assertEqual(trace.stop_reason, "max_requests")
+        self.assertEqual(trace.round_count, 8)
+        last_tool = [span for span in trace.spans if span.operation == "execute_tool"][
+            -1
+        ]
+        self.assertEqual(last_tool.round_number, 8)
+        self.assertEqual(last_tool.elapsed_ms, 0.0)
+        self.assertEqual(last_tool.error_type, "request_limit")
+        self.assertEqual(last_tool.attributes, {"skipped": True})
+
+    async def test_incomplete_and_unexpected_tool_errors_recorded_in_trace(
+        self,
+    ) -> None:
+        async def boom(_: object, _report: object, _stop: object) -> ToolResult:
+            raise RuntimeError("boom")
+
+        unexpected_tool = Tool(local_time_tool().definition, boom)
+        unexpected_trace = await run_observed_turn(
+            RoleProfile(name="test", soul="soul"),
+            (),
+            model=ScriptedModel([(call("boom"),), "Done."]),
+            tools=(unexpected_tool,),
+        )
+        tool_span = next(
+            span for span in unexpected_trace.spans if span.operation == "execute_tool"
+        )
+        self.assertEqual(tool_span.status, "error")
+        self.assertEqual(tool_span.error_type, "unexpected_error")
+
+        incomplete_model = ScriptedModel([(call("c1"),)], tool_finish_reason="length")
+        incomplete_trace = await run_observed_turn(
+            RoleProfile(name="test", soul="soul"),
+            (),
+            model=incomplete_model,
+            tools=(local_time_tool(),),
+        )
+        self.assertEqual(incomplete_trace.status, "error")
+        self.assertEqual(incomplete_trace.stop_reason, "incomplete_tool_call")
+        skipped_span = next(
+            span for span in incomplete_trace.spans if span.operation == "execute_tool"
+        )
+        self.assertEqual(skipped_span.error_type, "incomplete_call")
+        self.assertEqual(skipped_span.attributes, {"skipped": True})
 
     async def test_tool_progress_arrives_before_completion_and_round_end(self) -> None:
         release = asyncio.Event()
@@ -628,28 +698,26 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
 
         tool = Tool(local_time_tool().definition, execute)
         model = ScriptedModel([(call("clock"),), "Done."])
-        events = []
-        async with (
-            asyncio.timeout(5),
-            aclosing(
-                run_turn(
-                    RoleProfile(name="test", soul="soul"),
-                    (),
-                    model=model,
-                    tools=(tool,),
-                    record_trace=lambda _: None,
+        events: list[AgentEvent] = []
+
+        def on_event(event: AgentEvent) -> None:
+            events.append(event)
+            if event.type == "tool_execution_update":
+                self.assertEqual(event.tool_call_id, "clock")
+                self.assertEqual(
+                    event.partial_result.content, (TextContent(text="partial"),)
                 )
-            ) as stream,
-        ):
-            async for event in stream:
-                events.append(event)
-                if event.type == "tool_execution_update":
-                    self.assertEqual(event.tool_call_id, "clock")
-                    self.assertEqual(
-                        event.partial_result.content, (TextContent(text="partial"),)
-                    )
-                    self.assertEqual(len(model.requests), 1)
-                    release.set()
+                self.assertEqual(len(model.requests), 1)
+                release.set()
+
+        async with asyncio.timeout(5):
+            trace = await run_observed_turn(
+                RoleProfile(name="test", soul="soul"),
+                (),
+                model=model,
+                tools=(tool,),
+                on_event=on_event,
+            )
 
         self.assertEqual(
             [event.type for event in events],
@@ -683,6 +751,8 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message_text(results(events)[0]), "final")
         end = next(event for event in events if event.type == "tool_execution_end")
         self.assertEqual(end.result.details, {"count": 1})
+        tool_span = next(s for s in trace.spans if s.operation == "execute_tool")
+        self.assertEqual(tool_span.attributes, {"progress_count": 1})
 
     async def test_stop_as_tool_returns_keeps_result_and_blocks_next_round(
         self,
@@ -705,7 +775,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     model=model,
                     tools=(tool,),
                     stop=stop,
-                    record_trace=lambda _: None,
                 )
             ]
 
@@ -744,25 +813,23 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
 
         model = ScriptedModel([(call("completed"), call("active"), call("queued"))])
         tool = Tool(local_time_tool().definition, execute)
+        events: list[AgentEvent] = []
 
-        async def collect() -> list[AgentEvent]:
-            return [
-                event
-                async for event in run_turn(
-                    RoleProfile(name="test", soul="soul"),
-                    (),
-                    model=model,
-                    tools=(tool,),
-                    stop=stop,
-                    record_trace=lambda _: None,
-                )
-            ]
+        async def collect() -> RunTrace:
+            return await run_observed_turn(
+                RoleProfile(name="test", soul="soul"),
+                (),
+                model=model,
+                tools=(tool,),
+                stop=stop,
+                on_event=events.append,
+            )
 
         async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
-            events_task = tasks.create_task(collect())
+            trace_task = tasks.create_task(collect())
             await waiting.wait()
             stop.set()
-        events = events_task.result()
+        trace = trace_task.result()
         self.assertTrue(closed.is_set())
         self.assertEqual(executions, 2)
         self.assertEqual(len(model.requests), 1)
@@ -781,3 +848,18 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         end = events[-1]
         assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "cancelled")
+        self.assertEqual(trace.status, "cancelled")
+        self.assertEqual(trace.stop_reason, "cancelled")
+        tool_spans = [s for s in trace.spans if s.operation == "execute_tool"]
+        self.assertEqual(
+            [
+                (s.tool_call_id, s.status, s.error_type, s.attributes.get("skipped"))
+                for s in tool_spans
+            ],
+            [
+                ("completed", "ok", None, None),
+                ("active", "cancelled", "interrupted", None),
+                ("queued", "cancelled", "interrupted", True),
+            ],
+        )
+        self.assertEqual(tool_spans[2].elapsed_ms, 0.0)

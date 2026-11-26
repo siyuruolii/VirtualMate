@@ -1,28 +1,47 @@
 import json
 import unittest
 from collections.abc import AsyncGenerator
-from dataclasses import asdict
+
+from pydantic import ValidationError
 
 from virtualmate.adapters._provider_events import (
     ProviderEvent,
     ProviderResponseEndEvent,
     ProviderResponseStartEvent,
     ProviderTextDeltaEvent,
+    ProviderToolCallEvent,
 )
 from virtualmate.adapters.provider import ModelInput
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
+    AgentEvent,
+    ChatPayload,
+    ContextPayload,
+    ExecuteToolPayload,
+    InvokeAgentPayload,
     Memory,
     MessageEndEvent,
+    PersistenceRecorded,
     RoleProfile,
     RunTrace,
+    TraceCaptureConfig,
+    TraceObserver,
+    TraceSpan,
     build_instructions,
     local_time_tool,
+    run_observed_turn,
     run_turn,
+)
+from virtualmate.agent._redaction import (
+    scrub_and_truncate_text,
+    scrub_json_value,
+    scrub_text,
+    scrub_tool_args,
 )
 from virtualmate.agent.memory import format_memories_section
 from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.agent.trace import advance_utc_iso, utc_now_iso
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
@@ -54,34 +73,25 @@ class RecordingModel(StreamingProvider):
 class HarnessTest(unittest.IsolatedAsyncioTestCase):
     async def test_injects_only_supplied_memories_and_traces_identifiers(self) -> None:
         model = RecordingModel()
-        traces: list[RunTrace] = []
-        _ = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="温和角色", soul="温和地回答"),
-                (
-                    UserMessage(
-                        message_id="m1", content=(TextContent(text="推荐一种饮品"),)
-                    ),
+        trace_with_memory = await run_observed_turn(
+            RoleProfile(name="温和角色", soul="温和地回答"),
+            (
+                UserMessage(
+                    message_id="m1", content=(TextContent(text="推荐一种饮品"),)
                 ),
-                memories=(Memory("coffee", "我喜欢无糖咖啡"),),
-                model=model,
-                record_trace=traces.append,
-            )
-        ]
-        _ = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="直率角色", soul="直率地回答"),
-                (
-                    UserMessage(
-                        message_id="m2", content=(TextContent(text="推荐一种饮品"),)
-                    ),
+            ),
+            memories=(Memory("coffee", "我喜欢无糖咖啡"),),
+            model=model,
+        )
+        trace_without_memory = await run_observed_turn(
+            RoleProfile(name="直率角色", soul="直率地回答"),
+            (
+                UserMessage(
+                    message_id="m2", content=(TextContent(text="推荐一种饮品"),)
                 ),
-                model=model,
-                record_trace=traces.append,
-            )
-        ]
+            ),
+            model=model,
+        )
         self.assertIn("温和地回答", model.requests[0].instructions)
         self.assertIn("我喜欢无糖咖啡", model.requests[0].instructions)
         self.assertEqual(
@@ -90,11 +100,11 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             "不要跳出角色，也不要以“作为 AI 语言模型”等机械身份自称。\n\n"
             "## 角色灵魂\n直率地回答",
         )
-        self.assertEqual(traces[0].memory_ids, ("coffee",))
-        self.assertEqual(traces[1].memory_ids, ())
-        self.assertNotIn(
-            "我喜欢无糖咖啡", json.dumps(asdict(traces[0]), ensure_ascii=False)
-        )
+        self.assertEqual(trace_with_memory.memory_ids, ("coffee",))
+        self.assertEqual(trace_without_memory.memory_ids, ())
+        self.assertFalse(trace_with_memory.content_captured)
+        self.assertTrue(all(span.payload is None for span in trace_with_memory.spans))
+        self.assertNotIn("我喜欢无糖咖啡", trace_with_memory.model_dump_json())
 
     async def test_model_failure_emits_safe_terminal_event_and_trace(self) -> None:
         class FailingModel(StreamingProvider):
@@ -104,56 +114,51 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 yield ProviderResponseStartEvent(model="fixture")
                 raise RuntimeError("private provider response")
 
-        traces: list[RunTrace] = []
-        events = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="private name", soul="private role"),
-                (
-                    UserMessage(
-                        message_id="m1", content=(TextContent(text="private message"),)
-                    ),
+        events: list[AgentEvent] = []
+        trace = await run_observed_turn(
+            RoleProfile(name="private name", soul="private role"),
+            (
+                UserMessage(
+                    message_id="m1", content=(TextContent(text="private message"),)
                 ),
-                model=FailingModel(),
-                record_trace=traces.append,
-            )
-        ]
+            ),
+            model=FailingModel(),
+            on_event=events.append,
+        )
         self.assertFalse(any(isinstance(event, MessageEndEvent) for event in events))
         result = events[-1]
         assert isinstance(result, AgentEndEvent) and result.error
         self.assertEqual(result.status, "error")
         self.assertNotIn("private", result.error)
-        self.assertEqual(traces[0].stages[-1].status, "error")
-        self.assertIsNone(traces[0].input_tokens)
-        self.assertNotIn("private", json.dumps(asdict(traces[0])))
+        self.assertEqual(trace.status, "error")
+        self.assertEqual(trace.stop_reason, "model_error")
+        self.assertIsNone(trace.input_tokens)
+        chat_span = next(span for span in trace.spans if span.operation == "chat")
+        self.assertEqual(chat_span.status, "error")
+        self.assertEqual(chat_span.error_type, "model_error")
+        self.assertIsNone(chat_span.ttft_ms)
+        self.assertNotIn("private", trace.model_dump_json())
 
     async def test_runs_with_current_context_and_emits_metadata_only_trace(
         self,
     ) -> None:
         model = RecordingModel()
-        traces: list[RunTrace] = []
-        events = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="小岚", soul="用温和简短的中文回复。"),
-                (
-                    UserMessage(
-                        message_id="m1", content=(TextContent(text="我今天有点累。"),)
-                    ),
+        events: list[AgentEvent] = []
+        trace_one = await run_observed_turn(
+            RoleProfile(name="小岚", soul="用温和简短的中文回复。"),
+            (
+                UserMessage(
+                    message_id="m1", content=(TextContent(text="我今天有点累。"),)
                 ),
-                model=model,
-                record_trace=traces.append,
-            )
-        ]
-        _ = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="阿直", soul="你是一位直率的角色。"),
-                (UserMessage(message_id="m2", content=(TextContent(text="你好。"),)),),
-                model=model,
-                record_trace=traces.append,
-            )
-        ]
+            ),
+            model=model,
+            on_event=events.append,
+        )
+        trace_two = await run_observed_turn(
+            RoleProfile(name="阿直", soul="你是一位直率的角色。"),
+            (UserMessage(message_id="m2", content=(TextContent(text="你好。"),)),),
+            model=model,
+        )
 
         reply = next(
             event.message for event in events if isinstance(event, MessageEndEvent)
@@ -177,17 +182,26 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             model.requests[1].messages,
             (UserMessage(message_id="m2", content=(TextContent(text="你好。"),)),),
         )
-        self.assertNotEqual(traces[0].run_id, traces[1].run_id)
-        self.assertEqual(traces[0].message_ids, ("m1",))
+        self.assertNotEqual(trace_one.run_id, trace_two.run_id)
+        self.assertEqual(trace_one.message_ids, ("m1",))
+        self.assertEqual(trace_one.status, "ok")
+        self.assertEqual(trace_one.stop_reason, "completed")
+        self.assertEqual(trace_one.round_count, 1)
         self.assertEqual(
-            [(s.name, s.status) for s in traces[0].stages],
-            [("context", "ok"), ("model", "ok")],
+            [(s.operation, s.status, s.sequence) for s in trace_one.spans],
+            [("invoke_agent", "ok", 0), ("context", "ok", 1), ("chat", "ok", 2)],
         )
-        self.assertTrue(all(stage.elapsed_ms >= 0 for stage in traces[0].stages))
-        self.assertEqual((traces[0].input_tokens, traces[0].output_tokens), (20, 9))
-        raw_trace = json.dumps(asdict(traces[0]), ensure_ascii=False)
+        self.assertTrue(all(span.elapsed_ms >= 0 for span in trace_one.spans))
+        self.assertIsNotNone(trace_one.spans[2].ttft_ms)
+        self.assertEqual((trace_one.input_tokens, trace_one.output_tokens), (20, 9))
+        self.assertIsNotNone(trace_one.context_budget)
+        assert trace_one.context_budget is not None
+        self.assertEqual(trace_one.context_budget.history_message_count, 1)
+        self.assertFalse(trace_one.content_captured)
+        raw_trace = trace_one.model_dump_json()
         for text in ("温和简短", "我今天有点累", message_text(reply)):
             self.assertNotIn(text, raw_trace)
+        self.assertEqual(RunTrace.model_validate_json(raw_trace), trace_one)
 
     async def test_preserves_ordered_blocks_and_tool_association_in_model_context(
         self,
@@ -211,22 +225,19 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 is_error=True,
             ),
         )
-        traces: list[RunTrace] = []
-        events = [
-            event
-            async for event in run_turn(
-                RoleProfile(name="tester", soul="SOUL"),
-                messages,
-                model=model,
-                record_trace=traces.append,
-            )
-        ]
+        events: list[AgentEvent] = []
+        trace = await run_observed_turn(
+            RoleProfile(name="tester", soul="SOUL"),
+            messages,
+            model=model,
+            on_event=events.append,
+        )
         reply = next(
             event.message for event in events if isinstance(event, MessageEndEvent)
         )
         self.assertEqual(model.requests[0].messages, messages)
         self.assertEqual(message_text(messages[-1]), "  failed\n")
-        self.assertEqual(traces[0].message_ids, ("user-1", "assistant-1", "result-1"))
+        self.assertEqual(trace.message_ids, ("user-1", "assistant-1", "result-1"))
         assert isinstance(reply, AssistantMessage)
         self.assertEqual(reply.finish_reason, "stop")
         self.assertEqual(reply.message_id, events[2].model_dump()["message_id"])
@@ -245,7 +256,6 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 role,
                 (),
                 model=model,
-                record_trace=lambda _: None,
             )
         ]
         _ = [
@@ -255,7 +265,6 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 (),
                 model=model,
                 tools=(local_time_tool(),),
-                record_trace=lambda _: None,
             )
         ]
         self.assertNotIn("需要查证实时信息", model.requests[0].instructions)
@@ -264,6 +273,228 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             "拿到结果后继续保持「小岚」的口吻自然回复，不要编造工具输出，也不要切换为机械客服腔。",
             model.requests[1].instructions,
         )
+
+    async def test_capture_content_opt_in_scrubs_and_truncates_payloads(self) -> None:
+        class SecretToolModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.turn = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.turn += 1
+                yield ProviderResponseStartEvent(model="fixture-model")
+                if self.turn == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="c1",
+                            name="get_local_time",
+                            arguments={"api_key": "sk-secret1234567890"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                else:
+                    yield ProviderTextDeltaEvent(
+                        delta="Bearer topsecret12345 and sk-abcdefghijklmnop"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="OPENAI_API_KEY=sk-1234567890abcdef"),
+            (
+                UserMessage(
+                    message_id="u1",
+                    content=(TextContent(text="hello Bearer abcdefgh1234"),),
+                ),
+            ),
+            model=SecretToolModel(),
+            tools=(local_time_tool(),),
+            capture=TraceCaptureConfig(
+                capture_content=True, max_text_chars=30, max_tool_chars=50
+            ),
+        )
+        self.assertTrue(trace.content_captured)
+        serialized = trace.model_dump_json()
+        for secret in (
+            "topsecret12345",
+            "sk-abcdefghijklmnop",
+            "sk-secret1234567890",
+            "sk-1234567890abcdef",
+            "abcdefgh1234",
+        ):
+            self.assertNotIn(secret, serialized)
+        root_span = trace.spans[0]
+        assert isinstance(root_span.payload, InvokeAgentPayload)
+        self.assertTrue(root_span.payload.truncated)
+        assert root_span.payload.final_reply_preview is not None
+        self.assertIn("... [truncated ", root_span.payload.final_reply_preview)
+        context_span = next(s for s in trace.spans if s.operation == "context")
+        assert isinstance(context_span.payload, ContextPayload)
+        self.assertTrue(context_span.payload.instructions_truncated)
+        chat_spans = [s for s in trace.spans if s.operation == "chat"]
+        assert isinstance(chat_spans[0].payload, ChatPayload)
+        self.assertEqual(
+            chat_spans[0].payload.tool_calls_requested, ("get_local_time",)
+        )
+        tool_span = next(s for s in trace.spans if s.operation == "execute_tool")
+        assert isinstance(tool_span.payload, ExecuteToolPayload)
+        self.assertEqual(tool_span.payload.tool_args, {"api_key": "<REDACTED>"})
+
+
+class RedactionAndTraceInvariantsTest(unittest.TestCase):
+    def test_text_redaction_and_scrub_before_truncate(self) -> None:
+        pem = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "MIIBOgIBAAJBALeakedSecretKeyData\n"
+            "-----END RSA PRIVATE KEY-----"
+        )
+        raw = (
+            "Auth: Bearer abcdef1234567890\n"
+            "Key: sk-mysecretkey123456\n"
+            "SECRET_KEY=supersecretvalue\n"
+            f"{pem}"
+        )
+        scrubbed = scrub_text(raw)
+        self.assertIn("Bearer <REDACTED>", scrubbed)
+        self.assertIn("<REDACTED_PRIVATE_KEY>", scrubbed)
+        self.assertIn("SECRET_KEY=<REDACTED>", scrubbed)
+        for leak in (
+            "abcdef1234567890",
+            "sk-mysecretkey123456",
+            "supersecretvalue",
+            "MIIBOgIBAAJBALeakedSecretKeyData",
+        ):
+            self.assertNotIn(leak, scrubbed)
+
+        boundary_text = "prefix-" + "sk-boundarysecret123456" + "-suffix"
+        truncated, flag = scrub_and_truncate_text(boundary_text, 12)
+        self.assertTrue(flag)
+        assert truncated is not None
+        self.assertNotIn("boundarysecret", truncated)
+        self.assertIn("... [truncated ", truncated)
+
+    def test_json_redaction_respects_keys_depth_list_and_size(self) -> None:
+        deep: dict[str, object] = {"leaf": "sk-1234567890abcdef"}
+        for level in range(8):
+            deep = {f"lvl{level}": deep}
+        args = {
+            "api_key": "raw-api-key",
+            "nested": {"Authorization": "Bearer secret12345", "credential": {"a": 1}},
+            "items": [f"item-{i}" for i in range(25)],
+            "deep": deep,
+        }
+        scrubbed_json, truncated = scrub_json_value(args)  # type: ignore[arg-type]
+        self.assertTrue(truncated)
+        assert isinstance(scrubbed_json, dict)
+        self.assertEqual(scrubbed_json["api_key"], "<REDACTED>")
+        nested = scrubbed_json["nested"]
+        assert isinstance(nested, dict)
+        self.assertEqual(nested["Authorization"], "<REDACTED>")
+        self.assertEqual(nested["credential"], "<REDACTED>")
+        items = scrubbed_json["items"]
+        assert isinstance(items, list)
+        self.assertEqual(len(items), 20)
+        dumped = json.dumps(scrubbed_json)
+        self.assertIn("<TRUNCATED>", dumped)
+        self.assertNotIn("raw-api-key", dumped)
+
+        as_str, str_truncated = scrub_tool_args({"note": "x" * 200}, max_chars=40)
+        self.assertTrue(str_truncated)
+        self.assertIsInstance(as_str, str)
+        assert isinstance(as_str, str)
+        self.assertIn("... [truncated ", as_str)
+
+    def test_run_trace_invariants_reject_invalid_payloads_and_topology(self) -> None:
+        ts = utc_now_iso()
+        root = TraceSpan(
+            span_id="0000000000000001",
+            parent_span_id=None,
+            sequence=0,
+            operation="invoke_agent",
+            name="invoke_agent",
+            status="ok",
+            started_at=ts,
+            ended_at=ts,
+            elapsed_ms=0.0,
+            payload=InvokeAgentPayload(user_input_preview="should fail"),
+        )
+        with self.assertRaises(ValidationError):
+            RunTrace(
+                run_id="r1",
+                trace_id="r1",
+                status="ok",
+                stop_reason="completed",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=0.0,
+                content_captured=False,
+                spans=(root,),
+            )
+
+        clean_root = root.model_copy(update={"payload": None})
+        with self.assertRaises(ValidationError):
+            RunTrace(
+                run_id="r1",
+                trace_id="r1",
+                status="ok",
+                stop_reason="completed",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=0.0,
+                spans=(clean_root.model_copy(update={"sequence": 1}),),
+            )
+        with self.assertRaises(ValidationError):
+            RunTrace(
+                run_id="r1",
+                trace_id="r1",
+                status="ok",
+                stop_reason="completed",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=0.0,
+                spans=(
+                    clean_root,
+                    TraceSpan(
+                        span_id="0000000000000002",
+                        parent_span_id="missing",
+                        sequence=1,
+                        operation="context",
+                        name="context",
+                        status="ok",
+                        started_at=ts,
+                        ended_at=ts,
+                        elapsed_ms=0.0,
+                    ),
+                ),
+            )
+
+    def test_observer_handles_persistence_and_parent_time_boundaries(self) -> None:
+        observer = TraceObserver("run123", role_id="role-1", trigger="send")
+        started = utc_now_iso()
+        ended = advance_utc_iso(started, 5.0)
+        observer.on_persistence(
+            PersistenceRecorded(
+                operation="user_persistence",
+                status="error",
+                started_at=started,
+                ended_at=ended,
+                elapsed_ms=5.0,
+                error_type="storage_error",
+            )
+        )
+        trace = observer.finalize("error")
+        self.assertEqual(trace.status, "error")
+        self.assertEqual(trace.stop_reason, "persistence_error")
+        root = trace.spans[0]
+        child = trace.spans[1]
+        self.assertEqual(root.error_type, "storage_error")
+        self.assertEqual(child.operation, "user_persistence")
+        self.assertLessEqual(root.started_at, child.started_at)
+        self.assertGreaterEqual(root.ended_at, child.ended_at)
 
 
 class BuildInstructionsTest(unittest.TestCase):

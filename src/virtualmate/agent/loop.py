@@ -1,10 +1,9 @@
 """流式消费模型轮次，串行执行工具并发布一次运行终态。"""
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
-from time import perf_counter
 from uuid import uuid4
 
 from virtualmate.adapters.provider import Model, ModelInput
@@ -12,7 +11,6 @@ from virtualmate.messages import (
     AssistantMessage,
     Message,
     ToolCallContent,
-    Usage,
 )
 
 from .events import (
@@ -40,7 +38,6 @@ from .provider_events import (
 )
 from .tool import INTERRUPTED, Tool, failed_tool_result
 from .tool_execution import execute_tool
-from .trace import Stage
 
 MAX_MODEL_REQUESTS = 8
 REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
@@ -49,6 +46,8 @@ RUN_FAILURE = "本次运行失败，请重新查看聊天记录。"
 
 @dataclass(frozen=True)
 class _ModelRoundResult:
+    """单轮模型流结束后向主循环回传的状态与错误摘要。"""
+
     status: RunStatus
     error: str | None
 
@@ -59,7 +58,6 @@ async def run_agent_loop(
     run_id: str,
     stop: asyncio.Event,
     registered_tools: tuple[Tool, ...],
-    record_model: Callable[[Stage, str | None, Usage | None], None],
 ) -> AsyncGenerator[AgentEvent]:
     """发布完整运行事件，逐轮回送配对工具结果并执行停止、失败与轮次上限约定。"""
     messages_added: list[Message] = []
@@ -74,7 +72,6 @@ async def run_agent_loop(
         )
 
     yield AgentStartEvent(run_id=run_id)
-    started = perf_counter()
     try:
         tools = {tool.definition.name: tool for tool in registered_tools}
         request = replace(
@@ -93,9 +90,7 @@ async def run_agent_loop(
             assistant = None
             round_result: _ModelRoundResult | None = None
             async with aclosing(
-                _stream_message(
-                    model.stream_response(request, stop), run_id, record_model
-                )
+                _stream_message(model.stream_response(request, stop), run_id)
             ) as stream:
                 async for event in stream:
                     if isinstance(event, _ModelRoundResult):
@@ -134,11 +129,17 @@ async def run_agent_loop(
             capped = number == MAX_MODEL_REQUESTS
             for call in calls:
                 if stop.is_set() or status == "cancelled":
-                    result = failed_tool_result(call, INTERRUPTED)
+                    result = failed_tool_result(
+                        call, INTERRUPTED, error_type="interrupted"
+                    )
                 elif status == "error" or assistant.finish_reason != "tool_calls":
-                    result = failed_tool_result(call, "模型未完成工具调用。")
+                    result = failed_tool_result(
+                        call, "模型未完成工具调用。", error_type="incomplete_call"
+                    )
                 elif capped:
-                    result = failed_tool_result(call, REQUEST_LIMIT)
+                    result = failed_tool_result(
+                        call, REQUEST_LIMIT, error_type="request_limit"
+                    )
                 else:
                     yield ToolExecutionStartEvent(
                         run_id=run_id,
@@ -200,19 +201,14 @@ async def run_agent_loop(
                 return
             request = replace(request, messages=tuple(history))
     except Exception:
-        record_model(
-            Stage("run", "error", (perf_counter() - started) * 1000), None, None
-        )
         yield finish("error", RUN_FAILURE)
 
 
 async def _stream_message(
     source: AsyncGenerator[AssistantMessageEvent],
     run_id: str,
-    record_model: Callable[[Stage, str | None, Usage | None], None],
 ) -> AsyncGenerator[AgentEvent | _ModelRoundResult]:
     """为助手流分配消息标识，并将供应商终态映射为消息和轮内状态。"""
-    started = perf_counter()
     message_id = uuid4().hex
     model_name = None
     terminal: AssistantSnapshot | None = None
@@ -261,7 +257,4 @@ async def _stream_message(
                 finish_reason=finish or "error",
             )
             yield MessageEndEvent(run_id=run_id, message_id=message_id, message=reply)
-    record_model(
-        Stage("model", status, (perf_counter() - started) * 1000), model_name, usage
-    )
     yield _ModelRoundResult(status, error)
