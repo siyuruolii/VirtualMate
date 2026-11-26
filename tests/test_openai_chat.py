@@ -11,6 +11,7 @@ from virtualmate.agent import (
     AgentEndEvent,
     MessageEndEvent,
     MessageUpdateEvent,
+    RoleProfile,
     local_time_tool,
     run_turn,
 )
@@ -84,7 +85,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                     events = [
                         event
                         async for event in run_turn(
-                            "soul",
+                            RoleProfile(name="test", soul="soul"),
                             (),
                             model=OpenAIChatModel(client, "synthetic-model"),
                             tools=(local_time_tool(),),
@@ -151,7 +152,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=OpenAIChatModel(client, "synthetic-model"),
                     record_trace=lambda _: None,
@@ -217,7 +218,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul",
+                    RoleProfile(name="test", soul="soul"),
                     (),
                     model=OpenAIChatModel(client, "synthetic-model"),
                     stop=stop,

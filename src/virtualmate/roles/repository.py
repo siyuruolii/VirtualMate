@@ -1,40 +1,151 @@
-"""持久化角色身份、名称与角色灵魂，并在数据库记录和角色模型之间转换。"""
+"""持久化角色身份、角色卡设定与头像文件名，并在数据库记录和角色模型之间转换。"""
 
 import sqlite3
+from datetime import UTC, datetime
+from typing import cast
 from uuid import uuid4
 
 from .role import Role
 
+_KEEP_AVATAR = object()
+_ROLE_COLUMNS = (
+    "id, name, soul, summary, relationship, example_dialogue, "
+    "avatar, created_at, updated_at"
+)
+
 
 class Roles:
+    """封装角色表在 SQLite 连接上的增删改查操作。"""
+
     def __init__(self, connection: sqlite3.Connection) -> None:
         """使用调用方管理的 SQLite 连接访问角色记录。"""
         self.connection = connection
 
-    def create(self, name: str, soul: str) -> Role:
-        """校验名称和角色灵魂，为新角色分配标识并写入数据库。"""
-        role = Role(id=uuid4().hex, name=name, soul=soul)
+    def create(
+        self,
+        name: str,
+        soul: str,
+        *,
+        summary: str | None = None,
+        relationship: str | None = None,
+        example_dialogue: str | None = None,
+        avatar: str | None = None,
+    ) -> Role:
+        """校验角色字段，为新角色分配稳定标识与 UTC 时间戳并写入数据库。"""
+        now = datetime.now(UTC).isoformat()
+        role = Role(
+            id=uuid4().hex,
+            name=name,
+            soul=soul,
+            summary=summary,
+            relationship=relationship,
+            example_dialogue=example_dialogue,
+            avatar=avatar,
+            created_at=now,
+            updated_at=now,
+        )
         with self.connection:
             self.connection.execute(
-                "INSERT INTO roles VALUES (?, ?, ?)",
-                (role.id, role.name, role.soul),
+                f"INSERT INTO roles ({_ROLE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    role.id,
+                    role.name,
+                    role.soul,
+                    role.summary,
+                    role.relationship,
+                    role.example_dialogue,
+                    role.avatar,
+                    role.created_at,
+                    role.updated_at,
+                ),
             )
         return role
 
     def list(self) -> list[Role]:
-        """按入库顺序返回角色列表。"""
+        """按入库顺序（rowid）返回角色列表。"""
         return [
             Role(**dict(row))
             for row in self.connection.execute(
-                "SELECT id, name, soul FROM roles ORDER BY rowid"
+                f"SELECT {_ROLE_COLUMNS} FROM roles ORDER BY rowid"
             )
         ]
 
     def get(self, role_id: str) -> Role:
         """按稳定标识查询角色，记录不存在时抛出业务错误。"""
         row = self.connection.execute(
-            "SELECT * FROM roles WHERE id = ?", (role_id,)
+            f"SELECT {_ROLE_COLUMNS} FROM roles WHERE id = ?", (role_id,)
         ).fetchone()
         if row is None:
             raise ValueError("角色不存在。")
         return Role(**dict(row))
+
+    def update(
+        self,
+        role_id: str,
+        *,
+        name: str,
+        soul: str,
+        summary: str | None = None,
+        relationship: str | None = None,
+        example_dialogue: str | None = None,
+        avatar: str | None | object = _KEEP_AVATAR,
+    ) -> Role:
+        """更新指定角色的可编辑字段，保留 id、created_at 与 rowid；默认保留既有头像。"""
+        existing = self.get(role_id)
+        next_avatar = existing.avatar if avatar is _KEEP_AVATAR else avatar
+        updated = Role(
+            id=existing.id,
+            name=name,
+            soul=soul,
+            summary=summary,
+            relationship=relationship,
+            example_dialogue=example_dialogue,
+            avatar=cast("str | None", next_avatar),
+            created_at=existing.created_at,
+            updated_at=datetime.now(UTC).isoformat(),
+        )
+        with self.connection:
+            changed = self.connection.execute(
+                """UPDATE roles
+                   SET name = ?,
+                       soul = ?,
+                       summary = ?,
+                       relationship = ?,
+                       example_dialogue = ?,
+                       avatar = ?,
+                       updated_at = ?
+                   WHERE id = ?""",
+                (
+                    updated.name,
+                    updated.soul,
+                    updated.summary,
+                    updated.relationship,
+                    updated.example_dialogue,
+                    updated.avatar,
+                    updated.updated_at,
+                    role_id,
+                ),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("角色不存在。")
+        return updated
+
+    def delete(self, role_id: str) -> str | None:
+        """单事务级联删除角色并返回其原有头像文件名，不存在时抛出业务错误。"""
+        with self.connection:
+            row = self.connection.execute(
+                "DELETE FROM roles WHERE id = ? RETURNING avatar",
+                (role_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("角色不存在。")
+        return None if row["avatar"] is None else str(row["avatar"])
+
+    def list_avatar_filenames(self) -> set[str]:
+        """返回当前数据库已引用的全部非空头像文件名集合。"""
+        return {
+            str(row["avatar"])
+            for row in self.connection.execute(
+                "SELECT avatar FROM roles WHERE avatar IS NOT NULL"
+            )
+        }

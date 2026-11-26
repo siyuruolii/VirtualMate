@@ -8,7 +8,14 @@ from virtualmate.application import ChatHistory, ChatUpdate
 from virtualmate.conversations import MessageEntry
 from virtualmate.messages import UserText
 from virtualmate.role_memory import MemoryText, RoleMemory
-from virtualmate.roles import Role, RoleName, Soul
+from virtualmate.roles import (
+    OptionalExampleDialogue,
+    OptionalRoleRelationship,
+    OptionalRoleSummary,
+    Role,
+    RoleName,
+    Soul,
+)
 
 
 class Params(BaseModel):
@@ -18,10 +25,21 @@ class Params(BaseModel):
 class CreateRole(Params):
     name: RoleName
     soul: Soul
+    summary: OptionalRoleSummary = None
+    relationship: OptionalRoleRelationship = None
+    example_dialogue: OptionalExampleDialogue = None
 
 
 class ForRole(Params):
     role_id: str
+
+
+class UpdateRole(ForRole):
+    name: RoleName
+    soul: Soul
+    summary: OptionalRoleSummary = None
+    relationship: OptionalRoleRelationship = None
+    example_dialogue: OptionalExampleDialogue = None
 
 
 class SendMessage(ForRole):
@@ -48,7 +66,10 @@ class Request(Params):
     id: int
     method: Literal[
         "roles.list",
+        "roles.get",
         "roles.create",
+        "roles.update",
+        "roles.delete",
         "messages.list",
         "chat.history",
         "chat.send",

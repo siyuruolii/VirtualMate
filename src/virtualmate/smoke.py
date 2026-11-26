@@ -11,7 +11,13 @@ from pathlib import Path
 from openai import AsyncOpenAI
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
-from virtualmate.agent import AgentEndEvent, MessageEndEvent, RunTrace, run_turn
+from virtualmate.agent import (
+    AgentEndEvent,
+    MessageEndEvent,
+    RoleProfile,
+    RunTrace,
+    run_turn,
+)
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
@@ -66,7 +72,7 @@ async def main() -> int:
 
     async with AsyncOpenAI(base_url=args.base_url, timeout=30, max_retries=0) as client:
         async for event in run_turn(
-            SOUL,
+            RoleProfile(name="小岚", soul=SOUL),
             MESSAGES,
             model=OpenAIChatModel(client, args.model),
             record_trace=save_trace,

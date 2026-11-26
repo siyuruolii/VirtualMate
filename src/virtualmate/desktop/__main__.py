@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
 from virtualmate.agent import Model, Tool, local_time_tool, workspace_tools
-from virtualmate.application import Chat
+from virtualmate.application import Chat, RoleLifecycle
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
@@ -36,6 +36,7 @@ from .protocol import (
     StopRun,
     Success,
     UpdateMemory,
+    UpdateRole,
 )
 
 
@@ -49,7 +50,7 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
     tools: tuple[Tool, ...] = (local_time_tool(),)
     if project_root is not None:
         tools += workspace_tools(project_root)
-    with closing(connect(data_dir / "virtualmate-v2.sqlite3")) as connection:
+    with closing(connect(data_dir / "virtualmate-v3.sqlite3")) as connection:
         roles = Roles(connection)
         conversations = Conversations(connection)
         memories = RoleMemories(connection)
@@ -63,16 +64,42 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
             lambda update: write(Notification(update=update)),
             tools=tools,
         )
+        role_lifecycle = RoleLifecycle(roles, chat)
 
         def dispatch(request: Request) -> Result:
             """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
             match request.method:
                 case "roles.list":
                     Params.model_validate(request.params)
-                    return roles.list()
+                    return role_lifecycle.list()
+                case "roles.get":
+                    return role_lifecycle.get(
+                        ForRole.model_validate(request.params).role_id
+                    )
                 case "roles.create":
                     role = CreateRole.model_validate(request.params)
-                    return roles.create(role.name, role.soul)
+                    return role_lifecycle.create(
+                        role.name,
+                        role.soul,
+                        summary=role.summary,
+                        relationship=role.relationship,
+                        example_dialogue=role.example_dialogue,
+                    )
+                case "roles.update":
+                    role_update = UpdateRole.model_validate(request.params)
+                    return role_lifecycle.update(
+                        role_update.role_id,
+                        name=role_update.name,
+                        soul=role_update.soul,
+                        summary=role_update.summary,
+                        relationship=role_update.relationship,
+                        example_dialogue=role_update.example_dialogue,
+                    )
+                case "roles.delete":
+                    role_lifecycle.delete(
+                        ForRole.model_validate(request.params).role_id
+                    )
+                    return None
                 case "messages.list":
                     role_id = ForRole.model_validate(request.params).role_id
                     roles.get(role_id)

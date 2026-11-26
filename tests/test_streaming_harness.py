@@ -14,6 +14,7 @@ from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
     MessageEndEvent,
+    RoleProfile,
     RunTrace,
     run_turn,
 )
@@ -86,7 +87,11 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul", (), model=Model(), stop=stop, record_trace=lambda _: None
+                    RoleProfile(name="test", soul="soul"),
+                    (),
+                    model=Model(),
+                    stop=stop,
+                    record_trace=lambda _: None,
                 )
             ]
 
@@ -133,7 +138,11 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul", (), model=Model(), stop=stop, record_trace=lambda _: None
+                    RoleProfile(name="test", soul="soul"),
+                    (),
+                    model=Model(),
+                    stop=stop,
+                    record_trace=lambda _: None,
                 )
             ]
         message = next(
@@ -179,7 +188,11 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
             events = [
                 event
                 async for event in run_turn(
-                    "soul", (), model=Model(), stop=stop, record_trace=traces.append
+                    RoleProfile(name="test", soul="soul"),
+                    (),
+                    model=Model(),
+                    stop=stop,
+                    record_trace=traces.append,
                 )
             ]
 
@@ -229,7 +242,10 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         events = [
             event
             async for event in run_turn(
-                "soul", (), model=Model(), record_trace=traces.append
+                RoleProfile(name="test", soul="soul"),
+                (),
+                model=Model(),
+                record_trace=traces.append,
             )
         ]
         message = next(
@@ -255,7 +271,10 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         events = [
             event
             async for event in run_turn(
-                "soul", (), model=FailingModel(), record_trace=lambda _: None
+                RoleProfile(name="test", soul="soul"),
+                (),
+                model=FailingModel(),
+                record_trace=lambda _: None,
             )
         ]
         message = next(

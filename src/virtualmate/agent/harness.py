@@ -1,4 +1,4 @@
-"""从调用方提供的角色灵魂、历史和记忆组装单次运行上下文，并关联轨迹。"""
+"""从调用方提供的角色设定、历史和记忆组装单次运行上下文，并关联轨迹。"""
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Sequence
@@ -17,8 +17,9 @@ from virtualmate.messages import (
 )
 
 from .events import AgentEndEvent, AgentEvent
+from .instructions import RoleProfile, build_instructions
 from .loop import run_agent_loop
-from .memory import Memory, instructions_with_memories
+from .memory import Memory
 from .tool import INTERRUPTED, Tool, failed_tool_result
 from .trace import RunTrace, Stage
 
@@ -57,7 +58,7 @@ def model_history(messages: Sequence[Message]) -> tuple[Message, ...]:
 
 
 async def run_turn(
-    soul: str,
+    role: RoleProfile,
     messages: Sequence[Message],
     *,
     model: Model,
@@ -73,7 +74,7 @@ async def run_turn(
     started = perf_counter()
     memories = tuple(memories)
     context = ModelInput(
-        instructions=instructions_with_memories(soul=soul, memories=memories),
+        instructions=build_instructions(role, memories=memories, has_tools=bool(tools)),
         messages=model_history(messages),
     )
     context_stage = Stage("context", "ok", (perf_counter() - started) * 1000)

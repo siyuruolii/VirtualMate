@@ -21,6 +21,7 @@ from virtualmate.agent import (
     MessageEndEvent,
     MessageStartEvent,
     Model,
+    RoleProfile,
     RunStatus,
     RunTrace,
     Stage,
@@ -120,6 +121,14 @@ class Chat:
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
 
+    def has_active_run(self, role_id: str) -> bool:
+        """判断指定角色当前是否存在尚未释放的活动运行。"""
+        return role_id in self.active
+
+    def clear_role_state(self, role_id: str) -> None:
+        """清理已删除角色在当前进程内缓存的恢复状态。"""
+        self.recovery.pop(role_id, None)
+
     def history(self, role_id: str) -> ChatHistory:
         """校验角色并读取有序历史，优先使用当前进程记下的恢复状态。"""
         self.roles.get(role_id)
@@ -172,11 +181,17 @@ class Chat:
             if user_entry
             else ()
         )
+        profile = RoleProfile(
+            name=role.name,
+            soul=role.soul,
+            relationship=role.relationship,
+            example_dialogue=role.example_dialogue,
+        )
         stop = asyncio.Event()
         task = asyncio.create_task(
             self.drive(
                 role_id,
-                role.soul,
+                profile,
                 history,
                 memories,
                 conversation.id,
@@ -206,7 +221,7 @@ class Chat:
     async def drive(
         self,
         role_id: str,
-        soul: str,
+        profile: RoleProfile,
         history: tuple[Message, ...],
         memories: tuple[Memory, ...],
         conversation_id: str,
@@ -215,7 +230,7 @@ class Chat:
         run_id: str,
         stop: asyncio.Event,
     ) -> None:
-        """转发事件，原子保存同轮调用和结果，再依据持久化状态发布应用层终态。"""
+        """转发事件，原子保存同轮调用和结果，先定稿恢复状态并释放运行占位再通知终态。"""
         traces: list[RunTrace] = []
         persistence: list[Stage] = []
         save_failed = False
@@ -227,106 +242,113 @@ class Chat:
         tool_message_starts: dict[str, MessageStartEvent] = {}
         results_left = 0
         try:
-            async with aclosing(
-                run_turn(
-                    soul,
-                    history,
-                    model=self.model,
-                    memories=memories,
-                    record_trace=traces.append,
-                    run_id=run_id,
-                    stop=stop,
-                    tools=self.tools,
-                )
-            ) as stream:
-                async for event in stream:
-                    entry = user_entry if isinstance(event, AgentStartEvent) else None
-                    if isinstance(event, AgentEndEvent):
-                        if ending is None:
-                            ending = event
-                        continue
-                    if isinstance(event, MessageStartEvent) and isinstance(
-                        event.message, ToolResultMessage
-                    ):
-                        tool_message_starts[event.message_id] = event
-                        continue
-                    if isinstance(event, MessageEndEvent):
-                        batch.append(event)
-                        if isinstance(event.message, AssistantMessage):
-                            results_left = sum(
-                                isinstance(block, ToolCallContent)
-                                for block in event.message.content
-                            )
-                        else:
-                            results_left -= 1
-                        if results_left:
+            try:
+                async with aclosing(
+                    run_turn(
+                        profile,
+                        history,
+                        model=self.model,
+                        memories=memories,
+                        record_trace=traces.append,
+                        run_id=run_id,
+                        stop=stop,
+                        tools=self.tools,
+                    )
+                ) as stream:
+                    async for event in stream:
+                        entry = (
+                            user_entry if isinstance(event, AgentStartEvent) else None
+                        )
+                        if isinstance(event, AgentEndEvent):
+                            if ending is None:
+                                ending = event
                             continue
-                        started = perf_counter()
-                        try:
-                            entries = self.conversations.append_batch(
-                                conversation_id, tuple(item.message for item in batch)
-                            )
-                        except (sqlite3.Error, ValueError):
+                        if isinstance(event, MessageStartEvent) and isinstance(
+                            event.message, ToolResultMessage
+                        ):
+                            tool_message_starts[event.message_id] = event
+                            continue
+                        if isinstance(event, MessageEndEvent):
+                            batch.append(event)
+                            if isinstance(event.message, AssistantMessage):
+                                results_left = sum(
+                                    isinstance(block, ToolCallContent)
+                                    for block in event.message.content
+                                )
+                            else:
+                                results_left -= 1
+                            if results_left:
+                                continue
+                            started = perf_counter()
+                            try:
+                                entries = self.conversations.append_batch(
+                                    conversation_id,
+                                    tuple(item.message for item in batch),
+                                )
+                            except (sqlite3.Error, ValueError):
+                                persistence.append(
+                                    Stage(
+                                        "persistence",
+                                        "error",
+                                        (perf_counter() - started) * 1000,
+                                    )
+                                )
+                                save_failed = True
+                                save_error = "助手回复保存失败，未写入聊天记录。"
+                                batch.clear()
+                                tool_message_starts.clear()
+                                continue
                             persistence.append(
                                 Stage(
                                     "persistence",
-                                    "error",
+                                    "ok",
                                     (perf_counter() - started) * 1000,
                                 )
                             )
-                            save_failed = True
-                            save_error = "助手回复保存失败，未写入聊天记录。"
+                            saved_message = event.message
+                            for item, saved_entry in zip(batch, entries, strict=True):
+                                start = tool_message_starts.pop(item.message_id, None)
+                                if start is not None:
+                                    self.notify(role_id, start)
+                                self.notify(role_id, item, entry=saved_entry)
                             batch.clear()
-                            tool_message_starts.clear()
                             continue
-                        persistence.append(
-                            Stage(
-                                "persistence", "ok", (perf_counter() - started) * 1000
-                            )
-                        )
-                        saved_message = event.message
-                        for item, saved_entry in zip(batch, entries, strict=True):
-                            start = tool_message_starts.pop(item.message_id, None)
-                            if start is not None:
-                                self.notify(role_id, start)
-                            self.notify(role_id, item, entry=saved_entry)
-                        batch.clear()
-                        continue
-                    if save_failed and isinstance(event, TurnEndEvent):
-                        stop.set()
-                    self.notify(role_id, event, entry=entry)
-        except Exception:
-            unexpected_error = "本次运行失败，请重新查看聊天记录。"
-        finally:
-            self.active.pop(role_id)
+                        if save_failed and isinstance(event, TurnEndEvent):
+                            stop.set()
+                        self.notify(role_id, event, entry=entry)
+            except Exception:
+                unexpected_error = "本次运行失败，请重新查看聊天记录。"
 
-        status: RunStatus
-        error: str | None
-        if unexpected_error is not None:
-            status, error = "error", unexpected_error
-        elif save_error is not None:
-            status, error = "error", save_error
-        else:
-            assert ending is not None
-            status, error = ending.status, ending.error
+            status: RunStatus
+            error: str | None
+            if unexpected_error is not None:
+                status, error = "error", unexpected_error
+            elif save_error is not None:
+                status, error = "error", save_error
+            else:
+                assert ending is not None
+                status, error = ending.status, ending.error
 
-        trace = (
-            traces[0]
-            if traces
-            else RunTrace(run_id, (), (Stage("run", "error", 0),), None, None, None)
-        )
-        warning = self.record(
-            replace(trace, stages=(*stages, *trace.stages, *persistence))
-        )
-        recovery = recovery_for(saved_message)
-        if saved_message is None:
-            latest = history[-1]
-            recovery = (
-                "retry"
-                if status == "error" and not isinstance(latest, ToolResultMessage)
-                else recovery_for(latest)
+            trace = (
+                traces[0]
+                if traces
+                else RunTrace(run_id, (), (Stage("run", "error", 0),), None, None, None)
             )
-        self.recovery[role_id] = recovery
+            warning = self.record(
+                replace(trace, stages=(*stages, *trace.stages, *persistence))
+            )
+            recovery = recovery_for(saved_message)
+            if saved_message is None:
+                latest = history[-1]
+                recovery = (
+                    "retry"
+                    if status == "error" and not isinstance(latest, ToolResultMessage)
+                    else recovery_for(latest)
+                )
+            self.recovery[role_id] = recovery
+        finally:
+            self.active.pop(role_id, None)
+
         self.notify(
             role_id,
             ending,
