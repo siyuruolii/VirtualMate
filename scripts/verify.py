@@ -65,9 +65,101 @@ def verify_tool_modules(tools_dir: Path) -> None:
         raise SystemExit("\n".join(violations))
 
 
+def verify_agent_event_producers() -> None:
+    """Ensure AgentEvent subclasses are constructed only in agent/loop.py."""
+    events_path = Path("src/virtualmate/agent/events.py")
+    loop_path = Path("src/virtualmate/agent/loop.py")
+    events_tree = ast.parse(
+        events_path.read_text(encoding="utf-8"), filename=str(events_path)
+    )
+    event_classes = {
+        node.name
+        for node in events_tree.body
+        if isinstance(node, ast.ClassDef)
+        and any(
+            isinstance(base, ast.Name) and base.id == "RunEvent" for base in node.bases
+        )
+    }
+    if not event_classes:
+        raise SystemExit(f"{events_path}: expected RunEvent subclasses")
+
+    constructors = {
+        "model_validate",
+        "model_validate_json",
+        "model_validate_strings",
+        "model_construct",
+    }
+    violations = []
+    for path in sorted(Path("src/virtualmate").rglob("*.py")):
+        if path in (events_path, loop_path):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        aliases = set(event_classes)
+        imports_agent_events = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for item in node.names:
+                    if item.name == "AgentEvent" or item.name in event_classes:
+                        imports_agent_events = True
+                    if item.name in event_classes and item.asname:
+                        aliases.add(item.asname)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in aliases:
+                violations.append(
+                    f"{path}:{node.lineno}: construct {func.id} only in {loop_path}"
+                )
+            elif isinstance(func, ast.Attribute):
+                if func.attr in event_classes:
+                    violations.append(
+                        f"{path}:{node.lineno}: construct {func.attr} only in {loop_path}"
+                    )
+                elif (
+                    func.attr in constructors
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in aliases
+                ):
+                    violations.append(
+                        f"{path}:{node.lineno}: construct {func.value.id} only in {loop_path}"
+                    )
+                elif (
+                    func.attr in constructors
+                    and isinstance(func.value, ast.Attribute)
+                    and func.value.attr in event_classes
+                ):
+                    violations.append(
+                        f"{path}:{node.lineno}: construct {func.value.attr} only in {loop_path}"
+                    )
+                elif (
+                    imports_agent_events
+                    and func.attr == "model_copy"
+                    and (
+                        (
+                            isinstance(func.value, ast.Name)
+                            and (
+                                "event" in func.value.id.lower()
+                                or func.value.id == "ending"
+                            )
+                        )
+                        or (
+                            isinstance(func.value, ast.Attribute)
+                            and "event" in func.value.attr.lower()
+                        )
+                    )
+                ):
+                    violations.append(
+                        f"{path}:{node.lineno}: do not mutate AgentEvent via model_copy outside {loop_path}"
+                    )
+    if violations:
+        raise SystemExit("\n".join(violations))
+
+
 def main() -> None:
     verify_repository_classes()
     verify_tool_modules(Path("src/virtualmate/agent/tools"))
+    verify_agent_event_producers()
     python_paths = ("src/virtualmate", "tests", "scripts")
     for command in (
         ("ruff", "format", "--check", *python_paths),

@@ -55,8 +55,8 @@ Pydantic 校验结构与单个对象的不变量，业务逻辑检查归属、�
 
 1. [应用层](../src/virtualmate/application/chat.py)读取当前角色的历史与手动记忆，在调用模型前保存新用户消息，并管理每个角色的活动运行。
 2. [Harness](../src/virtualmate/agent/harness.py)用角色灵魂（`soul`）和角色记忆组装本轮模型的系统指令（`ModelInput.instructions`）。曾中断的回复会在模型上下文的历史副本中标注。
-3. [模型适配器](../src/virtualmate/adapters/openai_chat.py)发送供应商请求、管理 SDK 流并产生私有解析事件。[适配器的流处理](../src/virtualmate/adapters/provider_stream.py)按 [模型适配层的 Provider 接口](../src/virtualmate/adapters/provider.py)归并内容，交付统一的助手流并管理停止。[Loop](../src/virtualmate/agent/loop.py)将助手流包装为 AgentEvent，在一次运行内发布模型轮次、串行执行获准的工具、转发工具进度，并用带有工具结果的输入开启下一轮。
-4. 应用层保存已收到的助手内容，同一轮的调用消息和工具结果在一个事务中提交。[渲染状态](../src/renderer/chat/state.ts)按角色、运行标识与事件顺序处理更新。
+3. [模型适配器](../src/virtualmate/adapters/openai_chat.py)发送供应商请求、管理 SDK 流并产生私有解析事件。[适配器的流处理](../src/virtualmate/adapters/provider_stream.py)按 [模型适配层的 Provider 接口](../src/virtualmate/adapters/provider.py)归并内容，交付统一的助手流并管理停止。[Loop](../src/virtualmate/agent/loop.py)作为唯一 `AgentEvent` 生成点，将助手流包装为运行事件，在一次运行内发布模型轮次、串行执行获准的工具、转发工具进度，并用带有工具结果的输入开启下一轮。
+4. 应用层保存已收到的助手内容，同一轮的调用消息和工具结果在一个事务中提交，并通过 `ChatUpdate.outcome` 报告持久化结果、轨迹写入警告与恢复动作。[渲染状态](../src/renderer/chat/state.ts)按角色、运行标识与事件顺序处理更新。
 
 流式复现入口见[流式运行验收](evaluations/streaming-v1.md)。`evaluation/` 通过桌面协议运行合成用例。
 
@@ -66,7 +66,7 @@ Pydantic 校验结构与单个对象的不变量，业务逻辑检查归属、�
 
 ## 依赖与验证
 
-应用层通过公开接口调用 Agent 和业务模块。Agent 通过上下文接收业务数据，通过注入的模型接口执行。共用验证检查模型与数据库分离、包公开入口和依赖方向，并检查内置工具每个文件最多直接构造一次 `Tool(...)`。规则位于 [pyproject.toml](../pyproject.toml) 与 [scripts/verify.py](../scripts/verify.py)。
+应用层通过公开接口调用 Agent 和业务模块。Agent 通过上下文接收业务数据，通过注入的模型接口执行。共用验证检查模型与数据库分离、包公开入口、依赖方向、`AgentEvent` 仅由 `agent/loop.py` 生成，并检查内置工具每个文件最多直接构造一次 `Tool(...)`。规则位于 [pyproject.toml](../pyproject.toml) 与 [scripts/verify.py](../scripts/verify.py)。
 
 Provider 接口、私有解析事件和流处理归 `adapters/`。Agent 依赖模型适配层的 Provider 契约，模型适配层交付 `agent/provider_events.py` 定义的助手流。桌面入口创建适配器并注入运行链路。
 

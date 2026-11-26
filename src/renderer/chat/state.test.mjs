@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { acceptRun, applyUpdate, emptyChat } from "./state.ts";
 
-function update(chat, sequence, run_id, type, fields = {}, entry = null) {
+function update(
+  chat,
+  sequence,
+  run_id,
+  type,
+  fields = {},
+  entry = null,
+  outcome = null,
+) {
   return applyUpdate(chat, {
     role_id: "role",
     sequence,
-    event: { run_id, type, ...fields },
+    event: type ? { run_id, type, ...fields } : null,
     entry,
-    recovery: null,
+    outcome,
   });
 }
 
@@ -170,4 +178,40 @@ test("tool progress replaces the preview for the active call and clears on end",
   );
   assert.equal(chat.run.toolProgress, undefined);
   assert.deepEqual(chat.entries, []);
+});
+
+test("chat outcome surfaces application error, warning, and recovery even without an agent event", () => {
+  let chat = update(emptyChat, 1, "run-1", "agent_start");
+  chat = update(
+    chat,
+    2,
+    "run-1",
+    "agent_end",
+    { status: "ok", error: null },
+    null,
+    {
+      run_id: "run-1",
+      status: "error",
+      error: "保存失败",
+      warning: "轨迹写入失败",
+      recovery: "retry",
+    },
+  );
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.lastRunId, "run-1");
+  assert.equal(chat.notice, "保存失败 轨迹写入失败");
+  assert.equal(chat.recovery, "retry");
+
+  chat = update(chat, 3, "run-2", "agent_start");
+  chat = update(chat, 4, "run-2", null, {}, null, {
+    run_id: "run-2",
+    status: "error",
+    error: "本次运行失败",
+    warning: null,
+    recovery: "retry",
+  });
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.lastRunId, "run-2");
+  assert.equal(chat.notice, "本次运行失败");
+  assert.equal(chat.recovery, "retry");
 });

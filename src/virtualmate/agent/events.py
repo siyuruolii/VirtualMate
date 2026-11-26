@@ -1,3 +1,5 @@
+"""定义 Agent 运行期间向应用层发布的事件模型。"""
+
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -38,7 +40,6 @@ class AgentEndEvent(RunEvent):
     messages: list[Message] = Field(default_factory=list)
     status: RunStatus
     error: str | None = None
-    warning: str | None = None
 
 
 class TurnStartEvent(RunEvent):

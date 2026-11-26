@@ -99,22 +99,22 @@ class Session:
         try:
             run_id = self.call("chat.send", role_id=role_id, text=text)
             while True:
-                notification = self.read()
-                event = notification["update"]["event"]
-                if event["run_id"] != run_id:
-                    continue
-                if (
-                    event["type"] == "message_end"
-                    and event["message"]["role"] == "assistant"
-                ):
-                    reply = "".join(
-                        block["text"]
-                        for block in event["message"]["content"]
-                        if block["type"] == "text"
-                    )
-                if event["type"] == "agent_end":
-                    if event["status"] != "ok":
-                        raise ValueError(event["error"] or "运行中断。")
+                update = self.read()["update"]
+                event = update["event"]
+                outcome = update["outcome"]
+                if event is not None and event["run_id"] == run_id:
+                    if (
+                        event["type"] == "message_end"
+                        and event["message"]["role"] == "assistant"
+                    ):
+                        reply = "".join(
+                            block["text"]
+                            for block in event["message"]["content"]
+                            if block["type"] == "text"
+                        )
+                if outcome is not None and outcome["run_id"] == run_id:
+                    if outcome["status"] != "ok":
+                        raise ValueError(outcome["error"] or "运行中断。")
                     break
         finally:
             paths = set(trace_dir.glob("*.json")) - before

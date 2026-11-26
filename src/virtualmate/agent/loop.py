@@ -18,6 +18,7 @@ from virtualmate.messages import (
 from .events import (
     AgentEndEvent,
     AgentEvent,
+    AgentStartEvent,
     AgentToolResult,
     MessageEndEvent,
     MessageStartEvent,
@@ -43,6 +44,7 @@ from .trace import Stage
 
 MAX_MODEL_REQUESTS = 8
 REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
+RUN_FAILURE = "本次运行失败，请重新查看聊天记录。"
 
 
 @dataclass(frozen=True)
@@ -59,125 +61,149 @@ async def run_agent_loop(
     registered_tools: tuple[Tool, ...],
     record_model: Callable[[Stage, str | None, Usage | None], None],
 ) -> AsyncGenerator[AgentEvent]:
-    """逐轮回送配对的工具结果，执行停止、失败和模型请求上限的约定。"""
-    tools = {tool.definition.name: tool for tool in registered_tools}
-    request = replace(
-        context,
-        tools=tuple(
-            tool.definition for name, tool in tools.items() if permits_tool(name, tool)
-        ),
-    )
-    for number in range(1, MAX_MODEL_REQUESTS + 1):
-        if stop.is_set():
-            yield AgentEndEvent(run_id=run_id, status="cancelled")
-            return
-        yield TurnStartEvent(run_id=run_id, round_number=number)
-        assistant = None
-        ending = None
-        async with aclosing(
-            _stream_message(model.stream_response(request, stop), run_id, record_model)
-        ) as stream:
-            async for event in stream:
-                if isinstance(event, _ModelRoundResult):
-                    ending = AgentEndEvent(
-                        run_id=run_id, status=event.status, error=event.error
-                    )
-                    continue
-                if isinstance(event, MessageEndEvent):
-                    assert isinstance(event.message, AssistantMessage)
-                    assistant = event.message
-                yield event
+    """发布完整运行事件，逐轮回送配对工具结果并执行停止、失败与轮次上限约定。"""
+    messages_added: list[Message] = []
 
-        assert ending is not None
-        calls = (
-            [block for block in assistant.content if isinstance(block, ToolCallContent)]
-            if assistant is not None
-            else []
+    def finish(status: RunStatus, error: str | None = None) -> AgentEndEvent:
+        """使用本次运行累计的新增消息构造运行结束事件。"""
+        return AgentEndEvent(
+            run_id=run_id,
+            messages=list(messages_added),
+            status=status,
+            error=error,
         )
-        if not calls:
+
+    yield AgentStartEvent(run_id=run_id)
+    started = perf_counter()
+    try:
+        tools = {tool.definition.name: tool for tool in registered_tools}
+        request = replace(
+            context,
+            tools=tuple(
+                tool.definition
+                for name, tool in tools.items()
+                if permits_tool(name, tool)
+            ),
+        )
+        for number in range(1, MAX_MODEL_REQUESTS + 1):
+            if stop.is_set():
+                yield finish("cancelled")
+                return
+            yield TurnStartEvent(run_id=run_id, round_number=number)
+            assistant = None
+            round_result: _ModelRoundResult | None = None
+            async with aclosing(
+                _stream_message(
+                    model.stream_response(request, stop), run_id, record_model
+                )
+            ) as stream:
+                async for event in stream:
+                    if isinstance(event, _ModelRoundResult):
+                        round_result = event
+                        continue
+                    if isinstance(event, MessageEndEvent):
+                        assert isinstance(event.message, AssistantMessage)
+                        assistant = event.message
+                        messages_added.append(event.message)
+                    yield event
+
+            assert round_result is not None
+            status, error = round_result.status, round_result.error
+            calls = (
+                [
+                    block
+                    for block in assistant.content
+                    if isinstance(block, ToolCallContent)
+                ]
+                if assistant is not None
+                else []
+            )
+            if not calls:
+                yield TurnEndEvent(
+                    run_id=run_id,
+                    round_number=number,
+                    status=status,
+                    message=assistant,
+                )
+                yield finish(status, error)
+                return
+
+            assert assistant is not None
+            history: list[Message] = [*request.messages, assistant]
+            tool_results = []
+            capped = number == MAX_MODEL_REQUESTS
+            for call in calls:
+                if stop.is_set() or status == "cancelled":
+                    result = failed_tool_result(call, INTERRUPTED)
+                elif status == "error" or assistant.finish_reason != "tool_calls":
+                    result = failed_tool_result(call, "模型未完成工具调用。")
+                elif capped:
+                    result = failed_tool_result(call, REQUEST_LIMIT)
+                else:
+                    yield ToolExecutionStartEvent(
+                        run_id=run_id,
+                        tool_call_id=call.tool_call_id,
+                        tool_name=call.name,
+                        args=call.arguments,
+                    )
+                    final_result = None
+                    async with aclosing(execute_tool(call, tools, stop)) as updates:
+                        async for update in updates:
+                            if isinstance(update, tuple):
+                                yield ToolExecutionUpdateEvent(
+                                    run_id=run_id,
+                                    tool_call_id=call.tool_call_id,
+                                    tool_name=call.name,
+                                    args=call.arguments,
+                                    partial_result=AgentToolResult(content=update),
+                                )
+                            else:
+                                final_result = update
+                                break
+                    assert final_result is not None
+                    result = final_result
+                    yield ToolExecutionEndEvent(
+                        run_id=run_id,
+                        tool_call_id=call.tool_call_id,
+                        tool_name=call.name,
+                        result=AgentToolResult(
+                            content=result.content, details=result.metadata
+                        ),
+                        is_error=result.is_error,
+                    )
+                history.append(result)
+                tool_results.append(result)
+                messages_added.append(result)
+                yield MessageStartEvent(
+                    run_id=run_id, message_id=result.message_id, message=result
+                )
+                yield MessageEndEvent(
+                    run_id=run_id, message_id=result.message_id, message=result
+                )
+
+            if status == "ok":
+                if stop.is_set():
+                    status = "cancelled"
+                elif capped:
+                    status, error = "error", REQUEST_LIMIT
+                elif assistant.finish_reason != "tool_calls":
+                    status, error = "error", "模型未完成工具调用。"
             yield TurnEndEvent(
                 run_id=run_id,
                 round_number=number,
-                status=ending.status,
+                status=status,
                 message=assistant,
+                tool_results=tool_results,
             )
-            yield ending
-            return
-
-        assert assistant is not None
-        history: list[Message] = [*request.messages, assistant]
-        tool_results = []
-        capped = number == MAX_MODEL_REQUESTS
-        for call in calls:
-            if stop.is_set() or ending.status == "cancelled":
-                result = failed_tool_result(call, INTERRUPTED)
-            elif ending.status == "error" or assistant.finish_reason != "tool_calls":
-                result = failed_tool_result(call, "模型未完成工具调用。")
-            elif capped:
-                result = failed_tool_result(call, REQUEST_LIMIT)
-            else:
-                yield ToolExecutionStartEvent(
-                    run_id=run_id,
-                    tool_call_id=call.tool_call_id,
-                    tool_name=call.name,
-                    args=call.arguments,
-                )
-                final_result = None
-                async with aclosing(execute_tool(call, tools, stop)) as updates:
-                    async for update in updates:
-                        if isinstance(update, tuple):
-                            yield ToolExecutionUpdateEvent(
-                                run_id=run_id,
-                                tool_call_id=call.tool_call_id,
-                                tool_name=call.name,
-                                args=call.arguments,
-                                partial_result=AgentToolResult(content=update),
-                            )
-                        else:
-                            final_result = update
-                            break
-                assert final_result is not None
-                result = final_result
-                yield ToolExecutionEndEvent(
-                    run_id=run_id,
-                    tool_call_id=call.tool_call_id,
-                    tool_name=call.name,
-                    result=AgentToolResult(
-                        content=result.content, details=result.metadata
-                    ),
-                    is_error=result.is_error,
-                )
-            history.append(result)
-            tool_results.append(result)
-            yield MessageStartEvent(
-                run_id=run_id, message_id=result.message_id, message=result
-            )
-            yield MessageEndEvent(
-                run_id=run_id, message_id=result.message_id, message=result
-            )
-
-        if ending.status == "ok":
-            if stop.is_set():
-                ending = AgentEndEvent(run_id=run_id, status="cancelled")
-            elif capped:
-                ending = AgentEndEvent(
-                    run_id=run_id, status="error", error=REQUEST_LIMIT
-                )
-            elif assistant.finish_reason != "tool_calls":
-                ending = AgentEndEvent(
-                    run_id=run_id, status="error", error="模型未完成工具调用。"
-                )
-        yield TurnEndEvent(
-            run_id=run_id,
-            round_number=number,
-            status=ending.status,
-            message=assistant,
-            tool_results=tool_results,
+            if status != "ok":
+                yield finish(status, error)
+                return
+            request = replace(request, messages=tuple(history))
+    except Exception:
+        record_model(
+            Stage("run", "error", (perf_counter() - started) * 1000), None, None
         )
-        if ending.status != "ok":
-            yield ending
-            return
-        request = replace(request, messages=tuple(history))
+        yield finish("error", RUN_FAILURE)
 
 
 async def _stream_message(

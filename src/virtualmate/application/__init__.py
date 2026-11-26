@@ -2,4 +2,5 @@
 
 from .chat import Chat as Chat
 from .chat import ChatHistory as ChatHistory
+from .chat import ChatOutcome as ChatOutcome
 from .chat import ChatUpdate as ChatUpdate

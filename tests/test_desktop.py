@@ -35,12 +35,16 @@ def session(
                 run_id = response["result"]
                 reply = None
                 while True:
-                    event = json.loads(process.stdout.readline())["update"]["event"]
-                    assert event["run_id"] == run_id
-                    if event["type"] == "message_end":
-                        reply = event["message"]
-                    if event["type"] == "agent_end":
-                        response.update(reply=reply, terminal=event)
+                    update = json.loads(process.stdout.readline())["update"]
+                    event = update["event"]
+                    outcome = update["outcome"]
+                    if event is not None:
+                        assert event["run_id"] == run_id
+                        if event["type"] == "message_end":
+                            reply = event["message"]
+                    if outcome is not None:
+                        assert outcome["run_id"] == run_id
+                        response.update(reply=reply, terminal=outcome)
                         break
         finally:
             process.stdin.close()

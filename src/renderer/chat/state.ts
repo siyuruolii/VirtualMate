@@ -1,4 +1,10 @@
-import type { ChatUpdate, Content, MessageEntry, TextContent } from "../api";
+import type {
+  ChatUpdate,
+  Content,
+  MessageEntry,
+  Recovery,
+  TextContent,
+} from "../api";
 
 export interface ActiveRun {
   id: string;
@@ -15,7 +21,7 @@ export interface ChatState {
   lastRunId?: string;
   lastSequence?: number;
   notice?: string;
-  recovery?: ChatUpdate["recovery"];
+  recovery?: Recovery;
 }
 
 export const emptyChat: ChatState = { entries: [] };
@@ -42,9 +48,21 @@ export function mergeEntries(
 
 export function applyUpdate(
   chat: ChatState,
-  { event, entry, recovery, sequence }: ChatUpdate,
+  { event, entry, outcome, sequence }: ChatUpdate,
 ): ChatState {
   if (sequence <= (chat.lastSequence ?? 0)) return chat;
+  if (outcome) {
+    const run = chat.run;
+    if (!run || run.id !== outcome.run_id) return chat;
+    return {
+      entries: chat.entries,
+      lastRunId: run.id,
+      lastSequence: sequence,
+      notice: [outcome.error, outcome.warning].filter(Boolean).join(" "),
+      recovery: outcome.recovery,
+    };
+  }
+  if (!event) return chat;
   const state = { ...chat, lastSequence: sequence };
   if (event.type === "agent_start") {
     const started = acceptRun(state, event.run_id);
@@ -118,8 +136,8 @@ export function applyUpdate(
         entries: chat.entries,
         lastRunId: run.id,
         lastSequence: sequence,
-        notice: [event.error, event.warning].filter(Boolean).join(" "),
-        recovery,
+        notice: event.error ?? "",
+        recovery: null,
       };
   }
 }

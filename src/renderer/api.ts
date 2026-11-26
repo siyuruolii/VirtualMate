@@ -102,16 +102,25 @@ type AgentEvent = { run_id: string } & (
       type: "agent_end";
       status: "ok" | "error" | "cancelled";
       error: string | null;
-      warning: string | null;
     }
 );
+
+export type Recovery = "continue" | "retry" | null;
+
+export interface ChatOutcome {
+  run_id: string;
+  status: "ok" | "error" | "cancelled";
+  error: string | null;
+  warning: string | null;
+  recovery: Recovery;
+}
 
 export interface ChatUpdate {
   role_id: string;
   sequence: number;
-  event: AgentEvent;
+  event: AgentEvent | null;
   entry: MessageEntry | null;
-  recovery: "continue" | "retry" | null;
+  outcome: ChatOutcome | null;
 }
 
 declare global {
@@ -155,7 +164,7 @@ export const api = {
   history: (role_id: string) =>
     window.virtualmate.call("chat.history", { role_id }) as Promise<{
       entries: MessageEntry[];
-      recovery: ChatUpdate["recovery"];
+      recovery: Recovery;
     }>,
   send: (role_id: string, text: string) =>
     window.virtualmate.call("chat.send", { role_id, text }) as Promise<string>,

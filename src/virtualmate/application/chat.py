@@ -21,6 +21,7 @@ from virtualmate.agent import (
     MessageEndEvent,
     MessageStartEvent,
     Model,
+    RunStatus,
     RunTrace,
     Stage,
     Tool,
@@ -42,14 +43,26 @@ from virtualmate.roles import Roles
 type Recovery = Literal["continue", "retry"]
 
 
+class ChatOutcome(BaseModel):
+    """应用层汇总的运行终态，包含持久化失败、轨迹警告和恢复动作。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    run_id: str
+    status: RunStatus
+    error: str | None = None
+    warning: str | None = None
+    recovery: Recovery | None = None
+
+
 class ChatUpdate(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     role_id: str
     sequence: int
-    event: AgentEvent
+    event: AgentEvent | None = None
     entry: MessageEntry | None = None
-    recovery: Recovery | None = None
+    outcome: ChatOutcome | None = None
 
 
 class ChatHistory(BaseModel):
@@ -202,10 +215,12 @@ class Chat:
         run_id: str,
         stop: asyncio.Event,
     ) -> None:
-        """转发事件，原子保存同轮调用和结果，再依据持久化状态发布终态。"""
+        """转发事件，原子保存同轮调用和结果，再依据持久化状态发布应用层终态。"""
         traces: list[RunTrace] = []
         persistence: list[Stage] = []
         save_failed = False
+        save_error: str | None = None
+        unexpected_error: str | None = None
         saved_message: Message | None = None
         ending: AgentEndEvent | None = None
         batch: list[MessageEndEvent] = []
@@ -259,12 +274,8 @@ class Chat:
                                     (perf_counter() - started) * 1000,
                                 )
                             )
-                            ending = AgentEndEvent(
-                                run_id=run_id,
-                                status="error",
-                                error="助手回复保存失败，未写入聊天记录。",
-                            )
                             save_failed = True
+                            save_error = "助手回复保存失败，未写入聊天记录。"
                             batch.clear()
                             tool_message_starts.clear()
                             continue
@@ -283,20 +294,22 @@ class Chat:
                         continue
                     if save_failed and isinstance(event, TurnEndEvent):
                         stop.set()
-                        event = event.model_copy(
-                            update={"message": None, "tool_results": []}
-                        )
                     self.notify(role_id, event, entry=entry)
         except Exception:
-            ending = AgentEndEvent(
-                run_id=run_id,
-                status="error",
-                error="本次运行失败，请重新查看聊天记录。",
-            )
+            unexpected_error = "本次运行失败，请重新查看聊天记录。"
         finally:
             self.active.pop(role_id)
 
-        assert ending is not None
+        status: RunStatus
+        error: str | None
+        if unexpected_error is not None:
+            status, error = "error", unexpected_error
+        elif save_error is not None:
+            status, error = "error", save_error
+        else:
+            assert ending is not None
+            status, error = ending.status, ending.error
+
         trace = (
             traces[0]
             if traces
@@ -305,27 +318,34 @@ class Chat:
         warning = self.record(
             replace(trace, stages=(*stages, *trace.stages, *persistence))
         )
-        if warning:
-            ending = ending.model_copy(update={"warning": warning})
         recovery = recovery_for(saved_message)
         if saved_message is None:
             latest = history[-1]
             recovery = (
                 "retry"
-                if ending.status == "error"
-                and not isinstance(latest, ToolResultMessage)
+                if status == "error" and not isinstance(latest, ToolResultMessage)
                 else recovery_for(latest)
             )
         self.recovery[role_id] = recovery
-        self.notify(role_id, ending, recovery=recovery)
+        self.notify(
+            role_id,
+            ending,
+            outcome=ChatOutcome(
+                run_id=run_id,
+                status=status,
+                error=error,
+                warning=warning,
+                recovery=recovery,
+            ),
+        )
 
     def notify(
         self,
         role_id: str,
-        event: AgentEvent,
+        event: AgentEvent | None,
         *,
         entry: MessageEntry | None = None,
-        recovery: Recovery | None = None,
+        outcome: ChatOutcome | None = None,
     ) -> None:
         """为事件分配全局递增序号，隔离通知消费方的异常。"""
         self.sequence += 1
@@ -336,7 +356,7 @@ class Chat:
                     sequence=self.sequence,
                     event=event,
                     entry=entry,
-                    recovery=recovery,
+                    outcome=outcome,
                 )
             )
         except Exception:

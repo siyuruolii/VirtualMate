@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from collections.abc import AsyncGenerator
 from contextlib import closing
@@ -21,8 +22,12 @@ from virtualmate.agent import (
     TurnEndEvent,
     local_time_tool,
 )
-from virtualmate.agent.provider_events import AssistantSnapshot, TextEndEvent
-from virtualmate.application import Chat, ChatUpdate
+from virtualmate.agent.provider_events import (
+    AssistantMessageEvent,
+    AssistantSnapshot,
+    TextEndEvent,
+)
+from virtualmate.application import Chat, ChatOutcome, ChatUpdate
 from virtualmate.conversations import Conversations
 from virtualmate.messages import (
     AssistantMessage,
@@ -63,7 +68,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 role = roles.create("角色", "耐心")
                 ended = asyncio.Event()
                 stops: list[str] = []
-                terminals: list[AgentEndEvent] = []
+                terminals: list[ChatUpdate] = []
 
                 def notify(update: ChatUpdate) -> None:
                     event = update.event
@@ -72,8 +77,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     ):
                         stops.append(event.run_id)
                         chat.stop(event.run_id)
-                    if isinstance(event, AgentEndEvent):
-                        terminals.append(event)
+                    if update.outcome is not None:
+                        terminals.append(update)
                         ended.set()
 
                 chat = Chat(
@@ -93,8 +98,20 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(stops, [run_id])
                 self.assertEqual(
-                    [(item.run_id, item.status) for item in terminals],
+                    [
+                        (item.outcome.run_id, item.outcome.status)
+                        for item in terminals
+                        if item.outcome is not None
+                    ],
                     [(run_id, "error" if reject_save else "ok")],
+                )
+                self.assertEqual(
+                    [
+                        item.event.status
+                        for item in terminals
+                        if isinstance(item.event, AgentEndEvent)
+                    ],
+                    ["ok"],
                 )
                 messages = [entry.message for entry in chat.history(role.id).entries]
                 self.assertEqual(
@@ -143,7 +160,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
             def notify(update: ChatUpdate) -> None:
                 updates.append(update)
-                if isinstance(update.event, AgentEndEvent):
+                if update.outcome is not None:
                     ended.set()
 
             chat = Chat(
@@ -175,9 +192,14 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     for update in updates
                 )
             )
-            terminal = updates[-1].event
-            assert isinstance(terminal, AgentEndEvent)
-            self.assertEqual(terminal.status, "error")
+            terminal_update = updates[-1]
+            assert terminal_update.outcome is not None
+            self.assertEqual(terminal_update.outcome.status, "error")
+            self.assertEqual(
+                terminal_update.outcome.error, "助手回复保存失败，未写入聊天记录。"
+            )
+            assert isinstance(terminal_update.event, AgentEndEvent)
+            self.assertEqual(terminal_update.event.status, "cancelled")
             rounds = [
                 update.event
                 for update in updates
@@ -202,7 +224,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             db_path = Path(directory) / "chat.sqlite3"
             ended = asyncio.Event()
-            terminal_updates: list[AgentEndEvent] = []
+            terminal_updates: list[ChatOutcome] = []
             failed_notifications: list[str] = []
 
             def notify(update: ChatUpdate) -> None:
@@ -212,8 +234,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 ):
                     failed_notifications.append(update.event.run_id)
                     raise RuntimeError("notification receiver detached")
-                if isinstance(update.event, AgentEndEvent):
-                    terminal_updates.append(update.event)
+                if update.outcome is not None:
+                    terminal_updates.append(update.outcome)
                     ended.set()
 
             with closing(connect(db_path)) as connection:
@@ -259,3 +281,92 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             )
             assert isinstance(messages[-1], AssistantMessage)
             self.assertEqual(messages[-1].finish_reason, "stop")
+
+    async def test_trace_warning_and_raw_model_error_surface_cleanly(self) -> None:
+        class GoodModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="ok")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        class BrokenRawModel:
+            async def stream_response(
+                self, request: ModelInput, stop: asyncio.Event
+            ) -> AsyncGenerator[AssistantMessageEvent]:
+                raise RuntimeError("unexpected adapter crash")
+                yield  # pragma: no cover
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            role = roles.create("角色", "耐心")
+            blocked_trace_dir = Path(directory) / "not-a-dir"
+            blocked_trace_dir.write_text("file", encoding="utf-8")
+
+            ended = asyncio.Event()
+            updates: list[ChatUpdate] = []
+
+            def notify(update: ChatUpdate) -> None:
+                updates.append(update)
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                Conversations(connection),
+                RoleMemories(connection),
+                GoodModel(),
+                blocked_trace_dir,
+                notify,
+            )
+            chat.start(role.id, text="hello")
+            try:
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            terminal = updates[-1]
+            assert terminal.outcome is not None
+            self.assertEqual(terminal.outcome.status, "ok")
+            self.assertIsNotNone(terminal.outcome.warning)
+            assert isinstance(terminal.event, AgentEndEvent)
+            self.assertEqual(terminal.event.status, "ok")
+            self.assertFalse(hasattr(terminal.event, "warning"))
+
+            ended.clear()
+            updates.clear()
+            trace_dir = Path(directory) / "traces"
+            broken_chat = Chat(
+                roles,
+                Conversations(connection),
+                RoleMemories(connection),
+                BrokenRawModel(),
+                trace_dir,
+                notify,
+            )
+            run_id = broken_chat.start(role.id, text="trigger crash")
+            try:
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await broken_chat.close()
+
+            failed = updates[-1]
+            assert failed.outcome is not None
+            self.assertEqual(failed.outcome.status, "error")
+            self.assertEqual(failed.outcome.recovery, "retry")
+            assert isinstance(failed.event, AgentEndEvent)
+            self.assertEqual(failed.event.status, "error")
+            self.assertEqual(failed.event.error, failed.outcome.error)
+            trace = json.loads((trace_dir / f"{run_id}.json").read_text("utf-8"))
+            self.assertEqual(
+                [(stage["name"], stage["status"]) for stage in trace["stages"]],
+                [("user_persistence", "ok"), ("context", "ok"), ("run", "error")],
+            )

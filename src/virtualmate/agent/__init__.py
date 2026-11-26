@@ -9,6 +9,7 @@ from .events import AgentStartEvent as AgentStartEvent
 from .events import MessageEndEvent as MessageEndEvent
 from .events import MessageStartEvent as MessageStartEvent
 from .events import MessageUpdateEvent as MessageUpdateEvent
+from .events import RunStatus as RunStatus
 from .events import ToolExecutionEndEvent as ToolExecutionEndEvent
 from .events import ToolExecutionStartEvent as ToolExecutionStartEvent
 from .events import ToolExecutionUpdateEvent as ToolExecutionUpdateEvent

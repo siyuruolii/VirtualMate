@@ -213,3 +213,6 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         assert isinstance(reply, AssistantMessage)
         self.assertEqual(reply.finish_reason, "stop")
         self.assertEqual(reply.message_id, events[2].model_dump()["message_id"])
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.messages, [reply])

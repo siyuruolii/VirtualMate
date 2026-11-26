@@ -16,7 +16,7 @@ from virtualmate.messages import (
     Usage,
 )
 
-from .events import AgentEndEvent, AgentEvent, AgentStartEvent, MessageEndEvent
+from .events import AgentEndEvent, AgentEvent
 from .loop import run_agent_loop
 from .memory import Memory, instructions_with_memories
 from .tool import INTERRUPTED, Tool, failed_tool_result
@@ -67,10 +67,9 @@ async def run_turn(
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
 ) -> AsyncGenerator[AgentEvent]:
-    """发布运行开始事件，组装模型请求，再把模型运行产生的事件交给调用方。"""
+    """组装模型请求，透传循环事件，并在运行结束时记录轨迹。"""
     run_id = run_id or uuid4().hex
     stop = stop if stop is not None else asyncio.Event()
-    yield AgentStartEvent(run_id=run_id)
     started = perf_counter()
     memories = tuple(memories)
     context = ModelInput(
@@ -85,15 +84,11 @@ async def run_turn(
         """收集每次模型请求的终态、耗时和可用的用量。"""
         rounds.append((stage, model_name, usage))
 
-    messages_added: list[Message] = []
     async with aclosing(
         run_agent_loop(context, model, run_id, stop, tools, record_model)
     ) as events:
         async for event in events:
-            if isinstance(event, MessageEndEvent):
-                messages_added.append(event.message)
             if isinstance(event, AgentEndEvent):
-                event = event.model_copy(update={"messages": messages_added})
                 usage = [tokens for _, _, tokens in rounds if tokens is not None]
                 record_trace(
                     RunTrace(
