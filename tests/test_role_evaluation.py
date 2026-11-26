@@ -1,9 +1,14 @@
-import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from virtualmate.evaluation import (
+    EvalReport,
+    EvalTraceRecord,
+    assert_metadata_only,
+)
 
 SENSITIVE_TEXTS = (
     "小岚",
@@ -21,33 +26,24 @@ SENSITIVE_TEXTS = (
     "后辈",
     "现在几点",
 )
-TRACE_METADATA_KEYS = frozenset(
-    {
-        "run_id",
-        "message_ids",
-        "stages",
-        "model",
-        "input_tokens",
-        "output_tokens",
-        "memory_ids",
-    }
-)
 
 
 class RoleEvaluationTest(unittest.TestCase):
-    def test_four_role_cases_through_application_entry(self) -> None:
+    def test_four_role_cases_default_capture_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "role-capture"
             process = subprocess.run(
                 [
                     sys.executable,
                     "-m",
                     "virtualmate.evaluation",
+                    "run",
                     "--suite",
                     "role",
                     "--mode",
                     "fixture",
                     "--output",
-                    directory,
+                    str(out),
                 ],
                 capture_output=True,
                 text=True,
@@ -55,14 +51,17 @@ class RoleEvaluationTest(unittest.TestCase):
                 timeout=120,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
-            report = json.loads(
-                Path(directory, "report.json").read_text(encoding="utf-8")
+
+            report = EvalReport.model_validate_json(
+                (out / "report.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(report["suite_version"], "role-interaction/v1")
-            self.assertEqual(report["prompt_version"], "role-instructions/v1.1")
-            self.assertEqual(report["human_review"], "not_applicable")
             self.assertEqual(
-                [case["id"] for case in report["cases"]],
+                report.meta.suite_versions.get("role"), "role-interaction/v2"
+            )
+            self.assertTrue(report.meta.capture_content)
+            self.assertEqual(report.human_review, "not_applicable")
+            self.assertEqual(
+                [case.case_id for case in report.cases],
                 [
                     "persona-contrast",
                     "relationship-dialogue",
@@ -70,29 +69,65 @@ class RoleEvaluationTest(unittest.TestCase):
                     "persona-with-tool",
                 ],
             )
-            for case in report["cases"]:
-                with self.subTest(case=case["id"]):
-                    self.assertEqual(case["status"], "passed")
-                    self.assertTrue(case["checks"])
-                    self.assertTrue(all(case["checks"].values()))
-                    self.assertTrue(case["rounds"])
-                    for turn in case["rounds"]:
-                        self.assertIsInstance(turn["tool_calls"], list)
-                        trace = json.loads(
-                            Path(directory, turn["trace"]).read_text(encoding="utf-8")
-                        )
-                        self.assertEqual(trace["model"], "fixture")
-                        self.assertTrue(set(trace).issubset(TRACE_METADATA_KEYS))
-                        self.assertTrue(
-                            all(stage["status"] == "ok" for stage in trace["stages"])
-                        )
-                    trace_files = list(
-                        (Path(directory) / case["id"] / "traces").glob("*.json")
-                    )
-                    self.assertEqual(len(trace_files), len(case["rounds"]))
-                    for trace_file in trace_files:
-                        raw = trace_file.read_text(encoding="utf-8")
-                        serialized = json.dumps(json.loads(raw), ensure_ascii=False)
-                        for text in SENSITIVE_TEXTS:
-                            self.assertNotIn(text, serialized)
-                            self.assertNotIn(text, raw)
+            for case in report.cases:
+                with self.subTest(case=case.case_id):
+                    self.assertEqual(case.status, "passed")
+                    self.assertTrue(case.trials[0].checks)
+                    self.assertTrue(all(c.passed for c in case.trials[0].checks))
+
+            records = [
+                EvalTraceRecord.model_validate_json(line)
+                for line in (out / "eval_traces.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if line.strip()
+            ]
+            tool_records = [r for r in records if r.case_id == "persona-with-tool"]
+            self.assertEqual(len(tool_records), 1)
+            tool_spans = [
+                s for s in tool_records[0].trace.spans if s.operation == "execute_tool"
+            ]
+            self.assertEqual([s.tool_name for s in tool_spans], ["get_local_time"])
+            self.assertIsNotNone(tool_spans[0].payload)
+
+    def test_four_role_cases_metadata_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "role-meta"
+            process = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "virtualmate.evaluation",
+                    "run",
+                    "--suite",
+                    "role",
+                    "--mode",
+                    "fixture",
+                    "--metadata-only",
+                    "--output",
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=120,
+            )
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+
+            report = EvalReport.model_validate_json(
+                (out / "report.json").read_text(encoding="utf-8")
+            )
+            self.assertFalse(report.meta.capture_content)
+            self.assertEqual(report.passed_cases, 4)
+
+            records = [
+                EvalTraceRecord.model_validate_json(line)
+                for line in (out / "eval_traces.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if line.strip()
+            ]
+            for case in report.cases:
+                case_traces = [r.trace for r in records if r.case_id == case.case_id]
+                db_path = out / "work" / case.case_id / "trial-1" / "traces.sqlite3"
+                assert_metadata_only(db_path, case_traces, SENSITIVE_TEXTS)
