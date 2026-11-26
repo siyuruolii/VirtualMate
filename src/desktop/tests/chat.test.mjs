@@ -72,6 +72,7 @@ test(
       assert.match(await send("我刚才说还喜欢什么？"), /我也喜欢茉莉花茶/);
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
       const saved = page.getByRole("list", { name: "已保存的记忆" });
+      await saved.waitFor();
       assert.equal(await saved.getByRole("listitem").count(), 1);
       assert.equal(
         await saved.locator(".memory-text").textContent(),
