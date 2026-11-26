@@ -70,4 +70,4 @@ Pydantic 校验结构与单个对象的不变量，业务逻辑检查归属、�
 
 Provider 接口、私有解析事件和流处理归 `adapters/`。Agent 依赖模型适配层的 Provider 契约，模型适配层交付 `agent/provider_events.py` 定义的助手流。桌面入口创建适配器并注入运行链路。
 
-完整验证使用 `uv run --locked python scripts/verify.py`。CI 另在 Windows 验证非 UTF-8 标准输出环境下的中文协议响应，以及文件工具拒绝通过目录联接访问工作区外的文件。日常运行、数据路径和复跑命令见[桌面指南](desktop.md)，持久化与进程生命周期背景见 [ADR 0004](adr/0004-sqlite-and-desktop-process.md)。
+完整验证使用 `uv run --locked python scripts/verify.py`（先执行双端静态检查与渲染器单测，再运行完整 Python 单测与桌面 E2E）；日常迭代可使用 `uv run --locked python scripts/verify.py --fast` 仅跑双端静态检查与纯内存单测。CI 另在 Windows 验证非 UTF-8 标准输出环境下的中文协议响应，以及文件工具拒绝通过目录联接访问工作区外的文件。日常运行、数据路径和复跑命令见[桌面指南](desktop.md)，持久化与进程生命周期背景见 [ADR 0004](adr/0004-sqlite-and-desktop-process.md)。

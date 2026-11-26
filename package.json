@@ -11,7 +11,8 @@
     "test:renderer": "node --test src/renderer/chat/state.test.mjs",
     "format:check": "prettier --check src/renderer src/desktop package.json tsconfig.json vite.config.ts eslint.config.mjs",
     "lint": "eslint src/renderer src/desktop vite.config.ts eslint.config.mjs",
-    "check": "npm run format:check && npm run lint && npm run build && npm run test:renderer && npm run test:desktop"
+    "check:fast": "npm run format:check && npm run lint && npm run build && npm run test:renderer",
+    "check": "npm run check:fast && npm run test:desktop"
   },
   "dependencies": {
     "react": "^19.0.0",

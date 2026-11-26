@@ -1,8 +1,15 @@
+import argparse
 import ast
 import subprocess
 import sys
 from pathlib import Path
 from shutil import which
+
+FAST_PYTHON_TESTS = (
+    "tests.test_chat",
+    "tests.test_harness",
+    "tests.test_streaming_harness",
+)
 
 
 def verify_repository_classes() -> None:
@@ -157,18 +164,39 @@ def verify_agent_event_producers() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Run static checks, tests, and optional full E2E verification."
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Run all static checks and in-memory unit tests, skipping slow subprocess and Electron E2E suites.",
+    )
+    args = parser.parse_args()
+
     verify_repository_classes()
     verify_tool_modules(Path("src/virtualmate/agent/tools"))
     verify_agent_event_producers()
     python_paths = ("src/virtualmate", "tests", "scripts")
-    for command in (
+    npm = which("npm") or "npm"
+
+    commands: list[tuple[str, ...]] = [
         ("ruff", "format", "--check", *python_paths),
         ("ruff", "check", *python_paths),
         ("mypy", *python_paths),
         ("lint-imports",),
-        (sys.executable, "-m", "unittest", "discover", "-s", "tests"),
-        (which("npm") or "npm", "run", "check"),
-    ):
+        (npm, "run", "check:fast"),
+    ]
+    if args.fast:
+        commands.append((sys.executable, "-m", "unittest", *FAST_PYTHON_TESTS))
+    else:
+        commands.extend(
+            (
+                (sys.executable, "-m", "unittest", "discover", "-s", "tests"),
+                (npm, "run", "test:desktop"),
+            )
+        )
+    for command in commands:
         subprocess.run(command, check=True)
 
 
