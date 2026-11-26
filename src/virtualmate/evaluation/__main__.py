@@ -1,107 +1,254 @@
-"""运行评估套件，将逐例结果和运行配置写入证据目录。"""
+"""提供统一评估子系统的 CLI 入口（run、compare、render、promote 子命令）。"""
+
+from __future__ import annotations
 
 import argparse
-import json
-import os
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
-from .cases import CASES
-from .role_cases import ROLE_CASES
-from .session import PROBE, ROLE_PROMPT, Session
-
-
-def _build_report(
-    suite: str, mode: str, results: list[dict[str, Any]]
-) -> dict[str, Any]:
-    """按评估套件生成对应版本的报告字典，保持记忆套件既有 schema 不变。"""
-    requested_model = (
-        "fixture"
-        if mode == "fixture"
-        else os.environ.get("OPENAI_MODEL", "deepseek-flash")
-    )
-    base_url = (
-        None
-        if mode == "fixture"
-        else os.environ.get("OPENAI_BASE_URL", "https://api.deepseek.com")
-    )
-    recorded_at = datetime.now(UTC).isoformat()
-    human_review = "pending" if mode == "real" else "not_applicable"
-    if suite == "role":
-        return {
-            "suite_version": "role-interaction/v1",
-            "prompt_version": "role-instructions/v1.1",
-            "mode": mode,
-            "requested_model": requested_model,
-            "base_url": base_url,
-            "recorded_at": recorded_at,
-            "human_review": human_review,
-            "cases": results,
-        }
-    return {
-        "suite_version": "manual-memory/v3",
-        "role_prompt_version": "warm-role/v1",
-        "memory_prompt_version": "manual-memory/v1",
-        "probe_version": "memory-probe/v1",
-        "role_prompt": ROLE_PROMPT,
-        "probe": PROBE,
-        "mode": mode,
-        "requested_model": requested_model,
-        "base_url": base_url,
-        "recorded_at": recorded_at,
-        "human_review": human_review,
-        "cases": results,
-    }
+from .compare import compare_reports
+from .render import promote_directory, render_directory
+from .runner import run_evaluation
+from .suites import SUITE_NAMES
 
 
-def main() -> int:
-    """按所选套件使用独立目录运行每个案例，逐例保存报告并以退出码汇总结果。"""
+def _build_parser() -> argparse.ArgumentParser:
+    """构建支持 run、compare、render 与 promote 子命令的参数解析器。"""
     parser = argparse.ArgumentParser(
-        description="Run synthetic memory or role-interaction evaluation cases."
+        prog="python -m virtualmate.evaluation",
+        description="VirtualMate unified evaluation harness.",
     )
-    parser.add_argument("--suite", choices=("memory", "role"), default="memory")
-    parser.add_argument("--mode", choices=("fixture", "real"), required=True)
-    parser.add_argument(
-        "--output", type=Path, required=True, help="New or empty evidence directory."
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser(
+        "run", help="Run an evaluation suite against fixture or real model."
     )
-    args = parser.parse_args()
-    output: Path = args.output.resolve()
-    if output.exists() and any(output.iterdir()):
-        parser.error("输出目录必须为空，避免混入旧数据。")
-    if args.mode == "real" and not os.environ.get("OPENAI_API_KEY"):
-        parser.error("真实模型评估需要 OPENAI_API_KEY。")
-    output.mkdir(parents=True, exist_ok=True)
-    cases = ROLE_CASES if args.suite == "role" else CASES
-    results: list[dict[str, Any]] = []
-    for case_id, run in cases:
-        session = Session(output / case_id, args.mode, output)
-        error = None
-        try:
-            run(session)
-        except (ValueError, RuntimeError, OSError) as failure:
-            error = (
-                str(failure)
-                if isinstance(failure, (ValueError, RuntimeError))
-                else type(failure).__name__
-            )
-        finally:
-            session.close()
-        passed = error is None and bool(session.checks) and all(session.checks.values())
-        result = {
-            "id": case_id,
-            "status": "passed" if passed else "failed",
-            "checks": session.checks,
-            "rounds": session.rounds,
-            "error": error,
-        }
-        results.append(result)
-        print(f"{case_id}: {result['status']}", flush=True)
-        report = _build_report(args.suite, args.mode, results)
-        (output / "report.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    run_parser.add_argument(
+        "--suite",
+        choices=SUITE_NAMES,
+        default="all",
+        help="Evaluation suite to run (default: all).",
+    )
+    run_parser.add_argument(
+        "--mode",
+        choices=("fixture", "real"),
+        required=True,
+        help="Model execution mode.",
+    )
+    run_parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Evidence output directory (must be empty unless --resume).",
+    )
+    run_parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="Number of repeated trials per case (default: 1).",
+    )
+    run_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume an interrupted evaluation run in an existing output directory.",
+    )
+    run_parser.add_argument(
+        "--variant",
+        type=str,
+        default=None,
+        help="Optional variant label (defaults to git_sha[-dirty]).",
+    )
+    run_parser.add_argument(
+        "--cases",
+        type=str,
+        default=None,
+        help="Comma-separated subset of case IDs to execute.",
+    )
+    capture_group = run_parser.add_mutually_exclusive_group()
+    capture_group.add_argument(
+        "--capture-content",
+        dest="capture_content",
+        action="store_true",
+        default=True,
+        help="Enable redacted trace payload capture (default).",
+    )
+    capture_group.add_argument(
+        "--metadata-only",
+        dest="capture_content",
+        action="store_false",
+        help="Disable trace payload capture and enforce metadata-only storage.",
+    )
+
+    render_parser = subparsers.add_parser(
+        "render", help="Render summary.md and report.html from an evaluation directory."
+    )
+    render_parser.add_argument(
+        "--input",
+        type=Path,
+        required=True,
+        help="Evaluation output directory containing report.json and eval_traces.jsonl.",
+    )
+
+    compare_parser = subparsers.add_parser(
+        "compare", help="Compare before/after evaluation directories and emit diffs."
+    )
+    compare_parser.add_argument(
+        "--before",
+        type=Path,
+        required=True,
+        help="Baseline evaluation output directory.",
+    )
+    compare_parser.add_argument(
+        "--after",
+        type=Path,
+        required=True,
+        help="Candidate evaluation output directory.",
+    )
+    compare_parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Output directory for diff.json, diff.md, and diff.html.",
+    )
+    compare_parser.add_argument(
+        "--decision-tsv",
+        type=Path,
+        default=None,
+        help="Optional ry-eval decision.tsv ledger path to append.",
+    )
+    compare_parser.add_argument(
+        "--hypothesis",
+        type=str,
+        default="",
+        help="Optional experiment hypothesis for decision.tsv.",
+    )
+    compare_parser.add_argument(
+        "--change",
+        type=str,
+        default="",
+        help="Optional change summary for decision.tsv.",
+    )
+    compare_parser.add_argument(
+        "--verdict",
+        type=str,
+        default="",
+        help="Optional verdict override for decision.tsv (e.g. kept, reverted).",
+    )
+    compare_parser.add_argument(
+        "--note",
+        type=str,
+        default="",
+        help="Optional note for decision.tsv.",
+    )
+
+    promote_parser = subparsers.add_parser(
+        "promote",
+        help="Archive portable report artifacts to a clean destination without .sqlite3 files.",
+    )
+    promote_parser.add_argument(
+        "--from",
+        dest="source",
+        type=Path,
+        required=True,
+        help="Source evaluation output directory.",
+    )
+    promote_parser.add_argument(
+        "--to",
+        dest="destination",
+        type=Path,
+        required=True,
+        help="Empty or new archive destination directory.",
+    )
+    return parser
+
+
+def _handle_run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """执行 run 子命令并在完成后自动渲染 summary.md 与 report.html。"""
+    case_ids = (
+        [item.strip() for item in args.cases.split(",") if item.strip()]
+        if args.cases
+        else None
+    )
+    try:
+        report = run_evaluation(
+            suite=args.suite,
+            mode=args.mode,
+            output=args.output,
+            repeats=args.repeat,
+            resume=args.resume,
+            variant=args.variant,
+            case_ids=case_ids,
+            capture_content=args.capture_content,
         )
-    return 0 if all(result["status"] == "passed" for result in results) else 1
+        summary_path, html_path = render_directory(args.output)
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+    print(
+        f"Summary: {report.passed_cases}/{report.total_cases} passed, "
+        f"{report.failed_cases} failed, {report.skipped_cases} skipped",
+        flush=True,
+    )
+    print(f"Rendered: {summary_path.name}, {html_path.name}", flush=True)
+    return 0 if report.failed_cases == 0 else 1
+
+
+def _handle_render(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """执行 render 子命令，重新生成 summary.md 与 report.html。"""
+    try:
+        summary_path, html_path = render_directory(args.input)
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+    print(f"Rendered: {summary_path}, {html_path}", flush=True)
+    return 0
+
+
+def _handle_compare(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """执行 compare 子命令，输出成对对比报告并可选追加 decision.tsv。"""
+    try:
+        diff = compare_reports(
+            args.before,
+            args.after,
+            args.output,
+            decision_tsv=args.decision_tsv,
+            hypothesis=args.hypothesis,
+            change=args.change,
+            verdict=args.verdict,
+            note=args.note,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+    print(
+        f"Diff: improved={diff.improved_count}, regressed={diff.regressed_count}, "
+        f"unchanged={diff.unchanged_count}, added={diff.added_count}, removed={diff.removed_count}",
+        flush=True,
+    )
+    return 0
+
+
+def _handle_promote(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """执行 promote 子命令，复制便携评估文件并确保零 SQLite 归档。"""
+    try:
+        copied = promote_directory(args.source, args.destination)
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        parser.error(str(exc))
+    names = ", ".join(path.name for path in copied)
+    print(f"Promoted {len(copied)} files ({names}) to {args.destination}", flush=True)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """解析命令行参数、分派子命令并返回 cp1252 安全的汇总退出码。"""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        return _handle_run(parser, args)
+    if args.command == "render":
+        return _handle_render(parser, args)
+    if args.command == "compare":
+        return _handle_compare(parser, args)
+    if args.command == "promote":
+        return _handle_promote(parser, args)
+    parser.error(f"Unknown command: {args.command}")
+    return 2
 
 
 if __name__ == "__main__":
