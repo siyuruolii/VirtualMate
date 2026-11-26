@@ -150,6 +150,10 @@ async def _run_command(
         env = dict(os.environ)
         for name in ("OPENAI_API_KEY", "BASH_ENV", "ENV"):
             env.pop(name, None)
+        if sys.platform == "win32":
+            creationflags = subprocess.CREATE_NO_WINDOW
+        else:
+            creationflags = 0
         launch = asyncio.create_task(
             asyncio.get_running_loop().subprocess_exec(
                 lambda: output,
@@ -160,9 +164,7 @@ async def _run_command(
                 stderr=subprocess.STDOUT,
                 env=env,
                 start_new_session=job is None,
-                creationflags=subprocess.CREATE_NO_WINDOW
-                if sys.platform == "win32"
-                else 0,
+                creationflags=creationflags,
             )
         )
         try:
