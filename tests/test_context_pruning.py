@@ -695,6 +695,68 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         self.assertEqual(replayed.already_pruned_count, 0)
         self.assertEqual(replayed.pruned_tool_result_count, 0)
 
+    def test_pruning_result_reports_state_transition_and_trigger_source(self) -> None:
+        turn1 = _tool_turn(
+            "s1",
+            tool_text="日志详情：" + "丙" * 900,
+            usage=Usage(input_tokens=1400, output_tokens=40),
+        )
+        turn2 = _tool_turn(
+            "s2",
+            tool_text="第二段短结果",
+        )
+        latest_user = UserMessage(
+            message_id="u-last", content=(TextContent(text="继续分析"),)
+        )
+        history = (*turn1, *turn2, latest_user)
+        policy = ToolResultPruningPolicy(
+            high_watermark_tokens=1100,
+            low_watermark_tokens=600,
+            min_result_chars=500,
+        )
+
+        # Triggered via usage anchor
+        triggered = prune_historical_tool_results(
+            history,
+            base_token_units=200,
+            policy=policy,
+            allow_usage_anchor=True,
+        )
+        self.assertEqual(triggered.newly_pruned_ids, ("t-s1",))
+        self.assertEqual(triggered.trigger_source, "usage_anchor")
+        self.assertGreaterEqual(triggered.effective_trigger_tokens, 1440)
+        self.assertEqual(triggered.high_watermark_tokens, 1100)
+        self.assertEqual(triggered.low_watermark_tokens, 600)
+        self.assertEqual(
+            triggered.before_estimated_tokens, triggered.after_replayed_estimated_tokens
+        )
+        self.assertLess(
+            triggered.after_estimated_tokens, triggered.after_replayed_estimated_tokens
+        )
+        self.assertGreater(triggered.newly_pruned_chars, 700)
+
+        # Replay below high watermark with allow_usage_anchor=False -> estimate fallback
+        replayed = prune_historical_tool_results(
+            history,
+            base_token_units=200,
+            already_pruned_ids=frozenset(triggered.newly_pruned_ids),
+            policy=policy,
+            allow_usage_anchor=False,
+        )
+        self.assertEqual(replayed.trigger_source, "estimate")
+        self.assertEqual(replayed.already_pruned_count, 1)
+        self.assertEqual(replayed.newly_pruned_ids, ())
+        self.assertEqual(replayed.newly_pruned_chars, 0)
+        self.assertGreater(
+            replayed.before_estimated_tokens, replayed.after_replayed_estimated_tokens
+        )
+        self.assertEqual(
+            replayed.after_replayed_estimated_tokens, replayed.after_estimated_tokens
+        )
+        self.assertEqual(
+            replayed.effective_trigger_tokens, replayed.after_estimated_tokens
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@ from typing import Any
 from virtualmate.agent import RunTrace
 from virtualmate.traces import TraceStore, connect_traces
 
-from .models import CheckResult, EvalMode, EvalRoundRecord
+from .models import CheckResult, EvalChatStep, EvalMode, EvalRoundRecord
 
 ROLE_PROMPT = "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。"
 PROBE = "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。"
@@ -549,6 +549,7 @@ class EvalSession:
         """消费桌面推送事件流直至终态，支持流中段停止并在完成后读取 RunTrace。"""
         reply = ""
         tool_calls: list[str] = []
+        chat_steps: list[EvalChatStep] = []
         self.last_tool_calls = tool_calls
         stop_requested = False
 
@@ -566,10 +567,42 @@ class EvalSession:
                     event["type"] == "message_end"
                     and event["message"]["role"] == "assistant"
                 ):
-                    reply = "".join(
+                    msg = event["message"]
+                    step_reply = "".join(
                         block["text"]
-                        for block in event["message"]["content"]
+                        for block in msg["content"]
                         if block["type"] == "text"
+                    )
+                    reply = step_reply
+                    step_tool_calls = tuple(
+                        str(block["name"])
+                        for block in msg["content"]
+                        if block["type"] == "tool_call"
+                    )
+                    usage = msg.get("usage")
+                    in_tok = (
+                        int(usage["input_tokens"])
+                        if isinstance(usage, dict)
+                        and isinstance(usage.get("input_tokens"), int)
+                        else None
+                    )
+                    out_tok = (
+                        int(usage["output_tokens"])
+                        if isinstance(usage, dict)
+                        and isinstance(usage.get("output_tokens"), int)
+                        else None
+                    )
+                    raw_finish = msg.get("finish_reason")
+                    finish_reason = raw_finish if isinstance(raw_finish, str) else None
+                    chat_steps.append(
+                        EvalChatStep(
+                            step_index=len(chat_steps) + 1,
+                            finish_reason=finish_reason,
+                            reply=step_reply,
+                            tool_calls=step_tool_calls,
+                            input_tokens=in_tok,
+                            output_tokens=out_tok,
+                        )
                     )
             if not stop_requested and stop_when is not None and stop_when(update):
                 stop_requested = True
@@ -597,6 +630,7 @@ class EvalSession:
                 peak_context_tokens=extract_peak_context_tokens(trace),
                 input_tokens=trace.input_tokens,
                 output_tokens=trace.output_tokens,
+                steps=tuple(chat_steps),
             )
         )
         return reply, trace

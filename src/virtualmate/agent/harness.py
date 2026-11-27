@@ -163,6 +163,22 @@ async def run_turn(
                 latest_user_text=_latest_user_text(messages),
                 base_token_units=initial_token_units,
                 newly_pruned_tool_result_ids=pruned.newly_pruned_ids,
+                attributes={
+                    "raw_estimated_tokens": pruned.before_estimated_tokens,
+                    "before_estimated_tokens": pruned.after_replayed_estimated_tokens,
+                    "after_estimated_tokens": pruned.after_estimated_tokens,
+                    "delta_tokens": (
+                        pruned.after_estimated_tokens
+                        - pruned.after_replayed_estimated_tokens
+                    ),
+                    "effective_trigger_tokens": pruned.effective_trigger_tokens,
+                    "trigger_source": pruned.trigger_source,
+                    "high_watermark_tokens": pruned.high_watermark_tokens,
+                    "low_watermark_tokens": pruned.low_watermark_tokens,
+                    "replayed_pruned_count": pruned.already_pruned_count,
+                    "newly_pruned_count": len(pruned.newly_pruned_ids),
+                    "newly_pruned_chars": pruned.newly_pruned_chars,
+                },
             )
         )
 

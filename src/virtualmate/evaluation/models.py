@@ -32,6 +32,19 @@ class CheckResult(BaseModel):
     detail: str | None = None
 
 
+class EvalChatStep(BaseModel):
+    """单次 run 内单轮模型交互产生的助手回复、工具调用与用量明细。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    step_index: PositiveInt
+    finish_reason: str | None = None
+    reply: str = ""
+    tool_calls: tuple[str, ...] = ()
+    input_tokens: NonNegativeInt | None = None
+    output_tokens: NonNegativeInt | None = None
+
+
 class EvalRoundRecord(BaseModel):
     """单次试验中某一轮对话或恢复执行的输入、回复、工具及轨迹摘要。"""
 
@@ -49,6 +62,7 @@ class EvalRoundRecord(BaseModel):
     peak_context_tokens: NonNegativeInt | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
+    steps: tuple[EvalChatStep, ...] = ()
 
 
 class TrialResult(BaseModel):

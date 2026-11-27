@@ -324,6 +324,7 @@ class Chat:
                     elapsed_ms=elapsed_ms,
                     saved_message_ids=(),
                     error_type=error_type,
+                    persistence_kind="user_message",
                 ),
             )
             self.record(
@@ -355,6 +356,7 @@ class Chat:
                     ended_at=_advance_utc_iso(started_at, elapsed_ms),
                     elapsed_ms=elapsed_ms,
                     saved_message_ids=(user_entry.message.message_id,),
+                    persistence_kind="user_message",
                 ),
             )
 
@@ -460,6 +462,7 @@ class Chat:
                         elapsed_ms=prune_elapsed_ms,
                         saved_message_ids=(),
                         error_type=prune_error_type,
+                        persistence_kind="tool_result_pruned",
                     ),
                 )
                 pruning_warning = _PRUNE_WRITE_WARNING
@@ -475,6 +478,7 @@ class Chat:
                     ended_at=_advance_utc_iso(prune_started_at, prune_elapsed_ms),
                     elapsed_ms=prune_elapsed_ms,
                     saved_message_ids=fact.newly_pruned_tool_result_ids,
+                    persistence_kind="tool_result_pruned",
                 ),
             )
 
@@ -553,6 +557,7 @@ class Chat:
                                         round_number=current_round,
                                         saved_message_ids=(),
                                         error_type=error_type,
+                                        persistence_kind="messages",
                                     ),
                                 )
                                 save_failed = True
@@ -580,6 +585,7 @@ class Chat:
                                         saved_entry.message.message_id
                                         for saved_entry in entries
                                     ),
+                                    persistence_kind="messages",
                                 ),
                             )
                             saved_message = event.message

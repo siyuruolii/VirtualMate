@@ -648,7 +648,10 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(last_tool.round_number, 8)
         self.assertEqual(last_tool.elapsed_ms, 0.0)
         self.assertEqual(last_tool.error_type, "request_limit")
-        self.assertEqual(last_tool.attributes, {"skipped": True})
+        self.assertEqual(
+            last_tool.attributes,
+            {"skipped": True, "result_chars": len(message_text(results(events)[-1]))},
+        )
 
     async def test_incomplete_and_unexpected_tool_errors_recorded_in_trace(
         self,
@@ -682,7 +685,10 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             span for span in incomplete_trace.spans if span.operation == "execute_tool"
         )
         self.assertEqual(skipped_span.error_type, "incomplete_call")
-        self.assertEqual(skipped_span.attributes, {"skipped": True})
+        self.assertEqual(
+            skipped_span.attributes,
+            {"skipped": True, "result_chars": len("模型未完成工具调用。")},
+        )
 
     async def test_tool_progress_arrives_before_completion_and_round_end(self) -> None:
         release = asyncio.Event()
@@ -752,7 +758,14 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         end = next(event for event in events if event.type == "tool_execution_end")
         self.assertEqual(end.result.details, {"count": 1})
         tool_span = next(s for s in trace.spans if s.operation == "execute_tool")
-        self.assertEqual(tool_span.attributes, {"progress_count": 1})
+        self.assertEqual(tool_span.attributes["progress_count"], 1)
+        self.assertEqual(tool_span.attributes["result_chars"], len("final"))
+        self.assertGreater(int(tool_span.attributes["delta_estimated_tokens"]), 0)  # type: ignore[arg-type]
+        self.assertEqual(
+            int(tool_span.attributes["after_estimated_tokens"])  # type: ignore[arg-type]
+            - int(tool_span.attributes["before_estimated_tokens"]),  # type: ignore[arg-type]
+            int(tool_span.attributes["delta_estimated_tokens"]),  # type: ignore[arg-type]
+        )
 
     async def test_stop_as_tool_returns_keeps_result_and_blocks_next_round(
         self,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from virtualmate.messages import (
     AssistantMessage,
@@ -172,6 +173,9 @@ class ToolResultPruningPolicy:
         )
 
 
+type TriggerTokenSource = Literal["usage_anchor", "estimate"]
+
+
 @dataclass(frozen=True)
 class ToolResultPruningResult:
     """单次运行时上下文回放与增量裁剪的输出副本及统计汇总。"""
@@ -181,6 +185,14 @@ class ToolResultPruningResult:
     newly_pruned_ids: tuple[str, ...] = ()
     pruned_tool_result_count: int = 0
     pruned_chars: int = 0
+    before_estimated_tokens: int = 0
+    after_replayed_estimated_tokens: int = 0
+    after_estimated_tokens: int = 0
+    effective_trigger_tokens: int = 0
+    trigger_source: TriggerTokenSource = "estimate"
+    high_watermark_tokens: int = 0
+    low_watermark_tokens: int = 0
+    newly_pruned_chars: int = 0
 
 
 def _format_allowed_metadata(metadata: Mapping[str, object]) -> tuple[str, ...]:
@@ -239,20 +251,31 @@ def format_pruned_tool_result(message: ToolResultMessage) -> str:
     return f"[{' | '.join(parts)}]"
 
 
-def _resolve_trigger_tokens(
+def _estimate_messages_tokens(
+    messages: Sequence[Message],
+    *,
+    base_token_units: int,
+) -> int:
+    """汇总基础提示词与给定消息序列的校准估算 token 数。"""
+    units = base_token_units + sum(
+        estimate_message_token_units(message) for message in messages
+    )
+    return tokens_from_units(units)
+
+
+def _resolve_trigger_tokens_with_source(
     replayed: Sequence[Message],
     *,
     base_token_units: int,
     allow_usage_anchor: bool = True,
-) -> int:
-    """结合最近有效助手用量锚点与合理性校验区间，计算本轮有效触发 token 数。"""
-    estimated_units = base_token_units + sum(
-        estimate_message_token_units(message) for message in replayed
+) -> tuple[int, TriggerTokenSource]:
+    """结合最近有效助手用量锚点与合理性校验区间，返回有效触发 token 数与来源。"""
+    estimated_tokens = _estimate_messages_tokens(
+        replayed, base_token_units=base_token_units
     )
-    estimated_tokens = tokens_from_units(estimated_units)
 
     if not allow_usage_anchor:
-        return estimated_tokens
+        return estimated_tokens, "estimate"
 
     for index in range(len(replayed) - 1, -1, -1):
         candidate = replayed[index]
@@ -272,10 +295,25 @@ def _resolve_trigger_tokens(
                 + tail_tokens
             )
             if int(estimated_tokens * 0.35) <= anchored <= max(estimated_tokens * 3, 1):
-                return anchored
-            return estimated_tokens
+                return anchored, "usage_anchor"
+            return estimated_tokens, "estimate"
 
-    return estimated_tokens
+    return estimated_tokens, "estimate"
+
+
+def _resolve_trigger_tokens(
+    replayed: Sequence[Message],
+    *,
+    base_token_units: int,
+    allow_usage_anchor: bool = True,
+) -> int:
+    """结合最近有效助手用量锚点与合理性校验区间，计算本轮有效触发 token 数。"""
+    tokens, _ = _resolve_trigger_tokens_with_source(
+        replayed,
+        base_token_units=base_token_units,
+        allow_usage_anchor=allow_usage_anchor,
+    )
+    return tokens
 
 
 def prune_historical_tool_results(
@@ -287,6 +325,9 @@ def prune_historical_tool_results(
     allow_usage_anchor: bool = True,
 ) -> ToolResultPruningResult:
     """单调回放已裁剪工具结果，并在达到高水位时按从旧到新裁剪至低水位。"""
+    before_estimated_tokens = _estimate_messages_tokens(
+        messages, base_token_units=base_token_units
+    )
     replayed: list[Message] = list(messages)
     already_pruned_count = 0
     pruned_tool_result_count = 0
@@ -304,69 +345,74 @@ def prune_historical_tool_results(
                 pruned_tool_result_count += 1
                 pruned_chars += original_chars - len(placeholder)
 
-    trigger_tokens = _resolve_trigger_tokens(
+    after_replayed_estimated_tokens = _estimate_messages_tokens(
+        replayed, base_token_units=base_token_units
+    )
+    trigger_tokens, trigger_source = _resolve_trigger_tokens_with_source(
         replayed,
         base_token_units=base_token_units,
         allow_usage_anchor=allow_usage_anchor,
     )
-    if trigger_tokens < policy.high_watermark_tokens:
-        return ToolResultPruningResult(
-            messages=tuple(replayed),
-            already_pruned_count=already_pruned_count,
-            newly_pruned_ids=(),
-            pruned_tool_result_count=pruned_tool_result_count,
-            pruned_chars=pruned_chars,
-        )
-
     last_user_index: int | None = None
-    for index in range(len(replayed) - 1, -1, -1):
-        if isinstance(replayed[index], UserMessage):
-            last_user_index = index
-            break
+    if trigger_tokens >= policy.high_watermark_tokens:
+        for index in range(len(replayed) - 1, -1, -1):
+            if isinstance(replayed[index], UserMessage):
+                last_user_index = index
+                break
 
-    if last_user_index is None:
-        return ToolResultPruningResult(
-            messages=tuple(replayed),
-            already_pruned_count=already_pruned_count,
-            newly_pruned_ids=(),
-            pruned_tool_result_count=pruned_tool_result_count,
-            pruned_chars=pruned_chars,
-        )
-
-    current_tokens = trigger_tokens
     newly_pruned_ids: list[str] = []
-    for index in range(last_user_index):
-        if current_tokens <= policy.low_watermark_tokens:
-            break
-        msg = replayed[index]
-        if not isinstance(msg, ToolResultMessage):
-            continue
-        if msg.message_id in already_pruned_ids:
-            continue
-        original_chars = estimate_message_chars(msg)
-        if original_chars <= policy.min_result_chars:
-            continue
-        placeholder = format_pruned_tool_result(msg)
-        if len(placeholder) >= original_chars:
-            continue
+    newly_pruned_chars = 0
+    if last_user_index is not None:
+        current_tokens = trigger_tokens
+        for index in range(last_user_index):
+            if current_tokens <= policy.low_watermark_tokens:
+                break
+            msg = replayed[index]
+            if not isinstance(msg, ToolResultMessage):
+                continue
+            if msg.message_id in already_pruned_ids:
+                continue
+            original_chars = estimate_message_chars(msg)
+            if original_chars <= policy.min_result_chars:
+                continue
+            placeholder = format_pruned_tool_result(msg)
+            if len(placeholder) >= original_chars:
+                continue
 
-        old_units = estimate_message_token_units(msg)
-        new_msg = msg.model_copy(update={"content": (TextContent(text=placeholder),)})
-        new_units = estimate_message_token_units(new_msg)
-        replayed[index] = new_msg
+            old_units = estimate_message_token_units(msg)
+            new_msg = msg.model_copy(
+                update={"content": (TextContent(text=placeholder),)}
+            )
+            new_units = estimate_message_token_units(new_msg)
+            replayed[index] = new_msg
 
-        saved_tokens = max(
-            0, tokens_from_units(old_units) - tokens_from_units(new_units)
-        )
-        current_tokens = max(0, current_tokens - saved_tokens)
-        newly_pruned_ids.append(msg.message_id)
-        pruned_tool_result_count += 1
-        pruned_chars += original_chars - len(placeholder)
+            saved_tokens = max(
+                0, tokens_from_units(old_units) - tokens_from_units(new_units)
+            )
+            current_tokens = max(0, current_tokens - saved_tokens)
+            newly_pruned_ids.append(msg.message_id)
+            pruned_tool_result_count += 1
+            char_delta = original_chars - len(placeholder)
+            pruned_chars += char_delta
+            newly_pruned_chars += char_delta
 
+    after_estimated_tokens = (
+        _estimate_messages_tokens(replayed, base_token_units=base_token_units)
+        if newly_pruned_ids
+        else after_replayed_estimated_tokens
+    )
     return ToolResultPruningResult(
         messages=tuple(replayed),
         already_pruned_count=already_pruned_count,
         newly_pruned_ids=tuple(newly_pruned_ids),
         pruned_tool_result_count=pruned_tool_result_count,
         pruned_chars=pruned_chars,
+        before_estimated_tokens=before_estimated_tokens,
+        after_replayed_estimated_tokens=after_replayed_estimated_tokens,
+        after_estimated_tokens=after_estimated_tokens,
+        effective_trigger_tokens=trigger_tokens,
+        trigger_source=trigger_source,
+        high_watermark_tokens=policy.high_watermark_tokens,
+        low_watermark_tokens=policy.low_watermark_tokens,
+        newly_pruned_chars=newly_pruned_chars,
     )
