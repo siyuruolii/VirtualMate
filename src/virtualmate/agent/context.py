@@ -63,12 +63,45 @@ def estimate_message_token_units(message: Message) -> int:
     return total
 
 
+DEFAULT_MODEL_CONTEXT_WINDOW = 64_000
+
+_MODEL_CONTEXT_WINDOW_PREFIXES: tuple[tuple[str, int], ...] = (
+    ("gpt-4.1", 1_000_000),
+    ("gpt-5", 1_000_000),
+    ("gemini-", 1_000_000),
+    ("claude-", 200_000),
+    ("deepseek-", 128_000),
+    ("gpt-4o", 128_000),
+    ("gpt-4-turbo", 128_000),
+    ("o1", 128_000),
+    ("o3", 128_000),
+    ("o4-", 128_000),
+    ("qwen", 128_000),
+    ("gpt-4", 32_000),
+)
+
+
+def resolve_model_context_window(model_name: str | None) -> int:
+    """按规范化后的模型名前缀解析保守上下文窗口，未知或空名称回退默认值。"""
+    if model_name is None:
+        return DEFAULT_MODEL_CONTEXT_WINDOW
+    normalized = model_name.strip().lower()
+    if "/" in normalized:
+        normalized = normalized.rsplit("/", 1)[-1].strip()
+    if not normalized or normalized == "fixture":
+        return DEFAULT_MODEL_CONTEXT_WINDOW
+    for prefix, window_tokens in _MODEL_CONTEXT_WINDOW_PREFIXES:
+        if normalized.startswith(prefix):
+            return window_tokens
+    return DEFAULT_MODEL_CONTEXT_WINDOW
+
+
 @dataclass(frozen=True)
 class ToolResultPruningPolicy:
     """控制历史工具结果按总上下文高/低水位线触发裁剪的策略参数。"""
 
     high_watermark_tokens: int = 32_000
-    low_watermark_tokens: int = 20_000
+    low_watermark_tokens: int = 19_200
     min_result_chars: int = 500
 
     def __post_init__(self) -> None:
@@ -81,6 +114,62 @@ class ToolResultPruningPolicy:
             )
         if self.min_result_chars < 0:
             raise ValueError("min_result_chars 不能为负数。")
+
+    @classmethod
+    def for_context_window(
+        cls,
+        context_window_tokens: int,
+        *,
+        high_ratio: float = 0.50,
+        low_ratio: float = 0.30,
+        max_high_watermark_tokens: int = 128_000,
+        min_result_chars: int = 500,
+    ) -> ToolResultPruningPolicy:
+        """按给定上下文窗口与高低水位比例派生裁剪策略，并对超大窗口封顶后等比缩放。"""
+        if context_window_tokens <= 0:
+            raise ValueError("context_window_tokens 必须大于 0。")
+        if not (0.0 < low_ratio <= high_ratio <= 1.0):
+            raise ValueError("必须满足 0 < low_ratio <= high_ratio <= 1.0。")
+        if max_high_watermark_tokens <= 0:
+            raise ValueError("max_high_watermark_tokens 必须大于 0。")
+        if min_result_chars < 0:
+            raise ValueError("min_result_chars 不能为负数。")
+
+        high = min(
+            max(1, int(context_window_tokens * high_ratio)),
+            max_high_watermark_tokens,
+        )
+        low = min(high, max(0, int(high * (low_ratio / high_ratio))))
+        return cls(
+            high_watermark_tokens=high,
+            low_watermark_tokens=low,
+            min_result_chars=min_result_chars,
+        )
+
+    @classmethod
+    def for_model(
+        cls,
+        model_name: str | None,
+        *,
+        context_window_tokens: int | None = None,
+        high_ratio: float = 0.50,
+        low_ratio: float = 0.30,
+        max_high_watermark_tokens: int = 128_000,
+        min_result_chars: int = 500,
+    ) -> ToolResultPruningPolicy:
+        """基于显式上下文窗口覆盖值或模型名解析出的窗口派生裁剪策略。"""
+        resolved_window = (
+            context_window_tokens
+            if context_window_tokens is not None
+            else resolve_model_context_window(model_name)
+        )
+        return cls.for_context_window(
+            resolved_window,
+            high_ratio=high_ratio,
+            low_ratio=low_ratio,
+            max_high_watermark_tokens=max_high_watermark_tokens,
+            min_result_chars=min_result_chars,
+        )
 
 
 @dataclass(frozen=True)

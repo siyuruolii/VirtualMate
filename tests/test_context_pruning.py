@@ -2,7 +2,9 @@
 
 import unittest
 
+from virtualmate.agent import resolve_model_context_window
 from virtualmate.agent.context import (
+    DEFAULT_MODEL_CONTEXT_WINDOW,
     ToolResultPruningPolicy,
     estimate_message_chars,
     estimate_message_token_units,
@@ -125,7 +127,7 @@ class PruningPolicyAndFormatTest(unittest.TestCase):
                 default.low_watermark_tokens,
                 default.min_result_chars,
             ),
-            (32_000, 20_000, 500),
+            (32_000, 19_200, 500),
         )
         ToolResultPruningPolicy(
             high_watermark_tokens=100, low_watermark_tokens=0, min_result_chars=0
@@ -146,6 +148,154 @@ class PruningPolicyAndFormatTest(unittest.TestCase):
             ToolResultPruningPolicy(
                 high_watermark_tokens=100, low_watermark_tokens=50, min_result_chars=-1
             )
+
+    def test_resolve_model_context_window_and_policy_factories(self) -> None:
+        self.assertEqual(DEFAULT_MODEL_CONTEXT_WINDOW, 64_000)
+
+        cases = (
+            (None, 64_000),
+            ("", 64_000),
+            ("   ", 64_000),
+            ("fixture", 64_000),
+            ("  FIXTURE  ", 64_000),
+            ("unknown-model-v1", 64_000),
+            ("provider/", 64_000),
+            ("gpt-4", 32_000),
+            ("openai/gpt-4-0613", 32_000),
+            ("gpt-4o", 128_000),
+            ("openai/GPT-4o-mini", 128_000),
+            ("gpt-4-turbo-preview", 128_000),
+            ("deepseek-chat", 128_000),
+            ("openrouter/deepseek/deepseek-reasoner", 128_000),
+            ("o1-preview", 128_000),
+            ("o3-mini", 128_000),
+            ("o4-mini", 128_000),
+            ("qwen2.5-72b-instruct", 128_000),
+            ("claude-3-7-sonnet", 200_000),
+            ("anthropic/claude-sonnet-4-5", 200_000),
+            ("gpt-4.1-mini", 1_000_000),
+            ("gpt-5", 1_000_000),
+            ("google/gemini-2.5-pro", 1_000_000),
+        )
+        for model_name, expected_window in cases:
+            with self.subTest(model_name=model_name):
+                self.assertEqual(
+                    resolve_model_context_window(model_name), expected_window
+                )
+
+        # for_context_window scaling and 1M cap
+        self.assertEqual(
+            ToolResultPruningPolicy.for_context_window(32_000),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=16_000,
+                low_watermark_tokens=9_600,
+                min_result_chars=500,
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_context_window(64_000),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=32_000,
+                low_watermark_tokens=19_200,
+                min_result_chars=500,
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_context_window(128_000),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=64_000,
+                low_watermark_tokens=38_400,
+                min_result_chars=500,
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_context_window(200_000),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=100_000,
+                low_watermark_tokens=60_000,
+                min_result_chars=500,
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_context_window(1_000_000),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=128_000,
+                low_watermark_tokens=76_800,
+                min_result_chars=500,
+            ),
+        )
+
+        # for_model resolution and explicit context_window_tokens override
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model("gpt-4"),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=16_000, low_watermark_tokens=9_600
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model(None),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=32_000, low_watermark_tokens=19_200
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model("deepseek-chat"),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=64_000, low_watermark_tokens=38_400
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model("openai/gpt-4o"),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=64_000, low_watermark_tokens=38_400
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model("claude-3-7-sonnet"),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=100_000, low_watermark_tokens=60_000
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model("gemini-2.5-pro"),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=128_000, low_watermark_tokens=76_800
+            ),
+        )
+        self.assertEqual(
+            ToolResultPruningPolicy.for_model(
+                "gemini-2.5-pro",
+                context_window_tokens=40_000,
+                min_result_chars=250,
+            ),
+            ToolResultPruningPolicy(
+                high_watermark_tokens=20_000,
+                low_watermark_tokens=12_000,
+                min_result_chars=250,
+            ),
+        )
+
+        # Invalid arguments
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(0)
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(-100)
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(64_000, low_ratio=0.0)
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(
+                64_000, high_ratio=0.30, low_ratio=0.50
+            )
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(64_000, high_ratio=1.1)
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(
+                64_000, max_high_watermark_tokens=0
+            )
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_context_window(64_000, min_result_chars=-1)
+        with self.assertRaises(ValueError):
+            ToolResultPruningPolicy.for_model("gpt-4o", context_window_tokens=0)
 
     def test_format_pruned_tool_result_omits_empty_metadata_and_uses_allowlist(
         self,
