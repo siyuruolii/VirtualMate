@@ -134,8 +134,12 @@ def assert_context_budget(
     max_total_input_chars: int | None = None,
     max_estimated_input_tokens: int | None = None,
     monotonic_history: bool = False,
+    compaction_applied: bool | None = None,
+    min_pruned_tool_results: int | None = None,
+    max_pruned_tool_results: int | None = None,
+    min_pruned_chars: int | None = None,
 ) -> None:
-    """校验上下文预算边界、字符/估算 token 上限以及多轮 chat 跨度历史递增。"""
+    """校验上下文预算边界、裁剪统计、字符/估算 token 上限以及多轮 chat 跨度历史递增。"""
     budget = trace.context_budget
     if budget is None:
         raise AssertionError("RunTrace.context_budget is missing.")
@@ -177,6 +181,35 @@ def assert_context_budget(
         raise AssertionError(
             f"Expected tool_definitions_chars <= {max_tool_definitions_chars}, "
             f"got {initial_budget.tool_definitions_chars}."
+        )
+    if (
+        compaction_applied is not None
+        and initial_budget.compaction_applied is not compaction_applied
+    ):
+        raise AssertionError(
+            f"Expected compaction_applied == {compaction_applied!r}, "
+            f"got {initial_budget.compaction_applied!r}."
+        )
+    if (
+        min_pruned_tool_results is not None
+        and initial_budget.pruned_tool_result_count < min_pruned_tool_results
+    ):
+        raise AssertionError(
+            f"Expected pruned_tool_result_count >= {min_pruned_tool_results}, "
+            f"got {initial_budget.pruned_tool_result_count}."
+        )
+    if (
+        max_pruned_tool_results is not None
+        and initial_budget.pruned_tool_result_count > max_pruned_tool_results
+    ):
+        raise AssertionError(
+            f"Expected pruned_tool_result_count <= {max_pruned_tool_results}, "
+            f"got {initial_budget.pruned_tool_result_count}."
+        )
+    if min_pruned_chars is not None and initial_budget.pruned_chars < min_pruned_chars:
+        raise AssertionError(
+            f"Expected pruned_chars >= {min_pruned_chars}, "
+            f"got {initial_budget.pruned_chars}."
         )
 
     all_budgets = [

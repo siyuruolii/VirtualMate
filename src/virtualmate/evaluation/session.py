@@ -214,7 +214,10 @@ class ControlledFixtureServer:
         async def start_server() -> None:
             """绑定 127.0.0.1:0 并记录实际分配端口。"""
             self._server = await asyncio.start_server(
-                self._handle_client, "127.0.0.1", 0
+                self._handle_client,
+                "127.0.0.1",
+                0,
+                limit=16 * 1024 * 1024,
             )
             sockets = self._server.sockets
             assert sockets
@@ -507,6 +510,11 @@ class EvalSession:
         result: dict[str, Any] = self.call(
             "roles.update", role_id=role_id, name=name, soul=soul, **kwargs
         )
+        return result
+
+    def messages(self, role_id: str) -> list[dict[str, Any]]:
+        """通过桌面协议读取指定角色的完整原始消息记录列表。"""
+        result: list[dict[str, Any]] = self.call("messages.list", role_id=role_id)
         return result
 
     def _load_run_trace(self, run_id: str) -> RunTrace:

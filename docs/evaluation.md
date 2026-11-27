@@ -16,7 +16,7 @@ uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url ht
 
 ## 每轮对话的运行轨迹
 
-每次对话运行在独立本地数据库 `<data_dir>/traces.sqlite3`（WAL 模式，`TRACE_SCHEMA_VERSION = 1`）中生成一条结构化 `RunTrace`，与业务库 `virtualmate-v3.sqlite3` 物理隔离。单次运行以 `invoke_agent` 为根跨度，按实际顺序记录 `user_persistence`、`context`、`chat`、`execute_tool` 与 `persistence` 子跨度，关联实际选中的 `message_ids` 与 `memory_ids`、各阶段耗时、`ttft_ms`、模型与 token 用量、逐轮 `ContextBudget` 数值以及工具错误分类 `error_type`。架构与生命周期细节见[架构指南](architecture.md#独立运行轨迹与隐私边界)与 [ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md)。
+每次对话运行在独立本地数据库 `<data_dir>/traces.sqlite3`（WAL 模式，`TRACE_SCHEMA_VERSION = 1`）中生成一条结构化 `RunTrace`，与业务库 `virtualmate-v4.sqlite3` 物理隔离。单次运行以 `invoke_agent` 为根跨度，按实际顺序记录 `user_persistence`、`context`、`chat`、`execute_tool` 与 `persistence` 子跨度，关联实际选中的 `message_ids` 与 `memory_ids`、各阶段耗时、`ttft_ms`、模型与 token 用量、逐轮 `ContextBudget` 数值（含 `pruned_tool_result_count` 与 `pruned_chars`）以及工具错误分类 `error_type`。架构与生命周期细节见[架构指南](architecture.md#独立运行轨迹与隐私边界)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md) 与 [ADR 0010](adr/0010-unified-conversation-entries.md)。
 
 日常运行（桌面端与 `smoke.py`）默认 `capture_content=False`，严格仅保存元数据，禁止任何正文或工具载荷落盘。仅在使用合成或脱敏数据的评估运行，或本机显式设置 `VIRTUALMATE_TRACE_CAPTURE_CONTENT=1` 时，才按“先脱敏再截断”规则捕获 `SpanPayload` 预览。本机排错可使用 `python -m virtualmate.traces inspect --db <path>` 或 `export --db <path> --output <out.jsonl>`。
 
@@ -53,7 +53,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 ### 子命令与常用参数
 
 - **`run`**：
-  - `--suite {memory|role|tool-loop|all}`（默认 `all`），也可用 `--cases id1,id2` 指定子集。
+  - `--suite {memory|role|tool-loop|context|all}`（默认 `all`），也可用 `--cases id1,id2` 指定子集。
   - `--mode {fixture|real}`（必填）：`fixture` 运行离线受控/替代模型回归；`real` 调用真实模型（需设置 `OPENAI_API_KEY`，可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`）。
   - `--output <dir>`（必填）：输出目录必须不存在或为空（携带 `--resume` 时除外）。
   - `--repeat N`（默认 `1`）：每个案例重复执行 $N$ 次，汇总 `pass_rate`、无偏估计 `pass@k`（汇报 $k=1$ 与 $k=N$）、连续可靠性 `pass^k`（汇报 $k=1$ 与 $k=N$）、`all_passed`、`elapsed_ms` / `input_tokens` / `output_tokens` / `round_count` 的中位数/极值/极差（$N \ge 4$ 时含四分位距 `iqr`），以及 `error_count`、`cancelled_count`、`max_requests_count`、`tool_error_count`。
@@ -70,11 +70,11 @@ uv run --locked python -m virtualmate.evaluation promote `
 | --- | --- | --- |
 | 便携产物（可 `promote` 至 `docs/evaluations/results/`） | `report.json`、`eval_traces.jsonl`、`summary.md`、`report.html` | 汇总指标、去重后的结构化 `RunTrace` 索引、Markdown 摘要与零 CDN 单文件交互瀑布图 HTML；仅这些文件允许晋升入版本库。 |
 | 对比与实验台账（本地 `.scratch/eval/`） | `diff.json`、`diff.md`、`diff.html`、`.scratch/eval/decision.tsv` | 成对对比结果、零外部依赖对照 HTML 与调优决策台账。 |
-| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`state/trials/<case_id>__trial-<k>.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v3.sqlite3`、可选 `workspace/`） | 仅用于断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
+| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`state/trials/<case_id>__trial-<k>.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v4.sqlite3`、可选 `workspace/`） | 仅用于断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
 
 ## 现行评估套件与案例
 
-评估套件定义位于 `src/virtualmate/evaluation/suites/`，共 3 个套件、12 个案例（均接入 `assert_span_tree_valid` 及 `--metadata-only` 下的 `assert_metadata_only` 全表零泄露检查）。
+评估套件定义位于 `src/virtualmate/evaluation/suites/`，共 4 个套件、14 个案例（均接入 `assert_span_tree_valid` 及 `--metadata-only` 下的 `assert_metadata_only` 全表零泄露检查）。
 
 ### 1. 手动记忆套件 `memory`（`manual-memory/v4`，5 例）
 
@@ -109,6 +109,15 @@ uv run --locked python -m virtualmate.evaluation promote `
 | `tool-error-and-recovery` | `fixture`、`real` | `fixture` 下通过 `ControlledFixtureServer` 同轮注入未注册工具（`denied`，含凭据参数脱敏断言）、非法参数（`invalid_args`）与越界路径（`tool_error`），第 2 轮成功恢复；`real` 下读取不存在文件并校验 `tool_error` 与如实结束。 |
 | `tool-cancellation-and-cap` | `fixture`（`real` 模式记为 `skipped`） | 第一部分通过 `ControlledFixtureServer`（`hold_cancel=True`）配合 `send_and_stop` 在工具轮后流中段取消，校验 `status="cancelled"`、`stop_reason="cancelled"`、未执行调用记 `skipped=True` 与 `error_type="interrupted"`，再用 `continue_run`（`trigger="continue"`）续接完成；第二部分脚本化 8 轮工具调用，校验 `round_count == 8`、第 8 轮调用记 `skipped=True` 与 `error_type="request_limit"`、整次运行 `status="error"`、`stop_reason="max_requests"` 且绝无第 9 次请求。 |
 
+### 4. 长对话上下文管理套件 `context`（`context/v1`，2 例）
+
+全部开启 `needs_workspace=True`，验证模型自适应高/低水位历史工具结果裁剪、占位元数据保留、重启单调重放与完整用户历史不变量（设计见[历史工具结果裁剪设计](design/tool-result-pruning.md)）：
+
+| 案例 ID | 支持模式 | 验证重点 |
+| --- | --- | --- |
+| `tool-pruning-below-watermark` | `fixture`、`real` | 多轮读取中等体积项目笔记且远低于高水位线，验证全程 `compaction_applied=False`、`pruned_tool_result_count=0`，第 3 轮模型请求中首轮工具输出原文完整保留。 |
+| `tool-pruning-watermark-reclaim` | `fixture`、`real` | 多轮调用 `get_local_time` 与 `read` 读入 3 份约 12,000 中文字符日志跨过 32K 高水位，验证从旧到新裁剪至 19.2K 低水位、结构化元数据占位与短结果/当前批保护、后端重启后 UI `messages.list` 完整保留原文且模型上下文单调重放并保持滞回带零误裁。 |
+
 真实模型运行后均应结合 `summary.md` / `report.html` 的人工评审清单抽样复核角色口吻与工具协同效果。可复现的失败经脱敏后加入回归集，记录方式见[工程协作与记录](engineering-workflow.md)。
 
 - 当前新体系真实模型基线：[2026-11-26-trace-eval-real-v1](evaluations/results/2026-11-26-trace-eval-real-v1/summary.md)（`deepseek-chat` / `deepseek-flash`，`memory` 5/5、`role` 4/4、`tool-loop` 2/2 通过、`tool-cancellation-and-cap` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-26-trace-eval-real-v1/report.html)；同期 `smoke.py` `role-chat/v3` 默认零正文与 `--capture-content` 双模式实测通过）。
@@ -129,4 +138,4 @@ uv run --locked python -m virtualmate.evaluation promote `
 
 ## 长对话上下文压缩
 
-先跑通并保留评估基线。当前 `RunTrace` 与 `context`/`chat` 跨度已逐轮记录 `ContextBudget`（含 `compaction_applied`、`dropped_message_count` 及输入字符/token 估算），`TraceSpan` 也已预留通用 `parent_span_id` 承接嵌套步骤。进入压缩专题时，共同定义必须保留的信息，调研候选方案并用同一批长对话案例与 `evaluation compare` 比较基线和改版的关键事实保留率、输入 token 与延迟，报告逐例退化、对应 trace 及后续调整结果。
+首版历史工具结果高/低水位裁剪与统一只增 `conversation_entries` 事实流（[ADR 0010](adr/0010-unified-conversation-entries.md)）已接入 `ContextBudget`（`compaction_applied`、`pruned_tool_result_count`、`pruned_chars`）与 `context/v1` 评估套件。后续引入 LLM 滚动摘要压缩（`CompactionEntry`）或调整水位策略时，继续先跑改造前基线，再用同一批 `context/v1` 及扩展长对话案例配合 `evaluation compare` 比较关键事实保留率、输入 token、峰值上下文与延迟，报告逐例退化、对应 trace 及决策记录。
