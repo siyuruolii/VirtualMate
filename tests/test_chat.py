@@ -85,8 +85,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             ):
                 if reject_save:
                     connection.executescript("""
-                        CREATE TRIGGER reject_assistant BEFORE INSERT ON message_entries
-                        WHEN json_extract(NEW.message, '$.role') = 'assistant'
+                        CREATE TRIGGER reject_assistant BEFORE INSERT ON conversation_entries
+                        WHEN NEW.kind = 'message' AND json_extract(NEW.payload, '$.role') = 'assistant'
                         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;
                     """)
                 roles = Roles(connection)
@@ -173,8 +173,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             closing(connect(Path(directory) / "chat.sqlite3")) as connection,
         ):
             connection.executescript("""
-                CREATE TRIGGER reject_tool_result BEFORE INSERT ON message_entries
-                WHEN json_extract(NEW.message, '$.role') = 'tool'
+                CREATE TRIGGER reject_tool_result BEFORE INSERT ON conversation_entries
+                WHEN NEW.kind = 'message' AND json_extract(NEW.payload, '$.role') = 'tool'
                 BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;
             """)
             roles = Roles(connection)
@@ -533,9 +533,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 0,
             )
             self.assertEqual(
-                connection.execute("SELECT COUNT(*) FROM message_entries").fetchone()[
-                    0
-                ],
+                connection.execute(
+                    "SELECT COUNT(*) FROM conversation_entries"
+                ).fetchone()[0],
                 0,
             )
             self.assertEqual(
