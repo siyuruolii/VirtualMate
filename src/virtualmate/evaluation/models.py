@@ -45,6 +45,8 @@ class EvalRoundRecord(BaseModel):
     stop_reason: StopReason
     tool_calls: tuple[str, ...] = ()
     elapsed_ms: NonNegativeFloat = 0.0
+    ttft_ms: NonNegativeFloat | None = None
+    peak_context_tokens: NonNegativeInt | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
 
@@ -62,6 +64,8 @@ class TrialResult(BaseModel):
     checks: tuple[CheckResult, ...] = ()
     error: str | None = None
     elapsed_ms: NonNegativeFloat = 0.0
+    ttft_ms: NonNegativeFloat | None = None
+    peak_context_tokens: NonNegativeInt | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
     round_count: NonNegativeInt = 0
@@ -103,6 +107,8 @@ class CaseSummary(BaseModel):
     pass_pow_k: dict[str, float]
     all_passed: bool
     elapsed_ms: DistributionStats | None = None
+    ttft_ms: DistributionStats | None = None
+    peak_context_tokens: DistributionStats | None = None
     input_tokens: DistributionStats | None = None
     output_tokens: DistributionStats | None = None
     round_count: DistributionStats | None = None
@@ -185,6 +191,12 @@ class CaseDiff(BaseModel):
     before_median_elapsed_ms: float | None = None
     after_median_elapsed_ms: float | None = None
     elapsed_ms_delta: float | None = None
+    before_median_ttft_ms: float | None = None
+    after_median_ttft_ms: float | None = None
+    ttft_ms_delta: float | None = None
+    before_median_peak_context_tokens: float | None = None
+    after_median_peak_context_tokens: float | None = None
+    peak_context_tokens_delta: float | None = None
     before_median_input_tokens: float | None = None
     after_median_input_tokens: float | None = None
     input_tokens_delta: float | None = None

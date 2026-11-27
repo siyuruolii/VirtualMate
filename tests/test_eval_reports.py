@@ -19,6 +19,7 @@ from virtualmate.agent import (
     TraceSpan,
 )
 from virtualmate.evaluation.__main__ import main as cli_main
+from virtualmate.evaluation.assertions import assert_context_budget
 from virtualmate.evaluation.compare import DECISION_TSV_HEADER, compare_reports
 from virtualmate.evaluation.models import (
     CaseSummary,
@@ -39,6 +40,12 @@ from virtualmate.evaluation.render import (
     render_directory,
     render_report_html,
     render_summary_markdown,
+)
+from virtualmate.evaluation.runner import _summarize_case
+from virtualmate.evaluation.session import (
+    EvalCase,
+    extract_peak_context_tokens,
+    extract_run_ttft_ms,
 )
 
 
@@ -178,6 +185,8 @@ def _make_case_summary(
     passed_count: int = 2,
     repeats: int = 2,
     elapsed_median: float = 220.0,
+    ttft_median: float | None = None,
+    peak_context_median: float | None = None,
     input_tokens_median: float = 120.0,
     output_tokens_median: float = 35.0,
     tool_error_count: int = 0,
@@ -206,6 +215,26 @@ def _make_case_summary(
             min=elapsed_median - 10.0,
             max=elapsed_median + 10.0,
             spread=20.0,
+        ),
+        ttft_ms=(
+            None
+            if ttft_median is None
+            else DistributionStats(
+                median=ttft_median,
+                min=ttft_median,
+                max=ttft_median,
+                spread=0.0,
+            )
+        ),
+        peak_context_tokens=(
+            None
+            if peak_context_median is None
+            else DistributionStats(
+                median=peak_context_median,
+                min=peak_context_median,
+                max=peak_context_median,
+                spread=0.0,
+            )
         ),
         input_tokens=DistributionStats(
             median=input_tokens_median,
@@ -810,3 +839,143 @@ class EvalReportsTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertTrue((out / "summary.md").is_file())
             self.assertTrue((out / "report.html").is_file())
+
+    def test_ttft_and_context_budget_guardrails_and_compare_regression(self) -> None:
+        base_trace = _make_trace(run_id="c" * 32)
+        round2_budget = _make_budget(history_count=6)
+        bloated_trace = base_trace.model_copy(
+            update={
+                "spans": (
+                    *base_trace.spans,
+                    TraceSpan(
+                        span_id=f"{'c' * 8}00000005",
+                        parent_span_id=base_trace.spans[0].span_id,
+                        sequence=4,
+                        operation="chat",
+                        name="chat",
+                        status="ok",
+                        round_number=2,
+                        started_at="2026-11-26T10:00:00.120000Z",
+                        ended_at="2026-11-26T10:00:00.210000Z",
+                        elapsed_ms=90.0,
+                        ttft_ms=140.0,
+                        model="fixture",
+                        finish_reason="stop",
+                        context_budget=round2_budget,
+                    ),
+                )
+            }
+        )
+
+        self.assertEqual(extract_run_ttft_ms(bloated_trace), 86.25)
+        self.assertEqual(extract_peak_context_tokens(bloated_trace), 135)
+        assert_context_budget(
+            bloated_trace,
+            max_instructions_chars=120,
+            max_tool_definitions_chars=180,
+            max_total_input_chars=540,
+            max_estimated_input_tokens=135,
+        )
+        with self.assertRaises(AssertionError):
+            assert_context_budget(bloated_trace, max_estimated_input_tokens=120)
+        with self.assertRaises(AssertionError):
+            assert_context_budget(bloated_trace, max_instructions_chars=100)
+
+        dummy_case = EvalCase(
+            id="case-perf",
+            suite="tool-loop",
+            description="Perf guardrail check",
+            run=lambda _s: None,
+        )
+        summary = _summarize_case(
+            dummy_case,
+            (
+                TrialResult(
+                    case_id="case-perf",
+                    suite="tool-loop",
+                    repeat_index=1,
+                    status="passed",
+                    passed=True,
+                    ttft_ms=200.0,
+                    peak_context_tokens=100,
+                    elapsed_ms=400.0,
+                ),
+                TrialResult(
+                    case_id="case-perf",
+                    suite="tool-loop",
+                    repeat_index=2,
+                    status="passed",
+                    passed=True,
+                    ttft_ms=240.0,
+                    peak_context_tokens=140,
+                    elapsed_ms=440.0,
+                ),
+            ),
+            2,
+        )
+        self.assertIsNotNone(summary.ttft_ms)
+        self.assertIsNotNone(summary.peak_context_tokens)
+        assert summary.ttft_ms is not None and summary.peak_context_tokens is not None
+        self.assertEqual(summary.ttft_ms.median, 220.0)
+        self.assertEqual(summary.peak_context_tokens.median, 120.0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before_dir = root / "before"
+            after_dir = root / "after"
+            diff_dir = root / "diff"
+            before_case = _make_case_summary(
+                case_id="case-perf",
+                ttft_median=200.0,
+                peak_context_median=120.0,
+            )
+            after_case = _make_case_summary(
+                case_id="case-perf",
+                ttft_median=420.0,
+                peak_context_median=210.0,
+            )
+            _write_eval_dir(
+                before_dir,
+                _make_report(variant="base", cases=(before_case,)),
+                (),
+            )
+            _write_eval_dir(
+                after_dir,
+                _make_report(variant="cand", cases=(after_case,)),
+                (),
+            )
+
+            diff = compare_reports(before_dir, after_dir, diff_dir)
+            self.assertEqual(diff.regressed_count, 1)
+            case_diff = diff.cases[0]
+            self.assertEqual(case_diff.classification, "regressed")
+            self.assertEqual(case_diff.ttft_ms_delta, 220.0)
+            self.assertEqual(case_diff.peak_context_tokens_delta, 90.0)
+            self.assertTrue(
+                any("ttft regressed" in reason for reason in case_diff.reasons)
+            )
+            self.assertTrue(
+                any(
+                    "peak_context_tokens regressed" in reason
+                    for reason in case_diff.reasons
+                )
+            )
+            summary_md = render_summary_markdown(
+                _make_report(variant="cand", cases=(after_case,)), ()
+            )
+            self.assertIn("ttft_ms (med/min..max/spread)", summary_md)
+            self.assertIn("peak_ctx_tokens (med/min..max/spread)", summary_md)
+            diff_md = (diff_dir / "diff.md").read_text(encoding="utf-8")
+            self.assertIn("ttft_ms_delta", diff_md)
+            self.assertIn("peak_ctx_delta", diff_md)
+
+    def test_existing_promoted_report_remains_backward_compatible(self) -> None:
+        promoted = Path(
+            "docs/evaluations/results/2026-11-26-trace-eval-real-v1/report.json"
+        )
+        if not promoted.is_file():
+            self.skipTest("Promoted real-v1 report not present.")
+        parsed = EvalReport.model_validate_json(promoted.read_text(encoding="utf-8"))
+        self.assertEqual(parsed.passed_cases, 11)
+        self.assertIsNone(parsed.cases[0].ttft_ms)
+        self.assertIsNone(parsed.cases[0].peak_context_tokens)

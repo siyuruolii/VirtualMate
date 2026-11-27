@@ -26,8 +26,12 @@ DECISION_TSV_HEADER = (
 
 _LATENCY_RATIO_THRESHOLD = 0.25
 _LATENCY_ABS_THRESHOLD_MS = 250.0
+_TTFT_RATIO_THRESHOLD = 0.25
+_TTFT_ABS_THRESHOLD_MS = 150.0
 _TOKEN_RATIO_THRESHOLD = 0.20
 _TOKEN_ABS_THRESHOLD = 50.0
+_CONTEXT_TOKENS_RATIO_THRESHOLD = 0.20
+_CONTEXT_TOKENS_ABS_THRESHOLD = 50.0
 
 
 def _median_value(stats: DistributionStats | None) -> float | None:
@@ -76,6 +80,43 @@ def _is_significant_decrease(
     return (delta / baseline) >= ratio_threshold
 
 
+def _record_metric_shift(
+    label: str,
+    before: float | None,
+    after: float | None,
+    *,
+    ratio_threshold: float,
+    abs_threshold: float,
+    unit: str,
+    precision: int,
+    reg_reasons: list[str],
+    imp_reasons: list[str],
+) -> None:
+    """判定单个数值指标是否发生显著退化或改善，并追加到原因列表。"""
+    if _is_significant_increase(
+        before,
+        after,
+        ratio_threshold=ratio_threshold,
+        abs_threshold=abs_threshold,
+    ):
+        assert before is not None and after is not None
+        suffix = f" {unit}" if unit else ""
+        reg_reasons.append(
+            f"{label} regressed ({before:.{precision}f} -> {after:.{precision}f}{suffix})"
+        )
+    elif _is_significant_decrease(
+        before,
+        after,
+        ratio_threshold=ratio_threshold,
+        abs_threshold=abs_threshold,
+    ):
+        assert before is not None and after is not None
+        suffix = f" {unit}" if unit else ""
+        imp_reasons.append(
+            f"{label} improved ({before:.{precision}f} -> {after:.{precision}f}{suffix})"
+        )
+
+
 def _diff_single_case(
     before_case: CaseSummary | None,
     after_case: CaseSummary | None,
@@ -90,6 +131,10 @@ def _diff_single_case(
             after_status=after_case.status,
             after_pass_rate=after_case.pass_rate,
             after_median_elapsed_ms=_median_value(after_case.elapsed_ms),
+            after_median_ttft_ms=_median_value(after_case.ttft_ms),
+            after_median_peak_context_tokens=_median_value(
+                after_case.peak_context_tokens
+            ),
             after_median_input_tokens=_median_value(after_case.input_tokens),
             after_median_output_tokens=_median_value(after_case.output_tokens),
             after_tool_error_count=after_case.tool_error_count,
@@ -107,6 +152,10 @@ def _diff_single_case(
             before_status=before_case.status,
             before_pass_rate=before_case.pass_rate,
             before_median_elapsed_ms=_median_value(before_case.elapsed_ms),
+            before_median_ttft_ms=_median_value(before_case.ttft_ms),
+            before_median_peak_context_tokens=_median_value(
+                before_case.peak_context_tokens
+            ),
             before_median_input_tokens=_median_value(before_case.input_tokens),
             before_median_output_tokens=_median_value(before_case.output_tokens),
             before_tool_error_count=before_case.tool_error_count,
@@ -118,6 +167,10 @@ def _diff_single_case(
 
     before_lat = _median_value(before_case.elapsed_ms)
     after_lat = _median_value(after_case.elapsed_ms)
+    before_ttft = _median_value(before_case.ttft_ms)
+    after_ttft = _median_value(after_case.ttft_ms)
+    before_peak_ctx = _median_value(before_case.peak_context_tokens)
+    after_peak_ctx = _median_value(after_case.peak_context_tokens)
     before_in_tok = _median_value(before_case.input_tokens)
     after_in_tok = _median_value(after_case.input_tokens)
     before_out_tok = _median_value(before_case.output_tokens)
@@ -125,6 +178,8 @@ def _diff_single_case(
 
     pass_rate_delta = after_case.pass_rate - before_case.pass_rate
     lat_delta = _delta_value(before_lat, after_lat)
+    ttft_delta = _delta_value(before_ttft, after_ttft)
+    peak_ctx_delta = _delta_value(before_peak_ctx, after_peak_ctx)
     in_tok_delta = _delta_value(before_in_tok, after_in_tok)
     out_tok_delta = _delta_value(before_out_tok, after_out_tok)
     tool_error_delta = after_case.tool_error_count - before_case.tool_error_count
@@ -165,59 +220,63 @@ def _diff_single_case(
             f"max_requests_count decreased ({before_case.max_requests_count} -> {after_case.max_requests_count})"
         )
 
-    if _is_significant_increase(
-        before_lat,
-        after_lat,
-        ratio_threshold=_LATENCY_RATIO_THRESHOLD,
-        abs_threshold=_LATENCY_ABS_THRESHOLD_MS,
+    for label, b_val, a_val, ratio_th, abs_th, unit, prec in (
+        (
+            "latency",
+            before_lat,
+            after_lat,
+            _LATENCY_RATIO_THRESHOLD,
+            _LATENCY_ABS_THRESHOLD_MS,
+            "ms",
+            1,
+        ),
+        (
+            "ttft",
+            before_ttft,
+            after_ttft,
+            _TTFT_RATIO_THRESHOLD,
+            _TTFT_ABS_THRESHOLD_MS,
+            "ms",
+            1,
+        ),
+        (
+            "input_tokens",
+            before_in_tok,
+            after_in_tok,
+            _TOKEN_RATIO_THRESHOLD,
+            _TOKEN_ABS_THRESHOLD,
+            "",
+            0,
+        ),
+        (
+            "output_tokens",
+            before_out_tok,
+            after_out_tok,
+            _TOKEN_RATIO_THRESHOLD,
+            _TOKEN_ABS_THRESHOLD,
+            "",
+            0,
+        ),
+        (
+            "peak_context_tokens",
+            before_peak_ctx,
+            after_peak_ctx,
+            _CONTEXT_TOKENS_RATIO_THRESHOLD,
+            _CONTEXT_TOKENS_ABS_THRESHOLD,
+            "",
+            0,
+        ),
     ):
-        reg_reasons.append(
-            f"latency regressed ({before_lat:.1f} -> {after_lat:.1f} ms)"
-        )
-    elif _is_significant_decrease(
-        before_lat,
-        after_lat,
-        ratio_threshold=_LATENCY_RATIO_THRESHOLD,
-        abs_threshold=_LATENCY_ABS_THRESHOLD_MS,
-    ):
-        imp_reasons.append(f"latency improved ({before_lat:.1f} -> {after_lat:.1f} ms)")
-
-    if _is_significant_increase(
-        before_in_tok,
-        after_in_tok,
-        ratio_threshold=_TOKEN_RATIO_THRESHOLD,
-        abs_threshold=_TOKEN_ABS_THRESHOLD,
-    ):
-        reg_reasons.append(
-            f"input_tokens regressed ({before_in_tok:.0f} -> {after_in_tok:.0f})"
-        )
-    elif _is_significant_decrease(
-        before_in_tok,
-        after_in_tok,
-        ratio_threshold=_TOKEN_RATIO_THRESHOLD,
-        abs_threshold=_TOKEN_ABS_THRESHOLD,
-    ):
-        imp_reasons.append(
-            f"input_tokens improved ({before_in_tok:.0f} -> {after_in_tok:.0f})"
-        )
-
-    if _is_significant_increase(
-        before_out_tok,
-        after_out_tok,
-        ratio_threshold=_TOKEN_RATIO_THRESHOLD,
-        abs_threshold=_TOKEN_ABS_THRESHOLD,
-    ):
-        reg_reasons.append(
-            f"output_tokens regressed ({before_out_tok:.0f} -> {after_out_tok:.0f})"
-        )
-    elif _is_significant_decrease(
-        before_out_tok,
-        after_out_tok,
-        ratio_threshold=_TOKEN_RATIO_THRESHOLD,
-        abs_threshold=_TOKEN_ABS_THRESHOLD,
-    ):
-        imp_reasons.append(
-            f"output_tokens improved ({before_out_tok:.0f} -> {after_out_tok:.0f})"
+        _record_metric_shift(
+            label,
+            b_val,
+            a_val,
+            ratio_threshold=ratio_th,
+            abs_threshold=abs_th,
+            unit=unit,
+            precision=prec,
+            reg_reasons=reg_reasons,
+            imp_reasons=imp_reasons,
         )
 
     classification: DiffClassification
@@ -249,6 +308,12 @@ def _diff_single_case(
         before_median_elapsed_ms=before_lat,
         after_median_elapsed_ms=after_lat,
         elapsed_ms_delta=lat_delta,
+        before_median_ttft_ms=before_ttft,
+        after_median_ttft_ms=after_ttft,
+        ttft_ms_delta=ttft_delta,
+        before_median_peak_context_tokens=before_peak_ctx,
+        after_median_peak_context_tokens=after_peak_ctx,
+        peak_context_tokens_delta=peak_ctx_delta,
         before_median_input_tokens=before_in_tok,
         after_median_input_tokens=after_in_tok,
         input_tokens_delta=in_tok_delta,
@@ -336,18 +401,27 @@ def render_diff_markdown(diff: DiffReport) -> str:
         "",
         (
             "| case_id | suite | classification | before -> after | pass_rate_delta "
-            "| elapsed_ms_delta | input_tokens_delta | tool_error_delta | reasons |"
+            "| elapsed_ms_delta | ttft_ms_delta | input_tokens_delta "
+            "| peak_ctx_delta | tool_error_delta | reasons |"
         ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for case in diff.cases:
         lat_str = (
             "-" if case.elapsed_ms_delta is None else f"{case.elapsed_ms_delta:+.1f} ms"
         )
+        ttft_str = (
+            "-" if case.ttft_ms_delta is None else f"{case.ttft_ms_delta:+.1f} ms"
+        )
         tok_str = (
             "-"
             if case.input_tokens_delta is None
             else f"{case.input_tokens_delta:+.0f}"
+        )
+        ctx_str = (
+            "-"
+            if case.peak_context_tokens_delta is None
+            else f"{case.peak_context_tokens_delta:+.0f}"
         )
         pass_delta_str = (
             "-" if case.pass_rate_delta is None else f"{case.pass_rate_delta:+.1%}"
@@ -361,7 +435,9 @@ def render_diff_markdown(diff: DiffReport) -> str:
             f"| {md_cell(status_pair)} "
             f"| {md_cell(pass_delta_str)} "
             f"| {md_cell(lat_str)} "
+            f"| {md_cell(ttft_str)} "
             f"| {md_cell(tok_str)} "
+            f"| {md_cell(ctx_str)} "
             f"| {case.tool_error_delta:+d} "
             f"| {md_cell(reasons_text)} |"
         )

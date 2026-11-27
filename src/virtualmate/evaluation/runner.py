@@ -27,7 +27,12 @@ from .models import (
     RunMeta,
     TrialResult,
 )
-from .session import EvalCase, EvalSession
+from .session import (
+    EvalCase,
+    EvalSession,
+    extract_peak_context_tokens,
+    extract_trace_ttft_values,
+)
 from .suites import SUITE_VERSIONS, get_cases
 
 
@@ -256,6 +261,14 @@ def _summarize_case(
         for trial in active_trials
         if trial.output_tokens is not None
     ]
+    ttft_values = [
+        trial.ttft_ms for trial in active_trials if trial.ttft_ms is not None
+    ]
+    peak_context_tokens = [
+        trial.peak_context_tokens
+        for trial in active_trials
+        if trial.peak_context_tokens is not None
+    ]
 
     status: CaseStatus = "passed" if all_passed else "failed"
     return CaseSummary(
@@ -271,6 +284,8 @@ def _summarize_case(
         pass_pow_k=pass_pow_k,
         all_passed=all_passed,
         elapsed_ms=compute_distribution([trial.elapsed_ms for trial in active_trials]),
+        ttft_ms=compute_distribution(ttft_values),
+        peak_context_tokens=compute_distribution(peak_context_tokens),
         input_tokens=compute_distribution(input_tokens),
         output_tokens=compute_distribution(output_tokens),
         round_count=compute_distribution(
@@ -388,6 +403,14 @@ def _run_single_trial(
     out_tokens = [
         trace.output_tokens for trace in traces if trace.output_tokens is not None
     ]
+    ttft_values = [
+        value for trace in traces for value in extract_trace_ttft_values(trace)
+    ]
+    peak_context_values = [
+        peak
+        for trace in traces
+        if (peak := extract_peak_context_tokens(trace)) is not None
+    ]
 
     trial = TrialResult(
         case_id=case.id,
@@ -398,6 +421,10 @@ def _run_single_trial(
         checks=checks,
         error=error,
         elapsed_ms=sum(trace.elapsed_ms for trace in traces),
+        ttft_ms=(None if not ttft_values else float(statistics.median(ttft_values))),
+        peak_context_tokens=(
+            None if not peak_context_values else max(peak_context_values)
+        ),
         input_tokens=sum(in_tokens) if in_tokens else None,
         output_tokens=sum(out_tokens) if out_tokens else None,
         round_count=sum(trace.round_count for trace in traces),
