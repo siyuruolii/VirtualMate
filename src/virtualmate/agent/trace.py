@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Annotated, Literal, Protocol, Self
@@ -32,6 +32,7 @@ from ._redaction import scrub_and_truncate_text, scrub_tool_args
 from .context import (
     estimate_message_chars,
     estimate_message_token_units,
+    text_token_units,
     tokens_from_units,
 )
 from .events import (
@@ -85,6 +86,7 @@ type ErrorType = Literal[
 type SpanFinishReason = Literal[
     "stop", "length", "tool_calls", "content_filter", "error", "interrupted"
 ]
+type PersistenceKind = Literal["user_message", "messages", "tool_result_pruned"]
 
 _VALID_ERROR_TYPES: frozenset[str] = frozenset(
     (
@@ -359,6 +361,7 @@ class ContextPrepared:
     latest_user_text: str | None = None
     base_token_units: int = 0
     newly_pruned_tool_result_ids: tuple[str, ...] = ()
+    attributes: dict[str, JsonValue] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -373,6 +376,7 @@ class PersistenceRecorded:
     round_number: int | None = None
     saved_message_ids: tuple[str, ...] = ()
     error_type: ErrorType | None = None
+    persistence_kind: PersistenceKind | None = None
 
 
 class RunObserver(Protocol):
@@ -622,6 +626,18 @@ class TraceObserver:
         if finish_reason is not None:
             self._last_finish_reason = finish_reason
 
+        chat_attributes: dict[str, JsonValue] = {}
+        after_budget = self._round_context_budget()
+        if pending.context_budget is not None and after_budget is not None:
+            before_tokens = pending.context_budget.estimated_input_tokens
+            after_tokens = after_budget.estimated_input_tokens
+            chat_attributes["before_estimated_tokens"] = before_tokens
+            chat_attributes["after_estimated_tokens"] = after_tokens
+            chat_attributes["history_delta_tokens"] = after_tokens - before_tokens
+            chat_attributes["history_delta_chars"] = (
+                estimate_message_chars(assistant) if assistant is not None else 0
+            )
+
         self._spans.append(
             TraceSpan(
                 span_id=pending.span_id,
@@ -641,6 +657,7 @@ class TraceObserver:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 context_budget=pending.context_budget,
+                attributes=chat_attributes,
                 payload=payload,
             )
         )
@@ -684,6 +701,20 @@ class TraceObserver:
                 tool_result_truncated=result_truncated,
             )
 
+        result_chars = len(result_text) if result_text is not None else 0
+        tool_attributes: dict[str, JsonValue] = {
+            "progress_count": pending.progress_count,
+            "result_chars": result_chars,
+        }
+        if self._base_context is not None:
+            before_units = self._base_total_token_units + self._extra_token_units
+            result_units = text_token_units(result_text) if result_text else 0
+            before_est = tokens_from_units(before_units)
+            after_est = tokens_from_units(before_units + result_units)
+            tool_attributes["before_estimated_tokens"] = before_est
+            tool_attributes["after_estimated_tokens"] = after_est
+            tool_attributes["delta_estimated_tokens"] = after_est - before_est
+
         self._spans.append(
             TraceSpan(
                 span_id=pending.span_id,
@@ -700,7 +731,7 @@ class TraceObserver:
                 tool_name=pending.tool_name,
                 tool_call_id=pending.tool_call_id,
                 tool_is_error=is_error,
-                attributes={"progress_count": pending.progress_count},
+                attributes=tool_attributes,
                 payload=payload,
             )
         )
@@ -722,10 +753,10 @@ class TraceObserver:
             else ("error" if result.is_error else "ok")
         )
         timestamp = max(utc_now_iso(), self._run_started_at)
+        raw_text = message_text(result)
 
         payload: ExecuteToolPayload | None = None
         if self._capture.capture_content:
-            raw_text = message_text(result)
             summary, summary_truncated = (
                 scrub_and_truncate_text(raw_text, self._capture.max_tool_chars)
                 if raw_text
@@ -754,7 +785,7 @@ class TraceObserver:
                 tool_name=result.name,
                 tool_call_id=result.tool_call_id,
                 tool_is_error=result.is_error,
-                attributes={"skipped": True},
+                attributes={"skipped": True, "result_chars": len(raw_text)},
                 payload=payload,
             )
         )
@@ -762,7 +793,11 @@ class TraceObserver:
     def on_persistence(self, fact: PersistenceRecorded) -> None:
         """记录 user_persistence 或 persistence 跨度。"""
         self._expand_root_start(fact.started_at)
-        attributes: dict[str, JsonValue] = {}
+        attributes: dict[str, JsonValue] = {
+            "saved_count": len(fact.saved_message_ids),
+        }
+        if fact.persistence_kind is not None:
+            attributes["persistence_kind"] = fact.persistence_kind
         if fact.saved_message_ids:
             attributes["saved_message_ids"] = list(fact.saved_message_ids)
         self._spans.append(
@@ -824,6 +859,7 @@ class TraceObserver:
                 ended_at=fact.ended_at,
                 elapsed_ms=fact.elapsed_ms,
                 context_budget=fact.context_budget,
+                attributes=dict(fact.attributes),
                 payload=payload,
             )
         )

@@ -585,6 +585,37 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             120,
         )
 
+        # Per-span state transition attributes remain numeric and metadata-only safe
+        ctx_span = next(s for s in trace.spans if s.operation == "context")
+        self.assertGreater(
+            int(ctx_span.attributes["before_estimated_tokens"]),  # type: ignore[arg-type]
+            int(ctx_span.attributes["after_estimated_tokens"]),  # type: ignore[arg-type]
+        )
+        self.assertLess(int(ctx_span.attributes["delta_tokens"]), 0)  # type: ignore[arg-type]
+        self.assertEqual(ctx_span.attributes["newly_pruned_count"], 1)
+        self.assertGreater(int(ctx_span.attributes["newly_pruned_chars"]), 500)  # type: ignore[arg-type]
+        self.assertEqual(ctx_span.attributes["high_watermark_tokens"], 600)
+        self.assertEqual(ctx_span.attributes["low_watermark_tokens"], 300)
+
+        tool_span = next(s for s in trace.spans if s.operation == "execute_tool")
+        self.assertEqual(tool_span.attributes["result_chars"], len(chinese_tool_output))
+        self.assertGreater(int(tool_span.attributes["delta_estimated_tokens"]), 100)  # type: ignore[arg-type]
+        self.assertEqual(
+            int(tool_span.attributes["after_estimated_tokens"])  # type: ignore[arg-type]
+            - int(tool_span.attributes["before_estimated_tokens"]),  # type: ignore[arg-type]
+            int(tool_span.attributes["delta_estimated_tokens"]),  # type: ignore[arg-type]
+        )
+
+        self.assertGreater(
+            int(chat_spans[0].attributes["after_estimated_tokens"]),  # type: ignore[arg-type]
+            int(chat_spans[0].attributes["before_estimated_tokens"]),  # type: ignore[arg-type]
+        )
+        self.assertGreater(int(chat_spans[1].attributes["history_delta_chars"]), 0)  # type: ignore[arg-type]
+        serialized = trace.model_dump_json()
+        self.assertNotIn("旧内容", serialized)
+        self.assertNotIn("中文返回结果", serialized)
+        self.assertNotIn("已经帮你整理好了", serialized)
+
 
 class RedactionAndTraceInvariantsTest(unittest.TestCase):
     def test_text_redaction_and_scrub_before_truncate(self) -> None:
@@ -734,8 +765,26 @@ class RedactionAndTraceInvariantsTest(unittest.TestCase):
         child = trace.spans[1]
         self.assertEqual(root.error_type, "storage_error")
         self.assertEqual(child.operation, "user_persistence")
+        self.assertEqual(child.attributes["saved_count"], 0)
         self.assertLessEqual(root.started_at, child.started_at)
         self.assertGreaterEqual(root.ended_at, child.ended_at)
+
+        ok_observer = TraceObserver("run456", role_id="role-1", trigger="send")
+        ok_observer.on_persistence(
+            PersistenceRecorded(
+                operation="persistence",
+                status="ok",
+                started_at=started,
+                ended_at=ended,
+                elapsed_ms=2.0,
+                saved_message_ids=("t1", "t2"),
+                persistence_kind="tool_result_pruned",
+            )
+        )
+        ok_trace = ok_observer.finalize("ok")
+        p_span = ok_trace.spans[1]
+        self.assertEqual(p_span.attributes["persistence_kind"], "tool_result_pruned")
+        self.assertEqual(p_span.attributes["saved_count"], 2)
 
 
 class BuildInstructionsTest(unittest.TestCase):

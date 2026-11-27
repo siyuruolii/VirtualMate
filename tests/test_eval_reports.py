@@ -26,6 +26,7 @@ from virtualmate.evaluation.models import (
     CheckResult,
     DiffReport,
     DistributionStats,
+    EvalChatStep,
     EvalReport,
     EvalRoundRecord,
     EvalTraceRecord,
@@ -979,3 +980,144 @@ class EvalReportsTest(unittest.TestCase):
         self.assertEqual(parsed.passed_cases, 11)
         self.assertIsNone(parsed.cases[0].ttft_ms)
         self.assertIsNone(parsed.cases[0].peak_context_tokens)
+
+    def test_html_report_observability_chart_steps_and_span_transitions(self) -> None:
+        legacy_round_json = json.dumps(
+            {
+                "round_index": 1,
+                "input": "Hello",
+                "reply": "World",
+                "run_id": "r" * 32,
+                "status": "ok",
+                "stop_reason": "completed",
+            }
+        )
+        legacy_round = EvalRoundRecord.model_validate_json(legacy_round_json)
+        self.assertEqual(legacy_round.steps, ())
+
+        case = _make_case_summary(
+            case_id="viz-case",
+            ttft_median=32.5,
+            peak_context_median=185.0,
+            run_id="d" * 32,
+        )
+        stepped_round = (
+            case.trials[0]
+            .rounds[0]
+            .model_copy(
+                update={
+                    "steps": (
+                        EvalChatStep(
+                            step_index=1,
+                            finish_reason="tool_calls",
+                            reply="让我先查一下日志。",
+                            tool_calls=("read",),
+                            input_tokens=80,
+                            output_tokens=15,
+                        ),
+                        EvalChatStep(
+                            step_index=2,
+                            finish_reason="stop",
+                            reply="Normal reply",
+                            tool_calls=(),
+                            input_tokens=140,
+                            output_tokens=20,
+                        ),
+                    )
+                }
+            )
+        )
+        updated_trial = case.trials[0].model_copy(
+            update={
+                "peak_context_tokens": 185,
+                "rounds": (stepped_round,),
+            }
+        )
+        case = case.model_copy(update={"trials": (updated_trial,)})
+        report = _make_report(variant="viz-test", cases=(case,))
+
+        base_trace = _make_trace(run_id="d" * 32)
+        enriched_spans = tuple(
+            span.model_copy(
+                update={
+                    "attributes": {
+                        "before_estimated_tokens": 300,
+                        "after_estimated_tokens": 120,
+                        "delta_tokens": -180,
+                        "effective_trigger_tokens": 300,
+                        "trigger_source": "usage_anchor",
+                        "high_watermark_tokens": 250,
+                        "low_watermark_tokens": 150,
+                        "replayed_pruned_count": 0,
+                        "newly_pruned_count": 1,
+                        "newly_pruned_chars": 800,
+                    }
+                }
+            )
+            if span.operation == "context"
+            else (
+                span.model_copy(
+                    update={
+                        "attributes": {
+                            "progress_count": 0,
+                            "result_chars": 500,
+                            "before_estimated_tokens": 120,
+                            "after_estimated_tokens": 185,
+                            "delta_estimated_tokens": 65,
+                        }
+                    }
+                )
+                if span.operation == "execute_tool"
+                else span
+            )
+            for span in base_trace.spans
+        )
+        trace_record = EvalTraceRecord(
+            suite="tool-loop",
+            case_id="viz-case",
+            repeat_index=1,
+            round_index=1,
+            variant="viz-test",
+            git_sha="abc123def456",
+            trace=base_trace.model_copy(update={"spans": enriched_spans}),
+        )
+
+        html = render_report_html(report, (trace_record,))
+        lowered = html.lower()
+        self.assertNotIn("http://", lowered)
+        self.assertNotIn("https://", lowered)
+        self.assertNotIn("innerhtml", lowered)
+        for marker in (
+            "ttft_ms (median)",
+            "peak_context_tokens (single-req peak)",
+            "renderContextChart",
+            "renderCompositionBar",
+            "getSpanDeltaSummary",
+            "renderCheckBadges",
+            "renderGlossary",
+            "Abbreviations & Glossary",
+            "High Watermark",
+            "input_tokens=",
+            "output_tokens=",
+            "让我先查一下日志。",
+        ):
+            self.assertIn(marker, html)
+
+        scripts = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
+        self.assertEqual(len(scripts), 1)
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".js", delete=False, encoding="utf-8"
+        ) as js_file:
+            js_file.write(scripts[0])
+            js_path = Path(js_file.name)
+        try:
+            proc = subprocess.run(
+                ["node", "--check", str(js_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        finally:
+            js_path.unlink(missing_ok=True)

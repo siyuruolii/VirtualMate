@@ -46,6 +46,9 @@ from .models import (
     DistributionStats as DistributionStats,
 )
 from .models import (
+    EvalChatStep as EvalChatStep,
+)
+from .models import (
     EvalMode as EvalMode,
 )
 from .models import (
