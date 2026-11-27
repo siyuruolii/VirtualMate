@@ -44,7 +44,7 @@ ignore_imports = [
 [[tool.importlinter.contracts]]
 name = "Agent callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission"]
+protected_modules = ["virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission"]
 allowed_importers = ["virtualmate.agent"]
 
 [[tool.importlinter.contracts]]
@@ -63,7 +63,7 @@ ignore_imports = [
 name = "Provider contracts are independent of Agent execution"
 type = "forbidden"
 source_modules = ["virtualmate.adapters.provider", "virtualmate.agent.provider_events"]
-forbidden_modules = ["virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission"]
+forbidden_modules = ["virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission"]
 
 [[tool.importlinter.contracts]]
 name = "Only adapters and their desktop fixture use private provider parser events"
@@ -136,5 +136,5 @@ allowed_importers = ["virtualmate.desktop"]
 [[tool.importlinter.contracts]]
 name = "Domain models are independent of persistence"
 type = "forbidden"
-source_modules = ["virtualmate.roles.role", "virtualmate.role_memory.memory", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
+source_modules = ["virtualmate.roles.role", "virtualmate.role_memory.memory", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.agent.context", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
 forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.role_memory.repository", "virtualmate.conversations.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]

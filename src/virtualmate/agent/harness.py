@@ -18,6 +18,12 @@ from virtualmate.messages import (
     message_text,
 )
 
+from .context import (
+    ToolResultPruningPolicy,
+    estimate_message_token_units,
+    prune_historical_tool_results,
+    text_token_units,
+)
 from .events import AgentEndEvent, AgentEvent, RunStatus
 from .instructions import RoleProfile, build_instructions
 from .loop import run_agent_loop
@@ -90,29 +96,44 @@ async def run_turn(
     stop: asyncio.Event | None = None,
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
+    already_pruned_ids: frozenset[str] = frozenset(),
+    pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     on_context: Callable[[ContextPrepared], None] | None = None,
 ) -> AsyncGenerator[AgentEvent]:
-    """组装模型请求，可选发出只读上下文事实，并透传循环事件。"""
+    """组装模型请求并按水位策略裁剪历史工具结果，可选发出上下文事实并透传循环事件。"""
     run_id = run_id or uuid4().hex
     stop = stop if stop is not None else asyncio.Event()
     started_at = utc_now_iso()
     started_perf = perf_counter()
     memories = tuple(memories)
     instructions = build_instructions(role, memories=memories, has_tools=bool(tools))
-    history = model_history(messages)
-    context = ModelInput(instructions=instructions, messages=history)
+    permitted_definitions = tuple(
+        tool.definition for tool in tools if permits_tool(tool.definition.name, tool)
+    )
+    prompt_base_token_units = text_token_units(instructions) + sum(
+        text_token_units(definition.name)
+        + text_token_units(definition.description)
+        + text_token_units(json.dumps(definition.parameters, ensure_ascii=False))
+        for definition in permitted_definitions
+    )
+    normalized = model_history(messages)
+    pruned = prune_historical_tool_results(
+        normalized,
+        base_token_units=prompt_base_token_units,
+        already_pruned_ids=already_pruned_ids,
+        policy=pruning_policy,
+    )
+    context = ModelInput(instructions=instructions, messages=pruned.messages)
 
     if on_context is not None:
-        permitted_definitions = tuple(
-            tool.definition
-            for tool in tools
-            if permits_tool(tool.definition.name, tool)
-        )
         tool_definitions_chars = sum(
             len(definition.name)
             + len(definition.description)
             + len(json.dumps(definition.parameters, ensure_ascii=False))
             for definition in permitted_definitions
+        )
+        initial_token_units = prompt_base_token_units + sum(
+            estimate_message_token_units(message) for message in context.messages
         )
         budget = build_context_budget(
             instructions_chars=len(instructions),
@@ -121,6 +142,10 @@ async def run_turn(
             messages=context.messages,
             tool_definition_count=len(permitted_definitions),
             tool_definitions_chars=tool_definitions_chars,
+            base_token_units=prompt_base_token_units,
+            compaction_applied=pruned.pruned_tool_result_count > 0,
+            pruned_tool_result_count=pruned.pruned_tool_result_count,
+            pruned_chars=pruned.pruned_chars,
         )
         elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
         on_context(
@@ -134,6 +159,8 @@ async def run_turn(
                 context_budget=budget,
                 instructions=instructions,
                 latest_user_text=_latest_user_text(messages),
+                base_token_units=initial_token_units,
+                newly_pruned_tool_result_ids=pruned.newly_pruned_ids,
             )
         )
 
@@ -151,6 +178,8 @@ async def run_observed_turn(
     stop: asyncio.Event | None = None,
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
+    already_pruned_ids: frozenset[str] = frozenset(),
+    pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     role_id: str | None = None,
     conversation_id: str | None = None,
     trigger: RunTrigger = "direct",
@@ -176,6 +205,8 @@ async def run_observed_turn(
             stop=stop,
             run_id=resolved_run_id,
             tools=tools,
+            already_pruned_ids=already_pruned_ids,
+            pruning_policy=pruning_policy,
             on_context=observer.on_context,
         )
     ) as events:

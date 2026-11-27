@@ -3,6 +3,7 @@
 from virtualmate.adapters.provider import Model as Model
 from virtualmate.adapters.provider import ModelInput as ModelInput
 
+from .context import ToolResultPruningPolicy as ToolResultPruningPolicy
 from .events import AgentEndEvent as AgentEndEvent
 from .events import AgentEvent as AgentEvent
 from .events import AgentStartEvent as AgentStartEvent

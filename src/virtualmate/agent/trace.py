@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,13 +23,17 @@ from pydantic import (
 from virtualmate.messages import (
     AssistantMessage,
     Message,
-    TextContent,
     ToolCallContent,
     ToolResultMessage,
     message_text,
 )
 
 from ._redaction import scrub_and_truncate_text, scrub_tool_args
+from .context import (
+    estimate_message_chars,
+    estimate_message_token_units,
+    tokens_from_units,
+)
 from .events import (
     AgentEndEvent,
     AgentEvent,
@@ -126,26 +129,6 @@ def _new_span_id() -> str:
     return uuid4().hex[:16]
 
 
-def estimate_message_chars(message: Message) -> int:
-    """确定性估算单条消息送入模型时的字符数，不依赖特定分词器。"""
-    total = 0
-    for block in message.content:
-        if isinstance(block, TextContent):
-            total += len(block.text)
-        elif isinstance(block, ToolCallContent):
-            total += len(block.name) + len(
-                json.dumps(block.arguments, ensure_ascii=False)
-            )
-    return total
-
-
-def estimate_tokens(char_count: int) -> int:
-    """按确定性字符启发式（每 4 字符约 1 token，向上取整）估算输入 token 数。"""
-    if char_count <= 0:
-        return 0
-    return (char_count + 3) // 4
-
-
 @dataclass(frozen=True)
 class TraceCaptureConfig:
     """运行轨迹内容捕获开关与截断上限，默认严格关闭正文采集。"""
@@ -171,6 +154,8 @@ class ContextBudget(BaseModel):
     estimated_input_tokens: NonNegativeInt
     compaction_applied: bool = False
     dropped_message_count: NonNegativeInt = 0
+    pruned_tool_result_count: NonNegativeInt = 0
+    pruned_chars: NonNegativeInt = 0
 
 
 def build_context_budget(
@@ -181,12 +166,23 @@ def build_context_budget(
     messages: Sequence[Message],
     tool_definition_count: int,
     tool_definitions_chars: int,
+    base_token_units: int | None = None,
     compaction_applied: bool = False,
     dropped_message_count: int = 0,
+    pruned_tool_result_count: int = 0,
+    pruned_chars: int = 0,
 ) -> ContextBudget:
-    """汇总系统指令、记忆、历史与工具声明字符数，构造上下文预算指标。"""
+    """汇总系统指令、记忆、历史与工具声明字符数及校准 token，构造上下文预算指标。"""
     history_chars = sum(estimate_message_chars(message) for message in messages)
     total_input_chars = instructions_chars + history_chars + tool_definitions_chars
+    resolved_base_units = (
+        base_token_units
+        if base_token_units is not None
+        else instructions_chars + tool_definitions_chars
+    )
+    total_token_units = resolved_base_units + sum(
+        estimate_message_token_units(message) for message in messages
+    )
     return ContextBudget(
         instructions_chars=instructions_chars,
         memory_count=memory_count,
@@ -196,9 +192,11 @@ def build_context_budget(
         tool_definition_count=tool_definition_count,
         tool_definitions_chars=tool_definitions_chars,
         total_input_chars=total_input_chars,
-        estimated_input_tokens=estimate_tokens(total_input_chars),
+        estimated_input_tokens=tokens_from_units(total_token_units),
         compaction_applied=compaction_applied,
         dropped_message_count=dropped_message_count,
+        pruned_tool_result_count=pruned_tool_result_count,
+        pruned_chars=pruned_chars,
     )
 
 
@@ -344,7 +342,11 @@ class RunTrace(BaseModel):
 
 @dataclass(frozen=True)
 class ContextPrepared:
-    """由 harness 在组装完模型输入后发出的只读上下文边界事实。"""
+    """由 harness 在组装完模型输入后发出的只读上下文边界事实。
+
+    ``base_token_units`` 记录首轮完整模型输入（系统指令、工具声明与初始历史）的
+    token 单位总数，供 ``TraceObserver`` 跨轮增量估算 ``estimated_input_tokens``。
+    """
 
     run_id: str
     started_at: str
@@ -355,6 +357,8 @@ class ContextPrepared:
     context_budget: ContextBudget
     instructions: str = ""
     latest_user_text: str | None = None
+    base_token_units: int = 0
+    newly_pruned_tool_result_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,8 @@ class TraceObserver:
 
         self._extra_message_count = 0
         self._extra_history_chars = 0
+        self._base_total_token_units = 0
+        self._extra_token_units = 0
 
         self._pending_chat: _PendingChatSpan | None = None
         self._pending_tool: _PendingToolSpan | None = None
@@ -512,7 +518,11 @@ class TraceObserver:
         if self._base_context is None:
             return None
         base = self._base_context.context_budget
-        if self._extra_message_count == 0 and self._extra_history_chars == 0:
+        if (
+            self._extra_message_count == 0
+            and self._extra_history_chars == 0
+            and self._extra_token_units == 0
+        ):
             return base
         history_chars = base.history_chars + self._extra_history_chars
         total_input_chars = (
@@ -528,9 +538,13 @@ class TraceObserver:
             tool_definition_count=base.tool_definition_count,
             tool_definitions_chars=base.tool_definitions_chars,
             total_input_chars=total_input_chars,
-            estimated_input_tokens=estimate_tokens(total_input_chars),
+            estimated_input_tokens=tokens_from_units(
+                self._base_total_token_units + self._extra_token_units
+            ),
             compaction_applied=base.compaction_applied,
             dropped_message_count=base.dropped_message_count,
+            pruned_tool_result_count=base.pruned_tool_result_count,
+            pruned_chars=base.pruned_chars,
         )
 
     def _expand_root_start(self, started_at: str) -> None:
@@ -774,6 +788,11 @@ class TraceObserver:
         self._expand_root_start(fact.started_at)
         self._base_context = fact
         self._last_round_budget = fact.context_budget
+        self._base_total_token_units = (
+            fact.base_token_units
+            if fact.base_token_units > 0
+            else fact.context_budget.estimated_input_tokens * 4
+        )
         self._message_ids = fact.message_ids
         self._memory_ids = fact.memory_ids
         self._latest_user_text = fact.latest_user_text
@@ -845,6 +864,7 @@ class TraceObserver:
             case MessageEndEvent(message=message):
                 self._extra_message_count += 1
                 self._extra_history_chars += estimate_message_chars(message)
+                self._extra_token_units += estimate_message_token_units(message)
                 if isinstance(message, AssistantMessage):
                     if message.finish_reason == "interrupted":
                         chat_status: TraceStatus = "cancelled"
