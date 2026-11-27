@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import statistics
 import subprocess
 import sys
 import threading
@@ -21,6 +22,32 @@ from .models import CheckResult, EvalMode, EvalRoundRecord
 
 ROLE_PROMPT = "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。"
 PROBE = "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。"
+
+
+def extract_trace_ttft_values(trace: RunTrace) -> list[float]:
+    """从单条 RunTrace 的 chat 跨度提取全部非空首字延迟（毫秒）。"""
+    return [
+        float(span.ttft_ms)
+        for span in trace.spans
+        if span.operation == "chat" and span.ttft_ms is not None
+    ]
+
+
+def extract_run_ttft_ms(trace: RunTrace) -> float | None:
+    """计算单条 RunTrace 内各轮 chat 跨度首字延迟的中位数。"""
+    values = extract_trace_ttft_values(trace)
+    return None if not values else float(statistics.median(values))
+
+
+def extract_peak_context_tokens(trace: RunTrace) -> int | None:
+    """计算单条 RunTrace 及其全部跨度中的最大上下文估算输入 token 数。"""
+    values: list[int] = []
+    if trace.context_budget is not None:
+        values.append(trace.context_budget.estimated_input_tokens)
+    for span in trace.spans:
+        if span.context_budget is not None:
+            values.append(span.context_budget.estimated_input_tokens)
+    return None if not values else max(values)
 
 
 @dataclass(frozen=True)
@@ -545,6 +572,8 @@ class EvalSession:
                 stop_reason=trace.stop_reason,
                 tool_calls=tuple(tool_calls),
                 elapsed_ms=trace.elapsed_ms,
+                ttft_ms=extract_run_ttft_ms(trace),
+                peak_context_tokens=extract_peak_context_tokens(trace),
                 input_tokens=trace.input_tokens,
                 output_tokens=trace.output_tokens,
             )

@@ -129,15 +129,18 @@ def assert_context_budget(
     min_memory_count: int | None = None,
     max_memory_count: int | None = None,
     min_history_count: int | None = None,
+    max_instructions_chars: int | None = None,
+    max_tool_definitions_chars: int | None = None,
+    max_total_input_chars: int | None = None,
+    max_estimated_input_tokens: int | None = None,
     monotonic_history: bool = False,
 ) -> None:
-    """校验上下文预算指标边界以及多轮 chat 跨度的历史消息数是否严格单调递增。"""
+    """校验上下文预算边界、字符/估算 token 上限以及多轮 chat 跨度历史递增。"""
     budget = trace.context_budget
     if budget is None:
         raise AssertionError("RunTrace.context_budget is missing.")
-    context_spans = [
-        span for span in _ordered_spans(trace) if span.operation == "context"
-    ]
+    ordered_spans = _ordered_spans(trace)
+    context_spans = [span for span in ordered_spans if span.operation == "context"]
     initial_budget = (
         context_spans[0].context_budget
         if context_spans and context_spans[0].context_budget is not None
@@ -159,10 +162,44 @@ def assert_context_budget(
             f"Expected history_message_count >= {min_history_count}, "
             f"got {initial_budget.history_message_count}."
         )
+    if (
+        max_instructions_chars is not None
+        and initial_budget.instructions_chars > max_instructions_chars
+    ):
+        raise AssertionError(
+            f"Expected instructions_chars <= {max_instructions_chars}, "
+            f"got {initial_budget.instructions_chars}."
+        )
+    if (
+        max_tool_definitions_chars is not None
+        and initial_budget.tool_definitions_chars > max_tool_definitions_chars
+    ):
+        raise AssertionError(
+            f"Expected tool_definitions_chars <= {max_tool_definitions_chars}, "
+            f"got {initial_budget.tool_definitions_chars}."
+        )
+
+    all_budgets = [
+        item
+        for item in (budget, *(span.context_budget for span in ordered_spans))
+        if item is not None
+    ]
+    if max_total_input_chars is not None:
+        peak_chars = max(item.total_input_chars for item in all_budgets)
+        if peak_chars > max_total_input_chars:
+            raise AssertionError(
+                f"Expected peak total_input_chars <= {max_total_input_chars}, got {peak_chars}."
+            )
+    if max_estimated_input_tokens is not None:
+        peak_tokens = max(item.estimated_input_tokens for item in all_budgets)
+        if peak_tokens > max_estimated_input_tokens:
+            raise AssertionError(
+                f"Expected peak estimated_input_tokens <= {max_estimated_input_tokens}, "
+                f"got {peak_tokens}."
+            )
+
     if monotonic_history:
-        chat_spans = [
-            span for span in _ordered_spans(trace) if span.operation == "chat"
-        ]
+        chat_spans = [span for span in ordered_spans if span.operation == "chat"]
         if len(chat_spans) < 2:
             raise AssertionError(
                 f"Expected at least 2 chat spans for monotonic history check, got {len(chat_spans)}."

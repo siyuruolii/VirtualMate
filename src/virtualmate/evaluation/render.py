@@ -163,10 +163,11 @@ def render_summary_markdown(
         "",
         (
             "| case_id | suite | status | pass_rate | pass@1 | pass@k | pass^1 | pass^k "
-            "| elapsed_ms (med/min..max/spread) | input_tokens (med/min..max/spread) "
-            "| output_tokens (med/min..max/spread) | traces (tools) | failed_checks |"
+            "| elapsed_ms (med/min..max/spread) | ttft_ms (med/min..max/spread) "
+            "| input_tokens (med/min..max/spread) | output_tokens (med/min..max/spread) "
+            "| peak_ctx_tokens (med/min..max/spread) | traces (tools) | failed_checks |"
         ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
 
     for case in report.cases:
@@ -186,8 +187,10 @@ def render_summary_markdown(
             f"| {p_pow_1:.3f} "
             f"| {p_pow_k:.3f} "
             f"| {md_cell(_format_distribution(case.elapsed_ms, precision=1))} "
+            f"| {md_cell(_format_distribution(case.ttft_ms, precision=1))} "
             f"| {md_cell(_format_distribution(case.input_tokens, precision=0))} "
             f"| {md_cell(_format_distribution(case.output_tokens, precision=0))} "
+            f"| {md_cell(_format_distribution(case.peak_context_tokens, precision=0))} "
             f"| {trace_count} ({tool_count}) "
             f"| {md_cell(failed_text)} |"
         )
