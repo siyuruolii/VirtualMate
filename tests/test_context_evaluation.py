@@ -12,8 +12,12 @@ class ContextEvaluationTest(unittest.TestCase):
     def test_context_suite_default_capture_cp1252_safe(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "context-default"
-            env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
-            env.pop("VIRTUALMATE_MODEL_CONTEXT_WINDOW", None)
+            # Verify leaked host VIRTUALMATE_MODEL_CONTEXT_WINDOW does not break EvalSession determinism
+            env = {
+                **os.environ,
+                "PYTHONIOENCODING": "cp1252",
+                "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "200000",
+            }
             process = subprocess.run(
                 [
                     sys.executable,
@@ -57,8 +61,7 @@ class ContextEvaluationTest(unittest.TestCase):
     def test_context_suite_metadata_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "context-meta"
-            env = {**os.environ}
-            env.pop("VIRTUALMATE_MODEL_CONTEXT_WINDOW", None)
+            env = {**os.environ, "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "200000"}
             process = subprocess.run(
                 [
                     sys.executable,

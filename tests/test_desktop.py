@@ -13,11 +13,12 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from typing import IO, Any
-from unittest.mock import patch
 
-from virtualmate.agent import ToolResultPruningPolicy
-from virtualmate.desktop.__main__ import _parse_model_context_window, serve
-from virtualmate.desktop.fixture import FixtureModel
+from virtualmate.evaluation.session import (
+    ControlledFixtureServer,
+    ScriptedToolCall,
+    ScriptedTurn,
+)
 from virtualmate.traces import TraceStore, close_traces, connect_traces
 
 AVATAR_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)\Z")
@@ -738,99 +739,126 @@ class DesktopTest(unittest.TestCase):
             finally:
                 close_traces(trace_conn)
 
-    def test_model_context_window_env_parsing_and_policy_wiring(self) -> None:
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("VIRTUALMATE_MODEL_CONTEXT_WINDOW", None)
-            self.assertIsNone(_parse_model_context_window())
-
-        for blank in ("", "   "):
-            with (
-                self.subTest(blank=repr(blank)),
-                patch.dict(os.environ, {"VIRTUALMATE_MODEL_CONTEXT_WINDOW": blank}),
-            ):
-                self.assertIsNone(_parse_model_context_window())
-
-        with patch.dict(os.environ, {"VIRTUALMATE_MODEL_CONTEXT_WINDOW": " 32000 "}):
-            self.assertEqual(_parse_model_context_window(), 32_000)
-
-        for invalid in ("0", "-100", "abc", "12.5"):
-            with (
-                self.subTest(invalid=invalid),
-                patch.dict(os.environ, {"VIRTUALMATE_MODEL_CONTEXT_WINDOW": invalid}),
-                self.assertRaises(ValueError),
-            ):
-                _parse_model_context_window()
-
-        # Verify serve() wires ToolResultPruningPolicy.for_model into Chat
-        import asyncio
-        import io
-
-        captured_policies: list[ToolResultPruningPolicy] = []
-
-        from virtualmate.application import Chat as RealChat
-
-        def capture_chat(*args: Any, **kwargs: Any) -> RealChat:
-            captured_policies.append(kwargs["pruning_policy"])
-            return RealChat(*args, **kwargs)
-
+    def test_model_context_window_env_validation_and_observable_pruning(self) -> None:
+        # Invalid VIRTUALMATE_MODEL_CONTEXT_WINDOW values fail fast on subprocess startup
         with tempfile.TemporaryDirectory() as directory:
-            with (
-                patch("virtualmate.desktop.__main__.Chat", side_effect=capture_chat),
-                patch("sys.stdin", io.StringIO("")),
-            ):
-                asyncio.run(
-                    serve(
-                        Path(directory),
-                        FixtureModel("fixture"),
-                        model_name="deepseek-chat",
+            for invalid in ("0", "-100", "abc", "12.5"):
+                with self.subTest(invalid=invalid):
+                    env = {
+                        **os.environ,
+                        "VIRTUALMATE_MODEL_MODE": "fixture",
+                        "VIRTUALMATE_MODEL_CONTEXT_WINDOW": invalid,
+                    }
+                    env.pop("OPENAI_API_KEY", None)
+                    completed = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "virtualmate.desktop",
+                            "--data-dir",
+                            directory,
+                        ],
+                        input="",
+                        text=True,
+                        encoding="utf-8",
+                        capture_output=True,
+                        env=env,
                     )
-                )
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn("VIRTUALMATE_MODEL_CONTEXT_WINDOW", completed.stderr)
+
+        # Compare observable pruning behavior over real desktop subprocess:
+        # VIRTUALMATE_MODEL_CONTEXT_WINDOW=2000 (high=1000) prunes a 3,600-char read result,
+        # whereas default window (64K -> high=32K) sends the full result verbatim.
+        large_content = "LOG_LINE_0123456789 " * 180  # 3,600 ASCII chars (~900 tokens)
+        for window_env, expect_pruned in (("2000", True), (None, False)):
             with (
-                patch("virtualmate.desktop.__main__.Chat", side_effect=capture_chat),
-                patch("sys.stdin", io.StringIO("")),
+                self.subTest(window_env=window_env),
+                tempfile.TemporaryDirectory() as directory,
             ):
-                asyncio.run(
-                    serve(
-                        Path(directory),
-                        FixtureModel("fixture"),
-                        model_name="fixture",
-                        context_window_tokens=2000,
-                    )
+                project_root = Path(directory) / "project"
+                workspace = project_root / ".virtualmate" / "workspace"
+                large_file = workspace / "notes" / "large.txt"
+                large_file.parent.mkdir(parents=True, exist_ok=True)
+                large_file.write_text(large_content, encoding="utf-8", newline="\n")
+
+                turns = (
+                    ScriptedTurn(
+                        model="fixture",
+                        tool_calls=(
+                            ScriptedToolCall(
+                                tool_call_id="desk-read-1",
+                                name="read",
+                                arguments={"path": "notes/large.txt"},
+                            ),
+                        ),
+                    ),
+                    ScriptedTurn(
+                        model="fixture",
+                        text_deltas=("已读取大日志。",),
+                    ),
+                    ScriptedTurn(
+                        model="fixture",
+                        text_deltas=("第二轮回复完成。",),
+                    ),
                 )
+                with ControlledFixtureServer(turns) as server:
+                    env_overrides: dict[str, str] = {
+                        "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
+                        "VIRTUALMATE_PROJECT_ROOT": str(project_root.resolve()),
+                    }
+                    if window_env is not None:
+                        env_overrides["VIRTUALMATE_MODEL_CONTEXT_WINDOW"] = window_env
+                    else:
+                        env_overrides["VIRTUALMATE_MODEL_CONTEXT_WINDOW"] = ""
 
-        self.assertEqual(
-            captured_policies,
-            [
-                ToolResultPruningPolicy.for_model("deepseek-chat"),
-                ToolResultPruningPolicy.for_model(
-                    "fixture", context_window_tokens=2000
-                ),
-            ],
-        )
+                    created = session(
+                        directory,
+                        command("roles.create", name="小岚", soul="温和"),
+                        mode="fixture-controlled",
+                        env=env_overrides,
+                    )[0]["result"]
+                    role_id = created["id"]
+                    responses = session(
+                        directory,
+                        command("chat.send", role_id=role_id, text="请读取日志"),
+                        command("chat.send", role_id=role_id, text="继续讨论"),
+                        command("messages.list", role_id=role_id),
+                        mode="fixture-controlled",
+                        env=env_overrides,
+                    )
+                    self.assertEqual(responses[0]["terminal"]["status"], "ok")
+                    self.assertEqual(responses[1]["terminal"]["status"], "ok")
+                    turn2_request = server.requests[-1]
 
-        # Subprocess rejects invalid VIRTUALMATE_MODEL_CONTEXT_WINDOW on startup
-        with tempfile.TemporaryDirectory() as directory:
-            env = {
-                **os.environ,
-                "VIRTUALMATE_MODEL_MODE": "fixture",
-                "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "invalid",
-            }
-            env.pop("OPENAI_API_KEY", None)
-            completed = subprocess.run(
-                [sys.executable, "-m", "virtualmate.desktop", "--data-dir", directory],
-                input="",
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
-                env=env,
-            )
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("VIRTUALMATE_MODEL_CONTEXT_WINDOW", completed.stderr)
+                turn2_tool_messages = [
+                    msg for msg in turn2_request["messages"] if msg["role"] == "tool"
+                ]
+                self.assertEqual(len(turn2_tool_messages), 1)
+                delivered_text = "".join(
+                    block["text"]
+                    for block in turn2_tool_messages[0]["content"]
+                    if block["type"] == "text"
+                )
+                if expect_pruned:
+                    self.assertIn("历史工具输出已省略", delivered_text)
+                    self.assertIn("tool=read", delivered_text)
+                    self.assertIn("path=notes/large.txt", delivered_text)
+                    self.assertNotIn("LOG_LINE_0123456789", delivered_text)
+                else:
+                    self.assertNotIn("历史工具输出已省略", delivered_text)
+                    self.assertIn(large_content, delivered_text)
 
-            # Valid override starts and handles requests cleanly
-            res = session(
-                directory,
-                command("roles.list"),
-                env={"VIRTUALMATE_MODEL_CONTEXT_WINDOW": "2000"},
-            )
-            self.assertEqual(res[0]["result"], [])
+                # UI history always keeps full original text regardless of window override
+                history_entries = responses[2]["result"]
+                history_tool = next(
+                    entry["message"]
+                    for entry in history_entries
+                    if entry["message"]["role"] == "tool"
+                )
+                history_text = "".join(
+                    block["text"]
+                    for block in history_tool["content"]
+                    if block["type"] == "text"
+                )
+                self.assertEqual(history_text, large_content)

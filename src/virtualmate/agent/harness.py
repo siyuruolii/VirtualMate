@@ -98,6 +98,7 @@ async def run_turn(
     tools: tuple[Tool, ...] = (),
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
+    allow_usage_anchor: bool = True,
     on_context: Callable[[ContextPrepared], None] | None = None,
 ) -> AsyncGenerator[AgentEvent]:
     """组装模型请求并按水位策略裁剪历史工具结果，可选发出上下文事实并透传循环事件。"""
@@ -122,6 +123,7 @@ async def run_turn(
         base_token_units=prompt_base_token_units,
         already_pruned_ids=already_pruned_ids,
         policy=pruning_policy,
+        allow_usage_anchor=allow_usage_anchor,
     )
     context = ModelInput(instructions=instructions, messages=pruned.messages)
 
@@ -180,6 +182,7 @@ async def run_observed_turn(
     tools: tuple[Tool, ...] = (),
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
+    allow_usage_anchor: bool = True,
     role_id: str | None = None,
     conversation_id: str | None = None,
     trigger: RunTrigger = "direct",
@@ -207,6 +210,7 @@ async def run_observed_turn(
             tools=tools,
             already_pruned_ids=already_pruned_ids,
             pruning_policy=pruning_policy,
+            allow_usage_anchor=allow_usage_anchor,
             on_context=observer.on_context,
         )
     ) as events:

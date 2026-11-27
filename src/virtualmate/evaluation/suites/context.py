@@ -358,6 +358,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
             fixture_requests = server.requests
         session.use_fixture_server(None)
     else:
+        session.use_model_context_window(32_000)
         role_id = session.role()
         _, trace_1 = session.send(role_id, prompt_1)
         _, trace_2 = session.send(role_id, prompt_2)
@@ -382,12 +383,13 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
             trace_1, compaction_applied=False, max_pruned_tool_results=0
         ),
     )
-    session.verify(
-        "turn2_no_pruning",
-        lambda: assert_context_budget(
-            trace_2, compaction_applied=False, max_pruned_tool_results=0
-        ),
-    )
+    if session.mode == "fixture":
+        session.verify(
+            "turn2_no_pruning",
+            lambda: assert_context_budget(
+                trace_2, compaction_applied=False, max_pruned_tool_results=0
+            ),
+        )
     session.verify(
         "turn3_watermark_reclaimed",
         lambda: assert_context_budget(

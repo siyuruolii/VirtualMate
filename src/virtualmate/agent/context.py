@@ -240,13 +240,19 @@ def format_pruned_tool_result(message: ToolResultMessage) -> str:
 
 
 def _resolve_trigger_tokens(
-    replayed: Sequence[Message], *, base_token_units: int
+    replayed: Sequence[Message],
+    *,
+    base_token_units: int,
+    allow_usage_anchor: bool = True,
 ) -> int:
     """结合最近有效助手用量锚点与合理性校验区间，计算本轮有效触发 token 数。"""
     estimated_units = base_token_units + sum(
         estimate_message_token_units(message) for message in replayed
     )
     estimated_tokens = tokens_from_units(estimated_units)
+
+    if not allow_usage_anchor:
+        return estimated_tokens
 
     for index in range(len(replayed) - 1, -1, -1):
         candidate = replayed[index]
@@ -278,6 +284,7 @@ def prune_historical_tool_results(
     base_token_units: int,
     already_pruned_ids: frozenset[str] = frozenset(),
     policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
+    allow_usage_anchor: bool = True,
 ) -> ToolResultPruningResult:
     """单调回放已裁剪工具结果，并在达到高水位时按从旧到新裁剪至低水位。"""
     replayed: list[Message] = list(messages)
@@ -298,7 +305,9 @@ def prune_historical_tool_results(
                 pruned_chars += original_chars - len(placeholder)
 
     trigger_tokens = _resolve_trigger_tokens(
-        replayed, base_token_units=base_token_units
+        replayed,
+        base_token_units=base_token_units,
+        allow_usage_anchor=allow_usage_anchor,
     )
     if trigger_tokens < policy.high_watermark_tokens:
         return ToolResultPruningResult(

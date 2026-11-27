@@ -987,8 +987,11 @@ class TraceObserver:
 
         span_errors = [span.error_type for span in self._spans if span.error_type]
         if error_type == "storage_error" or any(
-            span.operation in ("user_persistence", "persistence")
-            and span.status == "error"
+            span.status == "error"
+            and (
+                span.operation == "user_persistence"
+                or (span.operation == "persistence" and span.round_number is not None)
+            )
             for span in self._spans
         ):
             return "persistence_error"

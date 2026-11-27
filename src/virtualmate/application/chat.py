@@ -256,6 +256,22 @@ class Chat:
             if isinstance(entry, ToolResultPrunedEntry)
             for message_id in entry.target_message_ids
         )
+        latest_pruned_position = max(
+            (
+                entry.position
+                for entry in timeline
+                if isinstance(entry, ToolResultPrunedEntry)
+            ),
+            default=0,
+        )
+        allow_usage_anchor = latest_pruned_position == 0 or any(
+            entry.position > latest_pruned_position
+            and isinstance(entry.message, AssistantMessage)
+            and entry.message.usage is not None
+            and entry.message.usage.input_tokens > 0
+            for entry in timeline
+            if isinstance(entry, MessageEntry)
+        )
         memories = tuple(
             Memory(memory.id, memory.text)
             for memory in self.memories.list_for_role(role_id)
@@ -355,6 +371,7 @@ class Chat:
                 profile,
                 history,
                 already_pruned_ids,
+                allow_usage_anchor,
                 memories,
                 conversation.id,
                 user_entry,
@@ -387,6 +404,7 @@ class Chat:
         profile: RoleProfile,
         history: tuple[Message, ...],
         already_pruned_ids: frozenset[str],
+        allow_usage_anchor: bool,
         memories: tuple[Memory, ...],
         conversation_id: str,
         user_entry: MessageEntry | None,
@@ -473,6 +491,7 @@ class Chat:
                         tools=self.tools,
                         already_pruned_ids=already_pruned_ids,
                         pruning_policy=self.pruning_policy,
+                        allow_usage_anchor=allow_usage_anchor,
                         on_context=handle_context,
                     )
                 ) as stream:
