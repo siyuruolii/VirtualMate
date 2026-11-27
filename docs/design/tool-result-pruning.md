@@ -105,13 +105,40 @@ type ConversationEntry = Annotated[
 新建纯函数深模块 `src/virtualmate/agent/context.py`（零 `sqlite3`、零 `conversations`、零 `adapters.provider` 依赖）：
 
 ```python
+DEFAULT_MODEL_CONTEXT_WINDOW = 64_000
+
+def resolve_model_context_window(model_name: str | None) -> int: ...
+
 @dataclass(frozen=True)
 class ToolResultPruningPolicy:
     """控制历史工具结果按总上下文高/低水位线触发裁剪的策略参数。"""
 
     high_watermark_tokens: int = 32_000
-    low_watermark_tokens: int = 20_000
+    low_watermark_tokens: int = 19_200
     min_result_chars: int = 500
+
+    @classmethod
+    def for_context_window(
+        cls,
+        context_window_tokens: int,
+        *,
+        high_ratio: float = 0.50,
+        low_ratio: float = 0.30,
+        max_high_watermark_tokens: int = 128_000,
+        min_result_chars: int = 500,
+    ) -> ToolResultPruningPolicy: ...
+
+    @classmethod
+    def for_model(
+        cls,
+        model_name: str | None,
+        *,
+        context_window_tokens: int | None = None,
+        high_ratio: float = 0.50,
+        low_ratio: float = 0.30,
+        max_high_watermark_tokens: int = 128_000,
+        min_result_chars: int = 500,
+    ) -> ToolResultPruningPolicy: ...
 
 
 @dataclass(frozen=True)
@@ -124,6 +151,10 @@ class ToolResultPruningResult:
     pruned_tool_result_count: int = 0
     pruned_chars: int = 0
 ```
+
+模型自适应窗口与水位派生约定：
+* `resolve_model_context_window(model_name)` 规范化模型名（去空白、小写、若含 `/` 取末段）并按保守前缀表映射：`gpt-4.1` / `gpt-5` / `gemini-` → `1_000_000`；`claude-` → `200_000`；`deepseek-` / `gpt-4o` / `gpt-4-turbo` / `o1` / `o3` / `o4-` / `qwen` → `128_000`；`gpt-4` → `32_000`；`None` / 空串 / `fixture` / 未知模型回退 `DEFAULT_MODEL_CONTEXT_WINDOW`（`64_000`）。
+* `for_context_window` / `for_model` 按默认 `50% / 30%` 派生高/低水位，并将高水位封顶于 `max_high_watermark_tokens = 128_000` 后等比缩放低水位（32K → 16K/9.6K、64K 回退 → 32K/19.2K、128K → 64K/38.4K、200K → 100K/60K、1M → 128K/76.8K）；`ToolResultPruningPolicy()` 默认值与 64K 回退（`32_000 / 19_200`）对齐。
 
 Token 估算纯函数：
 * `text_token_units(text: str) -> int`：ASCII 计 1 单位，非 ASCII 计 4 单位（`len(text) + 3 * non_ascii`）；
@@ -199,8 +230,10 @@ def prune_historical_tool_results(
   * `Chat.history(role_id)` 继续调用 `conversations.entries_for_role(role_id)`（完整原始消息视图）。
   * `Chat.start(role_id, ...)` 调用 `conversations.timeline_for_role(role_id)` 一次性还原 `history` 与 `already_pruned_ids` 并传入 `Chat.drive` → `run_turn`。
   * `Chat.drive` 的 `handle_context(fact)` 在收到非空 `fact.newly_pruned_tool_result_ids` 时，在模型请求发出前调用 `conversations.append_tool_result_pruned(conversation_id, fact.newly_pruned_tool_result_ids)` 并通过 `PersistenceRecorded` 向观察者汇报（若该记录落盘异常，捕获 `sqlite3.Error`/`ValueError` 记录错误跨度并经 `ChatOutcome.warning` 告警，不丢失已入库的用户消息）。
+* **`desktop/__main__.py`**：
+  * 读取可选环境变量 `VIRTUALMATE_MODEL_CONTEXT_WINDOW`（非空时严格解析为正整数，非法值快速失败抛出 `ValueError`），并结合当前模型名（fixture 模式为 `"fixture"`，真实模式为 `OPENAI_MODEL`，默认 `"deepseek-flash"`）调用 `ToolResultPruningPolicy.for_model(model_name, context_window_tokens=...)` 注入 `Chat`。
 * **`agent/__init__.py` & `conversations/__init__.py` & `pyproject.toml`**：
-  * `conversations/__init__.py` 公开导出 `ConversationEntry` 与 `ToolResultPrunedEntry`；`agent/__init__.py` 公开导出 `ToolResultPruningPolicy`。
+  * `conversations/__init__.py` 公开导出 `ConversationEntry` 与 `ToolResultPrunedEntry`；`agent/__init__.py` 公开导出 `ToolResultPruningPolicy` 与 `resolve_model_context_window`。
   * `pyproject.toml` 将 `virtualmate.agent.context` 加入 `protected_modules`（`Agent callers use its public interface`）、`forbidden_modules`（`Provider contracts are independent of Agent execution`）与 `source_modules`（`Domain models are independent of persistence`）。
 
 ---

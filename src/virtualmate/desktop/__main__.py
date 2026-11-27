@@ -17,6 +17,7 @@ from virtualmate.adapters.openai_chat import OpenAIChatModel
 from virtualmate.agent import (
     Model,
     Tool,
+    ToolResultPruningPolicy,
     TraceCaptureConfig,
     local_time_tool,
     workspace_tools,
@@ -56,13 +57,42 @@ def _capture_content_enabled() -> bool:
     return raw.strip().lower() in ("1", "true")
 
 
+def _parse_model_context_window() -> int | None:
+    """从环境变量解析可选正整数模型上下文窗口覆盖值，非法输入时抛出 ValueError。"""
+    raw = os.environ.get("VIRTUALMATE_MODEL_CONTEXT_WINDOW")
+    if raw is None or not raw.strip():
+        return None
+    stripped = raw.strip()
+    try:
+        value = int(stripped)
+    except ValueError as exc:
+        raise ValueError(
+            f"VIRTUALMATE_MODEL_CONTEXT_WINDOW 必须为正整数，当前值无效：{raw!r}。"
+        ) from exc
+    if value <= 0:
+        raise ValueError(
+            f"VIRTUALMATE_MODEL_CONTEXT_WINDOW 必须大于 0，当前值无效：{raw!r}。"
+        )
+    return value
+
+
 def write(message: BaseModel) -> None:
     """输出并立即刷新一行 ASCII 安全的 JSON，中文通过 JSON 转义保留。"""
     print(json.dumps(message.model_dump(mode="json"), ensure_ascii=True), flush=True)
 
 
-async def serve(data_dir: Path, model: Model, project_root: Path | None = None) -> None:
-    """按项目配置注册工具，管理业务库与轨迹库生命周期并处理桌面请求。"""
+async def serve(
+    data_dir: Path,
+    model: Model,
+    project_root: Path | None = None,
+    *,
+    model_name: str | None = None,
+    context_window_tokens: int | None = None,
+) -> None:
+    """按项目配置注册工具与模型自适应裁剪策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
+    pruning_policy = ToolResultPruningPolicy.for_model(
+        model_name, context_window_tokens=context_window_tokens
+    )
     tools: tuple[Tool, ...] = (local_time_tool(),)
     if project_root is not None:
         tools += workspace_tools(project_root)
@@ -87,6 +117,7 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
                 lambda update: write(Notification(update=update)),
                 tools=tools,
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
+                pruning_policy=pruning_policy,
             )
             role_lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
 
@@ -211,10 +242,12 @@ async def serve(data_dir: Path, model: Model, project_root: Path | None = None) 
 
 
 async def run(data_dir: Path) -> None:
-    """读取环境配置选择模型，并管理真实模型客户端的生命周期。"""
+    """读取环境配置选择模型与上下文窗口，并管理真实模型客户端的生命周期。"""
     mode = os.environ.get("VIRTUALMATE_MODEL_MODE")
+    context_window_tokens = _parse_model_context_window()
     async with AsyncExitStack() as stack:
         model: Model
+        model_name: str
         if mode in ("fixture", "fixture-error", "fixture-controlled"):
             port = (
                 int(os.environ["VIRTUALMATE_MODEL_FIXTURE_PORT"])
@@ -222,7 +255,9 @@ async def run(data_dir: Path) -> None:
                 else None
             )
             model = FixtureModel(mode, port)
+            model_name = "fixture"
         else:
+            model_name = os.environ.get("OPENAI_MODEL", "deepseek-flash")
             client = (
                 await stack.enter_async_context(
                     AsyncOpenAI(
@@ -236,11 +271,15 @@ async def run(data_dir: Path) -> None:
                 if os.environ.get("OPENAI_API_KEY")
                 else None
             )
-            model = OpenAIChatModel(
-                client, os.environ.get("OPENAI_MODEL", "deepseek-flash")
-            )
+            model = OpenAIChatModel(client, model_name)
         project_root = os.environ.get("VIRTUALMATE_PROJECT_ROOT")
-        await serve(data_dir, model, Path(project_root) if project_root else None)
+        await serve(
+            data_dir,
+            model,
+            Path(project_root) if project_root else None,
+            model_name=model_name,
+            context_window_tokens=context_window_tokens,
+        )
 
 
 def main() -> None:

@@ -30,6 +30,7 @@ from virtualmate.agent import (
     RunTrigger,
     StopReason,
     Tool,
+    ToolResultPruningPolicy,
     TraceCaptureConfig,
     TraceObserver,
     TraceSink,
@@ -37,7 +38,11 @@ from virtualmate.agent import (
     TurnStartEvent,
     run_turn,
 )
-from virtualmate.conversations import Conversations, MessageEntry
+from virtualmate.conversations import (
+    Conversations,
+    MessageEntry,
+    ToolResultPrunedEntry,
+)
 from virtualmate.messages import (
     AssistantMessage,
     Message,
@@ -90,8 +95,15 @@ class ActiveRun:
 
 _UTC_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _TRACE_WRITE_WARNING = "运行轨迹写入失败，请检查数据目录权限。"
+_PRUNE_WRITE_WARNING = "上下文裁剪记录保存失败，本次回复仍已继续。"
 
 type ObserverFactory = Callable[[str, str, RunTrigger], RunObserver]
+
+
+def _merge_warnings(*warnings: str | None) -> str | None:
+    """按顺序合并多个非空非致命警告，全为空时返回 None。"""
+    parts = [warning for warning in warnings if warning]
+    return "".join(parts) if parts else None
 
 
 def _utc_now_iso() -> str:
@@ -181,8 +193,9 @@ class Chat:
         tools: tuple[Tool, ...] = (),
         capture: TraceCaptureConfig = TraceCaptureConfig(),
         observer_factories: Sequence[ObserverFactory] = (),
+        pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     ) -> None:
-        """接收仓储、模型、轨迹写入器与通知出口，初始化本进程运行状态。"""
+        """接收仓储、模型、轨迹写入器、裁剪策略与通知出口，初始化本进程运行状态。"""
         self.roles = roles
         self.conversations = conversations
         self.memories = memories
@@ -191,6 +204,7 @@ class Chat:
         self.trace_sink = trace_sink
         self.capture = capture
         self.observer_factories = tuple(observer_factories)
+        self.pruning_policy = pruning_policy
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.recovery: dict[str, Recovery | None] = {}
@@ -232,8 +246,15 @@ class Chat:
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
         role = self.roles.get(role_id)
+        timeline = self.conversations.timeline_for_role(role_id)
         history = tuple(
-            entry.message for entry in self.conversations.entries_for_role(role_id)
+            entry.message for entry in timeline if isinstance(entry, MessageEntry)
+        )
+        already_pruned_ids = frozenset(
+            message_id
+            for entry in timeline
+            if isinstance(entry, ToolResultPrunedEntry)
+            for message_id in entry.target_message_ids
         )
         memories = tuple(
             Memory(memory.id, memory.text)
@@ -333,6 +354,7 @@ class Chat:
                 role_id,
                 profile,
                 history,
+                already_pruned_ids,
                 memories,
                 conversation.id,
                 user_entry,
@@ -364,6 +386,7 @@ class Chat:
         role_id: str,
         profile: RoleProfile,
         history: tuple[Message, ...],
+        already_pruned_ids: frozenset[str],
         memories: tuple[Memory, ...],
         conversation_id: str,
         user_entry: MessageEntry | None,
@@ -376,6 +399,7 @@ class Chat:
         save_failed = False
         save_error: str | None = None
         save_error_type: ErrorType | None = None
+        pruning_warning: str | None = None
         unexpected_error: str | None = None
         unexpected_error_type: ErrorType | None = None
         saved_message: Message | None = None
@@ -386,8 +410,55 @@ class Chat:
         current_round: int | None = None
 
         def handle_context(fact: ContextPrepared) -> None:
-            """将上下文准备事实扇出给主观察者与额外订阅者。"""
+            """将上下文准备事实扇出给观察者，并在发起模型流前落盘新增裁剪事实。"""
+            nonlocal pruning_warning
             _fan_out_context(observer, extra_observers, fact)
+            if not fact.newly_pruned_tool_result_ids:
+                return
+            prune_started_at = _utc_now_iso()
+            prune_started_perf = perf_counter()
+            try:
+                self.conversations.append_tool_result_pruned(
+                    conversation_id,
+                    fact.newly_pruned_tool_result_ids,
+                )
+            except (sqlite3.Error, ValueError) as exc:
+                prune_elapsed_ms = max(
+                    0.0, (perf_counter() - prune_started_perf) * 1000.0
+                )
+                prune_error_type: ErrorType = (
+                    "validation_error"
+                    if isinstance(exc, ValueError)
+                    else "storage_error"
+                )
+                _fan_out_persistence(
+                    observer,
+                    extra_observers,
+                    PersistenceRecorded(
+                        operation="persistence",
+                        status="error",
+                        started_at=prune_started_at,
+                        ended_at=_advance_utc_iso(prune_started_at, prune_elapsed_ms),
+                        elapsed_ms=prune_elapsed_ms,
+                        saved_message_ids=(),
+                        error_type=prune_error_type,
+                    ),
+                )
+                pruning_warning = _PRUNE_WRITE_WARNING
+                return
+            prune_elapsed_ms = max(0.0, (perf_counter() - prune_started_perf) * 1000.0)
+            _fan_out_persistence(
+                observer,
+                extra_observers,
+                PersistenceRecorded(
+                    operation="persistence",
+                    status="ok",
+                    started_at=prune_started_at,
+                    ended_at=_advance_utc_iso(prune_started_at, prune_elapsed_ms),
+                    elapsed_ms=prune_elapsed_ms,
+                    saved_message_ids=fact.newly_pruned_tool_result_ids,
+                ),
+            )
 
         try:
             try:
@@ -400,6 +471,8 @@ class Chat:
                         run_id=run_id,
                         stop=stop,
                         tools=self.tools,
+                        already_pruned_ids=already_pruned_ids,
+                        pruning_policy=self.pruning_policy,
                         on_context=handle_context,
                     )
                 ) as stream:
@@ -531,7 +604,7 @@ class Chat:
                 stop_reason=stop_reason,
                 error_type=root_error_type,
             )
-            warning = self.record(trace)
+            warning = _merge_warnings(pruning_warning, self.record(trace))
             recovery = recovery_for(saved_message)
             if saved_message is None:
                 latest = history[-1]

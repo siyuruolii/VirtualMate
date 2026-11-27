@@ -13,7 +13,11 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from typing import IO, Any
+from unittest.mock import patch
 
+from virtualmate.agent import ToolResultPruningPolicy
+from virtualmate.desktop.__main__ import _parse_model_context_window, serve
+from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.traces import TraceStore, close_traces, connect_traces
 
 AVATAR_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)\Z")
@@ -733,3 +737,100 @@ class DesktopTest(unittest.TestCase):
                 self.assertIn("... [truncated ", captured_json)
             finally:
                 close_traces(trace_conn)
+
+    def test_model_context_window_env_parsing_and_policy_wiring(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VIRTUALMATE_MODEL_CONTEXT_WINDOW", None)
+            self.assertIsNone(_parse_model_context_window())
+
+        for blank in ("", "   "):
+            with (
+                self.subTest(blank=repr(blank)),
+                patch.dict(os.environ, {"VIRTUALMATE_MODEL_CONTEXT_WINDOW": blank}),
+            ):
+                self.assertIsNone(_parse_model_context_window())
+
+        with patch.dict(os.environ, {"VIRTUALMATE_MODEL_CONTEXT_WINDOW": " 32000 "}):
+            self.assertEqual(_parse_model_context_window(), 32_000)
+
+        for invalid in ("0", "-100", "abc", "12.5"):
+            with (
+                self.subTest(invalid=invalid),
+                patch.dict(os.environ, {"VIRTUALMATE_MODEL_CONTEXT_WINDOW": invalid}),
+                self.assertRaises(ValueError),
+            ):
+                _parse_model_context_window()
+
+        # Verify serve() wires ToolResultPruningPolicy.for_model into Chat
+        import asyncio
+        import io
+
+        captured_policies: list[ToolResultPruningPolicy] = []
+
+        from virtualmate.application import Chat as RealChat
+
+        def capture_chat(*args: Any, **kwargs: Any) -> RealChat:
+            captured_policies.append(kwargs["pruning_policy"])
+            return RealChat(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch("virtualmate.desktop.__main__.Chat", side_effect=capture_chat),
+                patch("sys.stdin", io.StringIO("")),
+            ):
+                asyncio.run(
+                    serve(
+                        Path(directory),
+                        FixtureModel("fixture"),
+                        model_name="deepseek-chat",
+                    )
+                )
+            with (
+                patch("virtualmate.desktop.__main__.Chat", side_effect=capture_chat),
+                patch("sys.stdin", io.StringIO("")),
+            ):
+                asyncio.run(
+                    serve(
+                        Path(directory),
+                        FixtureModel("fixture"),
+                        model_name="fixture",
+                        context_window_tokens=2000,
+                    )
+                )
+
+        self.assertEqual(
+            captured_policies,
+            [
+                ToolResultPruningPolicy.for_model("deepseek-chat"),
+                ToolResultPruningPolicy.for_model(
+                    "fixture", context_window_tokens=2000
+                ),
+            ],
+        )
+
+        # Subprocess rejects invalid VIRTUALMATE_MODEL_CONTEXT_WINDOW on startup
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                **os.environ,
+                "VIRTUALMATE_MODEL_MODE": "fixture",
+                "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "invalid",
+            }
+            env.pop("OPENAI_API_KEY", None)
+            completed = subprocess.run(
+                [sys.executable, "-m", "virtualmate.desktop", "--data-dir", directory],
+                input="",
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                env=env,
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("VIRTUALMATE_MODEL_CONTEXT_WINDOW", completed.stderr)
+
+            # Valid override starts and handles requests cleanly
+            res = session(
+                directory,
+                command("roles.list"),
+                env={"VIRTUALMATE_MODEL_CONTEXT_WINDOW": "2000"},
+            )
+            self.assertEqual(res[0]["result"], [])
