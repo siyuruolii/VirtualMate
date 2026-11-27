@@ -3,11 +3,11 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """创建或打开 v3 数据库，校验结构版本、启用外键级联并返回由调用方关闭的连接。"""
+    """创建或打开 v4 数据库，校验结构版本、启用外键级联并返回由调用方关闭的连接。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
@@ -42,15 +42,23 @@ def connect(path: Path) -> sqlite3.Connection:
             created_at TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS message_entries (
+        CREATE TABLE IF NOT EXISTS conversation_entries (
             entry_id TEXT PRIMARY KEY,
             conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
             position INTEGER NOT NULL CHECK (position > 0),
+            kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
             created_at TEXT NOT NULL,
-            message_id TEXT UNIQUE NOT NULL,
-            message TEXT NOT NULL,
-            UNIQUE (conversation_id, position)
+            message_id TEXT UNIQUE,
+            payload TEXT NOT NULL,
+            UNIQUE (conversation_id, position),
+            CHECK (
+                (kind = 'message' AND message_id IS NOT NULL)
+                OR (kind != 'message' AND message_id IS NULL)
+            )
         );
+
+        CREATE INDEX IF NOT EXISTS idx_conversation_entries_kind
+            ON conversation_entries(conversation_id, kind, position);
 
         CREATE TABLE IF NOT EXISTS role_memories (
             position INTEGER PRIMARY KEY AUTOINCREMENT,

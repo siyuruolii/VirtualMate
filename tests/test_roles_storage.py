@@ -1,14 +1,26 @@
 import sqlite3
 import time
 import unittest
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
-from virtualmate.conversations import Conversations
-from virtualmate.messages import TextContent, UserMessage
+from virtualmate.conversations import (
+    ConversationEntry,
+    Conversations,
+    MessageEntry,
+    ToolResultPrunedEntry,
+)
+from virtualmate.messages import (
+    AssistantMessage,
+    TextContent,
+    ToolCallContent,
+    ToolResultMessage,
+    UserMessage,
+)
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Role, Roles
 from virtualmate.storage import SCHEMA_VERSION, connect
@@ -174,7 +186,7 @@ class RoleModelValidationTest(unittest.TestCase):
 
 class StorageAndRolesRepositoryTest(unittest.TestCase):
     def test_storage_schema_version_and_fast_fail_on_incompatible_db(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 3)
+        self.assertEqual(SCHEMA_VERSION, 4)
         with TemporaryDirectory() as directory:
             base = Path(directory)
 
@@ -186,26 +198,27 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 connect(v0_path)
 
-            # v2 DB with existing tables fails fast
-            v2_path = base / "legacy-v2.sqlite3"
-            with closing(sqlite3.connect(v2_path)) as raw:
-                raw.execute("CREATE TABLE roles (id TEXT PRIMARY KEY)")
-                raw.execute("PRAGMA user_version = 2")
-                raw.commit()
-            with self.assertRaises(ValueError):
-                connect(v2_path)
+            # v2 and v3 DBs with existing tables fail fast
+            for legacy_version in (2, 3):
+                legacy_path = base / f"legacy-v{legacy_version}.sqlite3"
+                with closing(sqlite3.connect(legacy_path)) as raw:
+                    raw.execute("CREATE TABLE roles (id TEXT PRIMARY KEY)")
+                    raw.execute(f"PRAGMA user_version = {legacy_version}")
+                    raw.commit()
+                with self.assertRaises(ValueError):
+                    connect(legacy_path)
 
             # Empty DB with unexpected non-zero user_version fails fast
             bad_empty_path = base / "bad-version.sqlite3"
             with closing(sqlite3.connect(bad_empty_path)) as raw:
-                raw.execute("PRAGMA user_version = 2")
+                raw.execute("PRAGMA user_version = 3")
                 raw.commit()
             with self.assertRaises(ValueError):
                 connect(bad_empty_path)
 
-            # Fresh v3 DB sets user_version=3 and foreign_keys=ON
-            v3_path = base / "virtualmate-v3.sqlite3"
-            with closing(connect(v3_path)) as conn:
+            # Fresh v4 DB sets user_version=4, foreign_keys=ON, and conversation_entries table
+            v4_path = base / "virtualmate-v4.sqlite3"
+            with closing(connect(v4_path)) as conn:
                 self.assertEqual(
                     conn.execute("PRAGMA user_version").fetchone()[0],
                     SCHEMA_VERSION,
@@ -214,10 +227,25 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                     conn.execute("PRAGMA foreign_keys").fetchone()[0],
                     1,
                 )
+                tables = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+                self.assertIn("conversation_entries", tables)
+                self.assertNotIn("message_entries", tables)
+                indexes = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'index'"
+                    )
+                }
+                self.assertIn("idx_conversation_entries_kind", indexes)
 
     def test_create_update_list_delete_and_persistence_across_reopen(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v3.sqlite3"
+            db_path = Path(directory) / "virtualmate-v4.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 first = roles.create(
@@ -336,12 +364,16 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                         content=(TextContent(text="你好"),),
                     ),
                 )
+                conversations.append_tool_result_pruned(target_conv.id, ("m-target",))
                 conversations.append(
                     survivor_conv.id,
                     UserMessage(
                         message_id="m-survivor",
                         content=(TextContent(text="还在"),),
                     ),
+                )
+                conversations.append_tool_result_pruned(
+                    survivor_conv.id, ("m-survivor",)
                 )
                 memories.add(target.id, "目标角色的记忆")
                 memories.add(survivor.id, "保留角色的记忆")
@@ -364,7 +396,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     conn.execute(
-                        "SELECT COUNT(*) FROM message_entries WHERE conversation_id = ?",
+                        "SELECT COUNT(*) FROM conversation_entries WHERE conversation_id = ?",
                         (target_conv.id,),
                     ).fetchone()[0],
                     0,
@@ -377,13 +409,150 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                     0,
                 )
 
-                # Survivor data remains intact
+                # Survivor data remains intact (both message and pruned entries)
                 self.assertEqual(roles.get(survivor.id).id, survivor.id)
                 self.assertEqual(
                     len(conversations.entries_for_role(survivor.id)),
                     1,
                 )
                 self.assertEqual(
+                    len(conversations.timeline_for_role(survivor.id)),
+                    2,
+                )
+                self.assertEqual(
                     len(memories.list_for_role(survivor.id)),
                     1,
                 )
+
+    def test_conversation_entries_dual_view_pruning_records_and_constraints(
+        self,
+    ) -> None:
+        entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "virtualmate-v4.sqlite3"
+            with closing(connect(db_path)) as conn:
+                roles = Roles(conn)
+                conversations = Conversations(conn)
+                role = roles.create("小岚", "温和")
+
+                # Role without a conversation returns empty lists for both views
+                self.assertEqual(conversations.entries_for_role(role.id), [])
+                self.assertEqual(conversations.timeline_for_role(role.id), [])
+
+                conv = conversations.for_role(role.id)
+                user_1 = UserMessage(
+                    message_id="u-1",
+                    content=(TextContent(text="请读取日志"),),
+                )
+                assistant_1 = AssistantMessage(
+                    message_id="a-1",
+                    content=(
+                        ToolCallContent(
+                            tool_call_id="tc-1",
+                            name="read",
+                            arguments={"path": "app.log"},
+                        ),
+                    ),
+                    finish_reason="tool_calls",
+                )
+                tool_1 = ToolResultMessage(
+                    message_id="t-1",
+                    tool_call_id="tc-1",
+                    name="read",
+                    content=(TextContent(text="原始工具结果全文" * 100),),
+                    is_error=False,
+                )
+                e1 = conversations.append(conv.id, user_1)
+                e2, e3 = conversations.append_batch(conv.id, (assistant_1, tool_1))
+
+                # Validation rejects empty sequence, bare string, and blank IDs
+                invalid_id_batches: tuple[Sequence[str], ...] = (
+                    (),
+                    [],
+                    "t-1",
+                    ("",),
+                    ("   ",),
+                    ("t-1", ""),
+                )
+                for bad_ids in invalid_id_batches:
+                    with (
+                        self.subTest(bad_ids=bad_ids),
+                        self.assertRaises(ValueError),
+                    ):
+                        conversations.append_tool_result_pruned(conv.id, bad_ids)
+
+                # Model-level strict validation on ToolResultPrunedEntry
+                with self.assertRaises(ValidationError):
+                    ToolResultPrunedEntry(
+                        entry_id="bad-1",
+                        conversation_id=conv.id,
+                        position=1,
+                        created_at="2026-11-27T00:00:00+00:00",
+                        target_message_ids=(),
+                    )
+                with self.assertRaises(ValidationError):
+                    ToolResultPrunedEntry(
+                        entry_id="bad-2",
+                        conversation_id=conv.id,
+                        position=1,
+                        created_at="2026-11-27T00:00:00+00:00",
+                        target_message_ids=("   ",),
+                    )
+
+                # Deduplicates preserving order and stores NULL message_id
+                pruned = conversations.append_tool_result_pruned(
+                    conv.id, ["t-1", "t-2", "t-1", "t-3", "t-2"]
+                )
+                self.assertEqual(pruned.type, "tool_result_pruned")
+                self.assertEqual(pruned.position, 4)
+                self.assertEqual(pruned.target_message_ids, ("t-1", "t-2", "t-3"))
+
+                # Subsequent message gets position=5, making MessageEntry positions non-contiguous
+                user_2 = UserMessage(
+                    message_id="u-2",
+                    content=(TextContent(text="下一轮问题"),),
+                )
+                e5 = conversations.append(conv.id, user_2)
+                self.assertEqual(e1.type, "message")
+                self.assertEqual(
+                    (e1.position, e2.position, e3.position, e5.position), (1, 2, 3, 5)
+                )
+
+                # Database CHECK enforces message_id nullability by kind
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(
+                        """INSERT INTO conversation_entries
+                           (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                           VALUES ('bad-msg', ?, 6, 'message', '2026-11-27T00:00:00+00:00', NULL, '{}')""",
+                        (conv.id,),
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(
+                        """INSERT INTO conversation_entries
+                           (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                           VALUES ('bad-prune', ?, 6, 'tool_result_pruned', '2026-11-27T00:00:00+00:00', 'should-be-null', '{"target_message_ids":["t-1"]}')""",
+                        (conv.id,),
+                    )
+
+            # Reopen and verify dual views + discriminated union round-trip
+            with closing(connect(db_path)) as reopened:
+                reopened_conversations = Conversations(reopened)
+                messages_view = reopened_conversations.entries_for_role(role.id)
+                timeline_view = reopened_conversations.timeline_for_role(role.id)
+
+                self.assertEqual([e.position for e in messages_view], [1, 2, 3, 5])
+                self.assertTrue(all(isinstance(e, MessageEntry) for e in messages_view))
+                self.assertEqual(messages_view[2].message, tool_1)
+
+                self.assertEqual([e.position for e in timeline_view], [1, 2, 3, 4, 5])
+                self.assertEqual(
+                    [e.type for e in timeline_view],
+                    ["message", "message", "message", "tool_result_pruned", "message"],
+                )
+                pruned_loaded = timeline_view[3]
+                assert isinstance(pruned_loaded, ToolResultPrunedEntry)
+                self.assertEqual(pruned_loaded, pruned)
+
+                for entry in timeline_view:
+                    round_tripped = entry_adapter.validate_json(entry.model_dump_json())
+                    self.assertEqual(round_tripped, entry)

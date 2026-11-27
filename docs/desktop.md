@@ -17,7 +17,7 @@ npm start
 
 用户消息在请求模型前保存，助手回复逐段出现。点击「停止」后，界面显示「正在停止」，已收到的内容保留为中断回复。「继续」会基于现有历史生成一条新回复；模型在输出前失败时可「重试」。切换角色后，之前角色的回复可在后台继续生成。正常关闭应用会尝试取消活动回复并保存已收到的内容。
 
-界面按 SQLite 中的线性记录展示全部历史。Harness 使用该角色的完整消息序列作为模型上下文，并在发给模型的副本中标明中断回复。trace 记录实际使用的消息和记忆 ID。
+界面按 SQLite 中的统一只增记录流 `conversation_entries` 展示全部原始历史。Harness 每次运行按完整时间线重放既有上下文事实，并在总上下文达到模型自适应高水位线时，仅在发给模型的上下文副本中将过旧且超过 500 字符的历史工具结果正文折叠为结构化元数据占位（同时追加写入 `tool_result_pruned` 事实以支持重启后无损恢复，界面展示的原始历史始终完整保留）；可通过环境变量 `VIRTUALMATE_MODEL_CONTEXT_WINDOW`（正整数 token 数）显式覆盖模型上下文窗口以调整裁剪水位。曾中断的回复也会在模型副本中标明，trace 记录实际使用的消息和记忆 ID 与裁剪统计。
 
 选择角色后，点击右上角「角色记忆」可查看、添加、编辑和删除手动记忆。更新保留原记忆 ID。后续回复只从记忆模块读入当前保存的内容；已写入聊天历史的信息仍随历史传给模型。聊天不会自动写入记忆。
 
@@ -31,7 +31,7 @@ npm start
 
 ## 数据与兼容
 
-持续聊天使用 Electron 用户数据目录中的 `virtualmate-v3.sqlite3`。Windows 默认目录为 `%APPDATA%/virtualmate-desktop/`，托管头像文件位于该目录的 `avatars/`，运行轨迹位于该目录的 `traces/`。使用 `VIRTUALMATE_DATA_DIR` 可以指定其他目录。新文件从空库开始，原 `virtualmate.sqlite3`、`virtualmate-v2.sqlite3` 及历史评估证据保留在原处。
+持续聊天使用 Electron 用户数据目录中的 `virtualmate-v4.sqlite3`（`SCHEMA_VERSION = 4`，统一只增 `conversation_entries` 表，详见 [ADR 0010](adr/0010-unified-conversation-entries.md)）。Windows 默认目录为 `%APPDATA%/virtualmate-desktop/`，托管头像文件位于该目录的 `avatars/`，运行轨迹位于该目录的 `traces.sqlite3`。使用 `VIRTUALMATE_DATA_DIR` 可以指定其他目录。新文件从空库开始，原 `virtualmate.sqlite3`、`virtualmate-v2.sqlite3`、`virtualmate-v3.sqlite3` 及历史评估证据保留在原处。
 
 桌面请求按操作严格校验，拒绝缺失字段、非预期类型和多余字段。角色名称、soul、选填角色卡文本与手动记忆按字段裁剪首尾空白（空白选填文本归一化为 `null`），消息和工具结果保留原文。旧的同角色多对话命令已移除，读取消息和发送请求都使用角色 ID。
 

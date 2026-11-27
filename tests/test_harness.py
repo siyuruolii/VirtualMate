@@ -11,13 +11,14 @@ from virtualmate.adapters._provider_events import (
     ProviderTextDeltaEvent,
     ProviderToolCallEvent,
 )
-from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider import ModelInput, ToolDefinition
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
     AgentEvent,
     ChatPayload,
     ContextPayload,
+    ContextPrepared,
     ExecuteToolPayload,
     InvokeAgentPayload,
     Memory,
@@ -25,6 +26,8 @@ from virtualmate.agent import (
     PersistenceRecorded,
     RoleProfile,
     RunTrace,
+    Tool,
+    ToolResultPruningPolicy,
     TraceCaptureConfig,
     TraceObserver,
     TraceSpan,
@@ -39,6 +42,11 @@ from virtualmate.agent._redaction import (
     scrub_text,
     scrub_tool_args,
 )
+from virtualmate.agent.context import (
+    estimate_message_token_units,
+    text_token_units,
+    tokens_from_units,
+)
 from virtualmate.agent.memory import format_memories_section
 from virtualmate.agent.provider_events import AssistantSnapshot
 from virtualmate.agent.trace import advance_utc_iso, utc_now_iso
@@ -46,6 +54,7 @@ from virtualmate.messages import (
     AssistantMessage,
     TextContent,
     ToolCallContent,
+    ToolResult,
     ToolResultMessage,
     Usage,
     UserMessage,
@@ -343,6 +352,238 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         tool_span = next(s for s in trace.spans if s.operation == "execute_tool")
         assert isinstance(tool_span.payload, ExecuteToolPayload)
         self.assertEqual(tool_span.payload.tool_args, {"api_key": "<REDACTED>"})
+
+    async def test_run_turn_prunes_historical_tool_results_and_preserves_privacy(
+        self,
+    ) -> None:
+        model = RecordingModel()
+        raw_output = "秘密日志内容：" + "甲" * 1200
+        messages = (
+            UserMessage(
+                message_id="u1",
+                content=(TextContent(text="读取第一个文件"),),
+            ),
+            AssistantMessage(
+                message_id="a1",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="call-1",
+                        name="read",
+                        arguments={"path": "notes/secret.md"},
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="t1",
+                tool_call_id="call-1",
+                name="read",
+                content=(TextContent(text=raw_output),),
+                is_error=False,
+                metadata={"path": "notes/secret.md", "truncated": True},
+            ),
+            AssistantMessage(
+                message_id="a2",
+                content=(TextContent(text="我已经读完了。"),),
+                finish_reason="stop",
+            ),
+            UserMessage(
+                message_id="u2",
+                content=(TextContent(text="好的，总结要点"),),
+            ),
+        )
+        policy = ToolResultPruningPolicy(
+            high_watermark_tokens=800,
+            low_watermark_tokens=400,
+            min_result_chars=500,
+        )
+        captured_facts: list[ContextPrepared] = []
+        _ = [
+            event
+            async for event in run_turn(
+                RoleProfile(name="小岚", soul="温和务实"),
+                messages,
+                model=model,
+                pruning_policy=policy,
+                on_context=captured_facts.append,
+            )
+        ]
+
+        self.assertEqual(len(captured_facts), 1)
+        fact = captured_facts[0]
+        self.assertEqual(fact.newly_pruned_tool_result_ids, ("t1",))
+        self.assertGreater(fact.base_token_units, 0)
+        self.assertTrue(fact.context_budget.compaction_applied)
+        self.assertEqual(fact.context_budget.dropped_message_count, 0)
+        self.assertEqual(fact.context_budget.pruned_tool_result_count, 1)
+        self.assertGreater(fact.context_budget.pruned_chars, 1000)
+
+        sent_tool = next(
+            msg for msg in model.requests[0].messages if msg.message_id == "t1"
+        )
+        self.assertIn("历史工具输出已省略", message_text(sent_tool))
+        self.assertIn("path=notes/secret.md", message_text(sent_tool))
+        self.assertIn("truncated=true", message_text(sent_tool))
+        self.assertNotIn("秘密日志内容", message_text(sent_tool))
+        # Original caller message remains unmutated
+        self.assertEqual(message_text(messages[2]), raw_output)
+
+        # Replay via run_observed_turn with already_pruned_ids maintains zero-content privacy
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和务实"),
+            messages,
+            model=model,
+            already_pruned_ids=frozenset({"t1"}),
+            pruning_policy=policy,
+        )
+        self.assertFalse(trace.content_captured)
+        assert trace.context_budget is not None
+        self.assertTrue(trace.context_budget.compaction_applied)
+        self.assertEqual(trace.context_budget.pruned_tool_result_count, 1)
+        self.assertEqual(
+            trace.context_budget.pruned_chars, fact.context_budget.pruned_chars
+        )
+        serialized = trace.model_dump_json()
+        for leak in ("秘密日志内容", "notes/secret.md", "甲甲甲"):
+            self.assertNotIn(leak, serialized)
+
+    async def test_multi_round_trace_observer_tracks_cjk_token_units_and_pruning_metrics(
+        self,
+    ) -> None:
+        chinese_tool_output = "中文返回结果" * 20
+
+        async def _execute_cjk(
+            args: dict[str, object],
+            _on_progress: object,
+            _stop: object,
+        ) -> ToolResult:
+            return ToolResult.from_text(chinese_tool_output)
+
+        cjk_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="查询中文笔记内容",
+                parameters={
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            ),
+            execute=_execute_cjk,  # type: ignore[arg-type]
+        )
+
+        class TwoRoundToolModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.requests: list[ModelInput] = []
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture-model")
+                if len(self.requests) == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="call-cjk",
+                            name="read",
+                            arguments={"query": "周末露营计划"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=300, output_tokens=20)
+                        ),
+                    )
+                else:
+                    yield ProviderTextDeltaEvent(delta="已经帮你整理好了。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=450, output_tokens=15)
+                        ),
+                    )
+
+        historical = (
+            UserMessage(message_id="u0", content=(TextContent(text="先读旧记录"),)),
+            AssistantMessage(
+                message_id="a0",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="call-old",
+                        name="read",
+                        arguments={"query": "旧记录"},
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="t0",
+                tool_call_id="call-old",
+                name="read",
+                content=(TextContent(text="旧内容" * 400),),
+                is_error=False,
+            ),
+            AssistantMessage(
+                message_id="a0-reply",
+                content=(TextContent(text="已阅。"),),
+                finish_reason="stop",
+            ),
+            UserMessage(message_id="u1", content=(TextContent(text="查周末露营"),)),
+        )
+        policy = ToolResultPruningPolicy(
+            high_watermark_tokens=600,
+            low_watermark_tokens=300,
+            min_result_chars=500,
+        )
+        model = TwoRoundToolModel()
+        events: list[AgentEvent] = []
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和务实"),
+            historical,
+            model=model,
+            tools=(cjk_tool,),
+            pruning_policy=policy,
+            on_event=events.append,
+        )
+
+        chat_spans = [s for s in trace.spans if s.operation == "chat"]
+        self.assertEqual(len(chat_spans), 2)
+        round1_budget = chat_spans[0].context_budget
+        round2_budget = chat_spans[1].context_budget
+        assert round1_budget is not None and round2_budget is not None
+
+        # Round 2 carries forward pruning stats from Round 1
+        self.assertTrue(round1_budget.compaction_applied)
+        self.assertEqual(round1_budget.pruned_tool_result_count, 1)
+        self.assertGreater(round1_budget.pruned_chars, 0)
+        self.assertEqual(
+            round2_budget.compaction_applied, round1_budget.compaction_applied
+        )
+        self.assertEqual(
+            round2_budget.pruned_tool_result_count,
+            round1_budget.pruned_tool_result_count,
+        )
+        self.assertEqual(round2_budget.pruned_chars, round1_budget.pruned_chars)
+
+        # Round 2 estimated_input_tokens reflects CJK token units (1 token/CJK char),
+        # matching exact full calculation over instructions + tool def + round-2 messages
+        r2_request = model.requests[1]
+        tool_def = cjk_tool.definition
+        expected_r2_units = (
+            text_token_units(r2_request.instructions)
+            + text_token_units(tool_def.name)
+            + text_token_units(tool_def.description)
+            + text_token_units(json.dumps(tool_def.parameters, ensure_ascii=False))
+            + sum(estimate_message_token_units(m) for m in r2_request.messages)
+        )
+        self.assertEqual(
+            round2_budget.estimated_input_tokens, tokens_from_units(expected_r2_units)
+        )
+        # CJK output has 120 Chinese chars (~120 tokens), so round 2 must grow by well over 100 tokens
+        self.assertGreater(
+            round2_budget.estimated_input_tokens - round1_budget.estimated_input_tokens,
+            120,
+        )
 
 
 class RedactionAndTraceInvariantsTest(unittest.TestCase):

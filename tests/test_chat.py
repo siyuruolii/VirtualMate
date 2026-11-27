@@ -7,14 +7,17 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from pydantic import JsonValue
+
 from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
     ProviderEvent,
     ProviderResponseEndEvent,
     ProviderResponseStartEvent,
     ProviderTextDeltaEvent,
     ProviderToolCallEvent,
 )
-from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider import ModelInput, ToolDefinition
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
@@ -29,6 +32,8 @@ from virtualmate.agent import (
     RunObserver,
     RunTrace,
     RunTrigger,
+    Tool,
+    ToolResultPruningPolicy,
     TraceCaptureConfig,
     TurnEndEvent,
     local_time_tool,
@@ -39,11 +44,13 @@ from virtualmate.agent.provider_events import (
     TextEndEvent,
 )
 from virtualmate.application import Chat, ChatOutcome, ChatUpdate, RoleLifecycle
-from virtualmate.conversations import Conversations
+from virtualmate.conversations import Conversations, ToolResultPrunedEntry
 from virtualmate.messages import (
     AssistantMessage,
     ToolCallContent,
+    ToolResult,
     ToolResultMessage,
+    Usage,
     message_text,
 )
 from virtualmate.role_memory import RoleMemories
@@ -85,8 +92,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             ):
                 if reject_save:
                     connection.executescript("""
-                        CREATE TRIGGER reject_assistant BEFORE INSERT ON message_entries
-                        WHEN json_extract(NEW.message, '$.role') = 'assistant'
+                        CREATE TRIGGER reject_assistant BEFORE INSERT ON conversation_entries
+                        WHEN NEW.kind = 'message' AND json_extract(NEW.payload, '$.role') = 'assistant'
                         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;
                     """)
                 roles = Roles(connection)
@@ -173,8 +180,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             closing(connect(Path(directory) / "chat.sqlite3")) as connection,
         ):
             connection.executescript("""
-                CREATE TRIGGER reject_tool_result BEFORE INSERT ON message_entries
-                WHEN json_extract(NEW.message, '$.role') = 'tool'
+                CREATE TRIGGER reject_tool_result BEFORE INSERT ON conversation_entries
+                WHEN NEW.kind = 'message' AND json_extract(NEW.payload, '$.role') = 'tool'
                 BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;
             """)
             roles = Roles(connection)
@@ -533,9 +540,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 0,
             )
             self.assertEqual(
-                connection.execute("SELECT COUNT(*) FROM message_entries").fetchone()[
-                    0
-                ],
+                connection.execute(
+                    "SELECT COUNT(*) FROM conversation_entries"
+                ).fetchone()[0],
                 0,
             )
             self.assertEqual(
@@ -908,3 +915,961 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(chat_span.payload.reply_truncated)
             finally:
                 close_traces(trace_conn)
+
+    async def test_below_watermark_tool_results_are_not_pruned(self) -> None:
+        recorded_requests: list[ModelInput] = []
+        large_payload = "L" * 1200
+
+        async def read_log(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            return ToolResult.from_text(
+                large_payload,
+                metadata={"path": str(arguments["path"]), "next_offset": 1201},
+            )
+
+        read_log_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取日志",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            ),
+            execute=read_log,
+        )
+
+        class TwoTurnModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture")
+                if len(recorded_requests) == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-1",
+                            name="read",
+                            arguments={"path": "logs/a.log"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderTextDeltaEvent(delta=f"reply-{len(recorded_requests)}")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            role = roles.create("小岚", "温和")
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                RoleMemories(connection),
+                TwoTurnModel(),
+                sink,
+                notify,
+                tools=(read_log_tool,),
+                pruning_policy=ToolResultPruningPolicy(
+                    high_watermark_tokens=10_000,
+                    low_watermark_tokens=5_000,
+                    min_result_chars=500,
+                ),
+            )
+            try:
+                chat.start(role.id, text="先读日志")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                ended.clear()
+                chat.start(role.id, text="再确认一下")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            self.assertEqual(len(recorded_requests), 3)
+            turn2_tools = [
+                msg
+                for msg in recorded_requests[2].messages
+                if isinstance(msg, ToolResultMessage)
+            ]
+            self.assertEqual(len(turn2_tools), 1)
+            self.assertEqual(message_text(turn2_tools[0]), large_payload)
+            self.assertFalse(
+                any(
+                    isinstance(entry, ToolResultPrunedEntry)
+                    for entry in conversations.timeline_for_role(role.id)
+                )
+            )
+            turn2_budget = sink.traces[-1].context_budget
+            assert turn2_budget is not None
+            self.assertFalse(turn2_budget.compaction_applied)
+            self.assertEqual(turn2_budget.pruned_tool_result_count, 0)
+            self.assertEqual(turn2_budget.pruned_chars, 0)
+
+    async def test_tool_result_pruning_persists_replays_after_restart_and_preserves_hysteresis(
+        self,
+    ) -> None:
+        recorded_requests: list[ModelInput] = []
+        payload_a = "A" * 2400
+        payload_b = "B" * 2400
+
+        async def read_log(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            path_arg = str(arguments["path"])
+            text = payload_a if path_arg.endswith("a.log") else payload_b
+            return ToolResult.from_text(
+                text,
+                metadata={"path": path_arg, "next_offset": len(text) + 1},
+            )
+
+        read_log_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取日志",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            ),
+            execute=read_log,
+        )
+
+        class MultiTurnModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                call_idx = len(recorded_requests)
+                yield ProviderResponseStartEvent(model="fixture")
+                if call_idx == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-a",
+                            name="read",
+                            arguments={"path": "logs/a.log"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                if call_idx == 3:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-b",
+                            name="read",
+                            arguments={"path": "logs/b.log"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderTextDeltaEvent(delta=f"reply-{call_idx}")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        policy = ToolResultPruningPolicy(
+            high_watermark_tokens=1200,
+            low_watermark_tokens=850,
+            min_result_chars=500,
+        )
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "chat.sqlite3"
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            with closing(connect(db_path)) as connection:
+                roles = Roles(connection)
+                conversations = Conversations(connection)
+                role = roles.create("小岚", "温和")
+                chat = Chat(
+                    roles,
+                    conversations,
+                    RoleMemories(connection),
+                    MultiTurnModel(),
+                    sink,
+                    notify,
+                    tools=(read_log_tool,),
+                    pruning_policy=policy,
+                )
+                try:
+                    chat.start(role.id, text="读第一份日志")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+
+                    ended.clear()
+                    chat.start(role.id, text="读第二份日志")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+
+                    # Turn 3 crosses high watermark (1200), pruning only tool A down below low watermark (850)
+                    ended.clear()
+                    chat.start(role.id, text="总结两份日志")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await chat.close()
+
+                timeline_before_restart = conversations.timeline_for_role(role.id)
+                pruned_entries = [
+                    entry
+                    for entry in timeline_before_restart
+                    if isinstance(entry, ToolResultPrunedEntry)
+                ]
+                self.assertEqual(len(pruned_entries), 1)
+                history_tools = [
+                    entry.message
+                    for entry in chat.history(role.id).entries
+                    if isinstance(entry.message, ToolResultMessage)
+                ]
+                self.assertEqual(len(history_tools), 2)
+                tool_a_id = history_tools[0].message_id
+                self.assertEqual(pruned_entries[0].target_message_ids, (tool_a_id,))
+                # Full original text stays intact in UI history view
+                self.assertEqual(message_text(history_tools[0]), payload_a)
+                self.assertEqual(message_text(history_tools[1]), payload_b)
+
+                turn3_tools = [
+                    msg
+                    for msg in recorded_requests[4].messages
+                    if isinstance(msg, ToolResultMessage)
+                ]
+                self.assertEqual(len(turn3_tools), 2)
+                placeholder_a = message_text(turn3_tools[0])
+                self.assertIn("历史工具输出已省略", placeholder_a)
+                self.assertIn("tool=read", placeholder_a)
+                self.assertIn("path=logs/a.log", placeholder_a)
+                self.assertIn("next_offset=2401", placeholder_a)
+                self.assertIn("original_chars=2400", placeholder_a)
+                self.assertNotIn("AAAA", placeholder_a)
+                self.assertEqual(message_text(turn3_tools[1]), payload_b)
+
+                turn3_trace = sink.traces[2]
+                assert turn3_trace.context_budget is not None
+                self.assertTrue(turn3_trace.context_budget.compaction_applied)
+                self.assertEqual(turn3_trace.context_budget.pruned_tool_result_count, 1)
+                self.assertGreater(turn3_trace.context_budget.pruned_chars, 2000)
+                span_ops = [span.operation for span in turn3_trace.spans]
+                ctx_idx = span_ops.index("context")
+                chat_idx = span_ops.index("chat")
+                prune_spans = [
+                    span
+                    for span in turn3_trace.spans[ctx_idx + 1 : chat_idx]
+                    if span.operation == "persistence"
+                ]
+                self.assertEqual(len(prune_spans), 1)
+                self.assertEqual(prune_spans[0].status, "ok")
+                self.assertEqual(
+                    prune_spans[0].attributes.get("saved_message_ids"), [tool_a_id]
+                )
+
+            # Simulate app restart: reopen DB and instantiate a fresh Chat
+            reopened_sink = RecordingTraceSink()
+            ended.clear()
+            with closing(connect(db_path)) as reopened_conn:
+                reopened_conversations = Conversations(reopened_conn)
+                reopened_chat = Chat(
+                    Roles(reopened_conn),
+                    reopened_conversations,
+                    RoleMemories(reopened_conn),
+                    MultiTurnModel(),
+                    reopened_sink,
+                    notify,
+                    tools=(read_log_tool,),
+                    pruning_policy=policy,
+                )
+                try:
+                    # Adds ~100 tokens -> effective context stays in (850, 1200) hysteresis band
+                    reopened_chat.start(role.id, text="x" * 400)
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await reopened_chat.close()
+
+                turn4_tools = [
+                    msg
+                    for msg in recorded_requests[5].messages
+                    if isinstance(msg, ToolResultMessage)
+                ]
+                self.assertEqual(len(turn4_tools), 2)
+                self.assertIn("历史工具输出已省略", message_text(turn4_tools[0]))
+                self.assertEqual(message_text(turn4_tools[1]), payload_b)
+
+                pruned_after_restart = [
+                    entry
+                    for entry in reopened_conversations.timeline_for_role(role.id)
+                    if isinstance(entry, ToolResultPrunedEntry)
+                ]
+                self.assertEqual(len(pruned_after_restart), 1)
+
+                reopened_history_tools = [
+                    entry.message
+                    for entry in reopened_chat.history(role.id).entries
+                    if isinstance(entry.message, ToolResultMessage)
+                ]
+                self.assertEqual(message_text(reopened_history_tools[0]), payload_a)
+                self.assertEqual(message_text(reopened_history_tools[1]), payload_b)
+
+                turn4_budget = reopened_sink.traces[0].context_budget
+                assert turn4_budget is not None
+                self.assertTrue(turn4_budget.compaction_applied)
+                self.assertEqual(turn4_budget.pruned_tool_result_count, 1)
+                self.assertGreater(turn4_budget.pruned_chars, 2000)
+
+    async def test_continue_protects_current_turn_unconsumed_tool_result_from_pruning(
+        self,
+    ) -> None:
+        recorded_requests: list[ModelInput] = []
+        large_payload = "C" * 2400
+
+        async def read_log(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            return ToolResult.from_text(
+                large_payload, metadata={"path": "logs/current.log"}
+            )
+
+        read_log_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取日志",
+                parameters={"type": "object", "properties": {}},
+            ),
+            execute=read_log,
+        )
+
+        class FailAfterToolThenSucceed(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                call_idx = len(recorded_requests)
+                if call_idx == 1:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-curr",
+                            name="read",
+                            arguments={},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                if call_idx == 2:
+                    raise RuntimeError("transient network drop before consuming tool")
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="已读取并继续完成。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            role = roles.create("小岚", "温和")
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                RoleMemories(connection),
+                FailAfterToolThenSucceed(),
+                sink,
+                notify,
+                tools=(read_log_tool,),
+                pruning_policy=ToolResultPruningPolicy(
+                    high_watermark_tokens=200,
+                    low_watermark_tokens=50,
+                    min_result_chars=500,
+                ),
+            )
+            try:
+                chat.start(role.id, text="读当前日志")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                self.assertEqual(chat.history(role.id).recovery, "continue")
+                ended.clear()
+                chat.start(role.id, recovery="continue")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            self.assertEqual(len(recorded_requests), 3)
+            resumed_tools = [
+                msg
+                for msg in recorded_requests[2].messages
+                if isinstance(msg, ToolResultMessage)
+            ]
+            self.assertEqual(len(resumed_tools), 1)
+            self.assertEqual(message_text(resumed_tools[0]), large_payload)
+            self.assertFalse(
+                any(
+                    isinstance(entry, ToolResultPrunedEntry)
+                    for entry in conversations.timeline_for_role(role.id)
+                )
+            )
+            resumed_budget = sink.traces[-1].context_budget
+            assert resumed_budget is not None
+            self.assertFalse(resumed_budget.compaction_applied)
+            self.assertEqual(resumed_budget.pruned_tool_result_count, 0)
+
+    async def test_failed_pruning_persistence_warns_without_breaking_reply(
+        self,
+    ) -> None:
+        large_payload = "D" * 2400
+
+        async def read_log(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            return ToolResult.from_text(
+                large_payload, metadata={"path": "logs/warn.log"}
+            )
+
+        read_log_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取日志",
+                parameters={"type": "object", "properties": {}},
+            ),
+            execute=read_log,
+        )
+
+        for trace_fails in (False, True):
+            with (
+                self.subTest(trace_fails=trace_fails),
+                TemporaryDirectory() as directory,
+                closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+            ):
+                call_count = 0
+
+                class Model(StreamingProvider):
+                    async def _stream_provider_events(
+                        self, request: ModelInput
+                    ) -> AsyncGenerator[ProviderEvent]:
+                        nonlocal call_count
+                        call_count += 1
+                        yield ProviderResponseStartEvent(model="fixture")
+                        if call_count == 1:
+                            yield ProviderToolCallEvent(
+                                tool_call=ToolCallContent(
+                                    tool_call_id="tc-warn",
+                                    name="read",
+                                    arguments={},
+                                )
+                            )
+                            yield ProviderResponseEndEvent(
+                                finish_reason="tool_calls", message=AssistantSnapshot()
+                            )
+                            return
+                        yield ProviderTextDeltaEvent(delta=f"ok-{call_count}")
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop", message=AssistantSnapshot()
+                        )
+
+                roles = Roles(connection)
+                conversations = Conversations(connection)
+                role = roles.create("小岚", "温和")
+                ended = asyncio.Event()
+                outcomes: list[ChatOutcome] = []
+
+                def notify(update: ChatUpdate) -> None:
+                    if update.outcome is not None:
+                        outcomes.append(update.outcome)
+                        ended.set()
+
+                sink: RecordingTraceSink | FailingTraceSink = (
+                    FailingTraceSink("readonly trace db")
+                    if trace_fails
+                    else RecordingTraceSink()
+                )
+                chat = Chat(
+                    roles,
+                    conversations,
+                    RoleMemories(connection),
+                    Model(),
+                    sink,
+                    notify,
+                    tools=(read_log_tool,),
+                    pruning_policy=ToolResultPruningPolicy(
+                        high_watermark_tokens=400,
+                        low_watermark_tokens=200,
+                        min_result_chars=500,
+                    ),
+                )
+                try:
+                    chat.start(role.id, text="第一轮读取")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+
+                    connection.executescript("""
+                        CREATE TRIGGER reject_pruned BEFORE INSERT ON conversation_entries
+                        WHEN NEW.kind = 'tool_result_pruned'
+                        BEGIN SELECT RAISE(ABORT, 'synthetic prune failure'); END;
+                    """)
+
+                    ended.clear()
+                    chat.start(role.id, text="第二轮触发裁剪")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await chat.close()
+
+                turn2_outcome = outcomes[-1]
+                self.assertEqual(turn2_outcome.status, "ok")
+                self.assertIsNone(turn2_outcome.error)
+                assert turn2_outcome.warning is not None
+                self.assertIn("上下文裁剪记录保存失败", turn2_outcome.warning)
+                if trace_fails:
+                    self.assertIn("运行轨迹写入失败", turn2_outcome.warning)
+                else:
+                    self.assertNotIn("运行轨迹写入失败", turn2_outcome.warning)
+                    assert isinstance(sink, RecordingTraceSink)
+                    turn2_trace = sink.traces[-1]
+                    span_ops = [span.operation for span in turn2_trace.spans]
+                    ctx_idx = span_ops.index("context")
+                    chat_idx = span_ops.index("chat")
+                    failed_prune_spans = [
+                        span
+                        for span in turn2_trace.spans[ctx_idx + 1 : chat_idx]
+                        if span.operation == "persistence"
+                    ]
+                    self.assertEqual(len(failed_prune_spans), 1)
+                    self.assertEqual(failed_prune_spans[0].status, "error")
+                    self.assertEqual(failed_prune_spans[0].error_type, "storage_error")
+
+                saved_texts = [
+                    message_text(entry.message)
+                    for entry in chat.history(role.id).entries
+                ]
+                self.assertIn("第二轮触发裁剪", saved_texts)
+                self.assertEqual(saved_texts[-1], "ok-3")
+
+    async def test_retry_and_continue_after_pruning_do_not_over_prune_from_stale_usage(
+        self,
+    ) -> None:
+        payload_a = "A" * 2400
+        payload_b = "B" * 2400
+
+        async def read_log(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            path_arg = str(arguments["path"])
+            text = payload_a if path_arg.endswith("a.log") else payload_b
+            return ToolResult.from_text(
+                text, metadata={"path": path_arg, "next_offset": len(text) + 1}
+            )
+
+        read_tool_stub = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取日志",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            ),
+            execute=read_log,
+        )
+        policy = ToolResultPruningPolicy(
+            high_watermark_tokens=1200,
+            low_watermark_tokens=800,
+            min_result_chars=500,
+        )
+
+        # (a) Turn 2 prunes t1 and fails with model_error -> chat.retry must not over-prune t2
+        with (
+            self.subTest(case="retry_after_model_error"),
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            recorded_requests: list[ModelInput] = []
+
+            class FailOnTurn2Model(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    recorded_requests.append(request)
+                    idx = len(recorded_requests)
+                    if idx == 1:
+                        yield ProviderResponseStartEvent(model="fixture")
+                        yield ProviderToolCallEvent(
+                            tool_call=ToolCallContent(
+                                tool_call_id="tc-a",
+                                name="read",
+                                arguments={"path": "logs/a.log"},
+                            )
+                        )
+                        yield ProviderToolCallEvent(
+                            tool_call=ToolCallContent(
+                                tool_call_id="tc-b",
+                                name="read",
+                                arguments={"path": "logs/b.log"},
+                            )
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="tool_calls",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=120, output_tokens=20)
+                            ),
+                        )
+                        return
+                    if idx == 2:
+                        yield ProviderResponseStartEvent(model="fixture")
+                        yield ProviderTextDeltaEvent(delta="两份日志都已读完。")
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=1300, output_tokens=20)
+                            ),
+                        )
+                        return
+                    if idx == 3:
+                        yield ProviderErrorEvent(message="synthetic provider error")
+                        return
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(delta="重试成功。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=820, output_tokens=15)
+                        ),
+                    )
+
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            role = roles.create("小岚", "温和")
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                RoleMemories(connection),
+                FailOnTurn2Model(),
+                sink,
+                notify,
+                tools=(read_tool_stub,),
+                pruning_policy=policy,
+            )
+            try:
+                chat.start(role.id, text="读取两份日志")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                ended.clear()
+                chat.start(role.id, text="请总结")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                self.assertEqual(chat.history(role.id).recovery, "retry")
+                ended.clear()
+                chat.start(role.id, recovery="retry")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            pruned_entries = [
+                entry
+                for entry in conversations.timeline_for_role(role.id)
+                if isinstance(entry, ToolResultPrunedEntry)
+            ]
+            self.assertEqual(len(pruned_entries), 1)
+            self.assertEqual(len(pruned_entries[0].target_message_ids), 1)
+
+            retry_tools = [
+                msg
+                for msg in recorded_requests[3].messages
+                if isinstance(msg, ToolResultMessage)
+            ]
+            self.assertEqual(len(retry_tools), 2)
+            self.assertIn("历史工具输出已省略", message_text(retry_tools[0]))
+            self.assertEqual(message_text(retry_tools[1]), payload_b)
+            retry_budget = sink.traces[-1].context_budget
+            assert retry_budget is not None
+            self.assertEqual(retry_budget.pruned_tool_result_count, 1)
+
+        # (b) Turn 2 prunes t1 and is stopped mid-stream (usage=None) -> chat.continue must not over-prune t2
+        with (
+            self.subTest(case="continue_after_midstream_stop"),
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            recorded_requests_b: list[ModelInput] = []
+            turn2_streaming = asyncio.Event()
+            hold_turn2 = asyncio.Event()
+
+            class StopOnTurn2Model(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    recorded_requests_b.append(request)
+                    idx = len(recorded_requests_b)
+                    yield ProviderResponseStartEvent(model="fixture")
+                    if idx == 1:
+                        yield ProviderToolCallEvent(
+                            tool_call=ToolCallContent(
+                                tool_call_id="tc-a",
+                                name="read",
+                                arguments={"path": "logs/a.log"},
+                            )
+                        )
+                        yield ProviderToolCallEvent(
+                            tool_call=ToolCallContent(
+                                tool_call_id="tc-b",
+                                name="read",
+                                arguments={"path": "logs/b.log"},
+                            )
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="tool_calls",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=120, output_tokens=20)
+                            ),
+                        )
+                        return
+                    if idx == 2:
+                        yield ProviderTextDeltaEvent(delta="两份日志都已读完。")
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=1300, output_tokens=20)
+                            ),
+                        )
+                        return
+                    if idx == 3:
+                        yield ProviderTextDeltaEvent(delta="部分总结")
+                        turn2_streaming.set()
+                        await hold_turn2.wait()
+                        return
+                    yield ProviderTextDeltaEvent(delta="继续完成总结。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=830, output_tokens=15)
+                        ),
+                    )
+
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            role = roles.create("小岚", "温和")
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+
+            def notify_b(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                RoleMemories(connection),
+                StopOnTurn2Model(),
+                sink,
+                notify_b,
+                tools=(read_tool_stub,),
+                pruning_policy=policy,
+            )
+            try:
+                chat.start(role.id, text="读取两份日志")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                ended.clear()
+                turn2_run_id = chat.start(role.id, text="请总结")
+                async with asyncio.timeout(5):
+                    await turn2_streaming.wait()
+                chat.stop(turn2_run_id)
+                hold_turn2.set()
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                self.assertEqual(chat.history(role.id).recovery, "continue")
+                ended.clear()
+                chat.start(role.id, recovery="continue")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            pruned_entries_b = [
+                entry
+                for entry in conversations.timeline_for_role(role.id)
+                if isinstance(entry, ToolResultPrunedEntry)
+            ]
+            self.assertEqual(len(pruned_entries_b), 1)
+            self.assertEqual(len(pruned_entries_b[0].target_message_ids), 1)
+
+            continue_tools = [
+                msg
+                for msg in recorded_requests_b[3].messages
+                if isinstance(msg, ToolResultMessage)
+            ]
+            self.assertEqual(len(continue_tools), 2)
+            self.assertIn("历史工具输出已省略", message_text(continue_tools[0]))
+            self.assertEqual(message_text(continue_tools[1]), payload_b)
+            continue_budget = sink.traces[-1].context_budget
+            assert continue_budget is not None
+            self.assertEqual(continue_budget.pruned_tool_result_count, 1)
+
+    async def test_failed_pruning_persistence_does_not_hijack_model_error_stop_reason(
+        self,
+    ) -> None:
+        large_payload = "E" * 2400
+
+        async def read_log(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            return ToolResult.from_text(
+                large_payload, metadata={"path": "logs/err.log"}
+            )
+
+        read_tool_stub = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取日志",
+                parameters={"type": "object", "properties": {}},
+            ),
+            execute=read_log,
+        )
+
+        call_count = 0
+
+        class FailTurn2Model(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-err",
+                            name="read",
+                            arguments={},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                if call_count == 2:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(delta="首轮完成")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderErrorEvent(message="upstream model failure")
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            role = roles.create("小岚", "温和")
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+            outcomes: list[ChatOutcome] = []
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    outcomes.append(update.outcome)
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                RoleMemories(connection),
+                FailTurn2Model(),
+                sink,
+                notify,
+                tools=(read_tool_stub,),
+                pruning_policy=ToolResultPruningPolicy(
+                    high_watermark_tokens=400,
+                    low_watermark_tokens=200,
+                    min_result_chars=500,
+                ),
+            )
+            try:
+                chat.start(role.id, text="第一轮读取")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                connection.executescript("""
+                    CREATE TRIGGER reject_pruned BEFORE INSERT ON conversation_entries
+                    WHEN NEW.kind = 'tool_result_pruned'
+                    BEGIN SELECT RAISE(ABORT, 'synthetic prune failure'); END;
+                """)
+
+                ended.clear()
+                chat.start(role.id, text="第二轮触发裁剪并模型失败")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            outcome = outcomes[-1]
+            self.assertEqual(outcome.status, "error")
+            assert outcome.warning is not None
+            self.assertIn("上下文裁剪记录保存失败", outcome.warning)
+
+            trace = sink.traces[-1]
+            self.assertEqual(trace.status, "error")
+            self.assertEqual(trace.stop_reason, "model_error")
+            self.assertEqual(trace.spans[0].error_type, "model_error")
+            prune_error_spans = [
+                span
+                for span in trace.spans
+                if span.operation == "persistence"
+                and span.round_number is None
+                and span.status == "error"
+            ]
+            self.assertEqual(len(prune_error_spans), 1)
+            self.assertEqual(prune_error_spans[0].error_type, "storage_error")

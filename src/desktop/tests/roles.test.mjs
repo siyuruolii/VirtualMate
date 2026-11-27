@@ -262,7 +262,7 @@ async function expectLoadedAvatarImage(locator, expectedSrc) {
 
 function queryRoleSnapshot(dataDir, roleId, conversationId) {
   const database = new DatabaseSync(
-    path.join(dataDir, "virtualmate-v3.sqlite3"),
+    path.join(dataDir, "virtualmate-v4.sqlite3"),
   );
   try {
     return {
@@ -277,7 +277,7 @@ function queryRoleSnapshot(dataDir, roleId, conversationId) {
       entries: conversationId
         ? database
             .prepare(
-              "SELECT COUNT(*) AS count FROM message_entries WHERE conversation_id = ?",
+              "SELECT COUNT(*) AS count FROM conversation_entries WHERE conversation_id = ?",
             )
             .get(conversationId).count
         : 0,
@@ -292,7 +292,7 @@ function queryRoleSnapshot(dataDir, roleId, conversationId) {
         .prepare("SELECT COUNT(*) AS count FROM conversations")
         .get().count,
       totalEntries: database
-        .prepare("SELECT COUNT(*) AS count FROM message_entries")
+        .prepare("SELECT COUNT(*) AS count FROM conversation_entries")
         .get().count,
       totalMemories: database
         .prepare("SELECT COUNT(*) AS count FROM role_memories")

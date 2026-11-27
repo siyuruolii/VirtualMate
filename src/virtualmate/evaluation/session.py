@@ -214,7 +214,10 @@ class ControlledFixtureServer:
         async def start_server() -> None:
             """绑定 127.0.0.1:0 并记录实际分配端口。"""
             self._server = await asyncio.start_server(
-                self._handle_client, "127.0.0.1", 0
+                self._handle_client,
+                "127.0.0.1",
+                0,
+                limit=16 * 1024 * 1024,
             )
             sockets = self._server.sockets
             assert sockets
@@ -321,6 +324,7 @@ class EvalSession:
         capture_content: bool = True,
         needs_workspace: bool = False,
         fixture_server: ControlledFixtureServer | None = None,
+        model_context_window: int | None = None,
     ) -> None:
         """初始化试验目录、环境策略、判定列表与受控模型绑定。"""
         self.directory = directory
@@ -329,6 +333,7 @@ class EvalSession:
         self.capture_content = capture_content
         self.needs_workspace = needs_workspace
         self._fixture_server = fixture_server
+        self._model_context_window = model_context_window
         self._process: subprocess.Popen[str] | None = None
         self._request_id = 0
 
@@ -358,6 +363,12 @@ class EvalSession:
         if self._process is not None:
             self.restart()
 
+    def use_model_context_window(self, tokens: int | None) -> None:
+        """配置或清除当前会话的显式模型上下文窗口覆盖值，必要时重启后端生效。"""
+        self._model_context_window = tokens
+        if self._process is not None:
+            self.restart()
+
     def ensure_started(self) -> subprocess.Popen[str]:
         """按需启动桌面后端子进程并返回进程句柄。"""
         if self._process is None:
@@ -371,6 +382,11 @@ class EvalSession:
         environment["VIRTUALMATE_TRACE_CAPTURE_CONTENT"] = (
             "1" if self.capture_content else "0"
         )
+        environment.pop("VIRTUALMATE_MODEL_CONTEXT_WINDOW", None)
+        if self._model_context_window is not None:
+            environment["VIRTUALMATE_MODEL_CONTEXT_WINDOW"] = str(
+                self._model_context_window
+            )
         if self.needs_workspace:
             self.workspace_dir.mkdir(parents=True, exist_ok=True)
             environment["VIRTUALMATE_PROJECT_ROOT"] = str(self.project_root.resolve())
@@ -507,6 +523,11 @@ class EvalSession:
         result: dict[str, Any] = self.call(
             "roles.update", role_id=role_id, name=name, soul=soul, **kwargs
         )
+        return result
+
+    def messages(self, role_id: str) -> list[dict[str, Any]]:
+        """通过桌面协议读取指定角色的完整原始消息记录列表。"""
+        result: list[dict[str, Any]] = self.call("messages.list", role_id=role_id)
         return result
 
     def _load_run_trace(self, run_id: str) -> RunTrace:

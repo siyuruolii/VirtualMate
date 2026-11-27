@@ -511,6 +511,88 @@ class TracesStoreTest(unittest.TestCase):
             self.assertEqual(export_summary["exported"], 1)
             self.assertEqual(list(iter_runs_jsonl(out_path)), [trace])
 
+    def test_context_budget_backward_compat_and_pruning_metrics_roundtrip(
+        self,
+    ) -> None:
+        legacy_json = json.dumps(
+            {
+                "instructions_chars": 120,
+                "memory_count": 1,
+                "memory_chars": 24,
+                "history_message_count": 3,
+                "history_chars": 200,
+                "tool_definition_count": 2,
+                "tool_definitions_chars": 300,
+                "total_input_chars": 620,
+                "estimated_input_tokens": 155,
+                "compaction_applied": False,
+                "dropped_message_count": 0,
+            }
+        )
+        parsed = ContextBudget.model_validate_json(legacy_json)
+        self.assertEqual(parsed.pruned_tool_result_count, 0)
+        self.assertEqual(parsed.pruned_chars, 0)
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                store = TraceStore(conn)
+                pruned_budget = ContextBudget(
+                    instructions_chars=120,
+                    memory_count=0,
+                    memory_chars=0,
+                    history_message_count=5,
+                    history_chars=400,
+                    tool_definition_count=1,
+                    tool_definitions_chars=180,
+                    total_input_chars=700,
+                    estimated_input_tokens=320,
+                    compaction_applied=True,
+                    dropped_message_count=0,
+                    pruned_tool_result_count=2,
+                    pruned_chars=3450,
+                )
+                base_trace = _make_trace("c" * 32, content_captured=False)
+                pruned_spans = tuple(
+                    span.model_copy(update={"context_budget": pruned_budget})
+                    if span.context_budget is not None
+                    else span
+                    for span in base_trace.spans
+                )
+                pruned_trace = base_trace.model_copy(
+                    update={"context_budget": pruned_budget, "spans": pruned_spans}
+                )
+                store.record(pruned_trace)
+                loaded = store.get_run("c" * 32)
+                self.assertEqual(loaded, pruned_trace)
+                assert loaded is not None and loaded.context_budget is not None
+                self.assertTrue(loaded.context_budget.compaction_applied)
+                self.assertEqual(loaded.context_budget.pruned_tool_result_count, 2)
+                self.assertEqual(loaded.context_budget.pruned_chars, 3450)
+
+                # Simulate a legacy row stored before pruned_* fields existed
+                conn.execute(
+                    "UPDATE runs SET context_budget_json = ? WHERE run_id = ?",
+                    (legacy_json, "c" * 32),
+                )
+                conn.execute(
+                    "UPDATE spans SET context_budget_json = ? WHERE run_id = ? AND context_budget_json IS NOT NULL",
+                    (legacy_json, "c" * 32),
+                )
+                conn.commit()
+                legacy_loaded = store.get_run("c" * 32)
+                assert (
+                    legacy_loaded is not None
+                    and legacy_loaded.context_budget is not None
+                )
+                self.assertEqual(
+                    legacy_loaded.context_budget.pruned_tool_result_count, 0
+                )
+                self.assertEqual(legacy_loaded.context_budget.pruned_chars, 0)
+            finally:
+                close_traces(conn)
+
 
 if __name__ == "__main__":
     unittest.main()
