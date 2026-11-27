@@ -797,26 +797,26 @@ table.data-table th { background: var(--surface-alt); color: var(--muted); font-
 }
 .glossary-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-  gap: 8px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px 20px;
 }
 .glossary-item {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
   font-size: 0.8rem;
-  padding: 4px 0;
+  padding: 6px 0;
   border-bottom: 1px dashed var(--border);
 }
 .glossary-term {
   font-family: var(--mono);
   font-weight: 600;
   color: var(--info);
-  white-space: nowrap;
-  min-width: 96px;
+  word-break: break-word;
 }
 .glossary-desc {
   color: var(--muted);
+  line-height: 1.4;
 }
 .hidden { display: none; }
 .empty-state { padding: 18px; text-align: center; color: var(--muted); }
@@ -1549,8 +1549,9 @@ _HTML_SCRIPT = """
         ctx.fill();
       });
 
-      // Estimated checkpoint dots & X labels
+      // Estimated checkpoint dots & X labels (collision-guarded)
       var labelStep = Math.max(1, Math.ceil(points.length / 8));
+      var lastLabelRight = -Infinity;
       renderedCoords.forEach(function (rc, idx) {
         var pt = rc.pt;
         if (isFiniteNum(pt.est)) {
@@ -1560,10 +1561,16 @@ _HTML_SCRIPT = """
           ctx.fill();
         }
         if (idx % labelStep === 0 || idx === points.length - 1 || pt.kind === "pruned") {
-          ctx.fillStyle = mutedColor;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "top";
-          ctx.fillText(pt.label, rc.x, padT + plotH + 8);
+          var lw = ctx.measureText(pt.label).width;
+          var cx = Math.max(padL + lw / 2, Math.min(w - padR - lw / 2, rc.x));
+          var leftEdge = cx - lw / 2;
+          if (leftEdge >= lastLabelRight + 8) {
+            ctx.fillStyle = mutedColor;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "top";
+            ctx.fillText(pt.label, cx, padT + plotH + 8);
+            lastLabelRight = cx + lw / 2;
+          }
         }
       });
     }
