@@ -757,6 +757,211 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
             replayed.effective_trigger_tokens, replayed.after_estimated_tokens
         )
 
+    def test_usage_anchor_min_index_ignores_stale_usage_before_anchor(self) -> None:
+        turn1 = _tool_turn(
+            "1",
+            tool_text="A" * 1600,
+            usage=Usage(input_tokens=1500, output_tokens=50),
+        )
+        turn2 = _tool_turn(
+            "2",
+            tool_text="B" * 1600,
+            usage=None,
+        )
+        latest_user = UserMessage(message_id="u-3", content=(TextContent(text="继续"),))
+        messages: tuple[Message, ...] = (*turn1, *turn2, latest_user)
+        # Estimated tokens ~ 880; stale usage in turn1 is 1550 (within [0.35x, 3x]).
+        policy = ToolResultPruningPolicy(
+            high_watermark_tokens=1700,
+            low_watermark_tokens=1650,
+            min_result_chars=500,
+        )
+
+        # With usage_anchor_min_index=0, stale usage triggers pruning.
+        with_stale = prune_historical_tool_results(
+            messages,
+            base_token_units=200,
+            policy=policy,
+            usage_anchor_min_index=0,
+        )
+        self.assertEqual(with_stale.trigger_source, "usage_anchor")
+        self.assertEqual(with_stale.newly_pruned_ids, ("t-1",))
+
+        # Advancing usage_anchor_min_index past turn1's assistant ignores stale usage.
+        after_anchor = prune_historical_tool_results(
+            messages,
+            base_token_units=200,
+            policy=policy,
+            usage_anchor_min_index=4,
+        )
+        self.assertEqual(after_anchor.trigger_source, "estimate")
+        self.assertEqual(after_anchor.newly_pruned_ids, ())
+
+        # usage_anchor_min_index past end falls back cleanly; negative index raises ValueError.
+        past_end = prune_historical_tool_results(
+            messages,
+            base_token_units=200,
+            policy=policy,
+            usage_anchor_min_index=len(messages) + 5,
+        )
+        self.assertEqual(past_end.trigger_source, "estimate")
+        self.assertEqual(past_end.newly_pruned_ids, ())
+
+        with self.assertRaises(ValueError):
+            prune_historical_tool_results(
+                messages,
+                base_token_units=200,
+                policy=policy,
+                usage_anchor_min_index=-1,
+            )
+
+    def test_allow_intra_turn_earlier_batches_protects_latest_batch(self) -> None:
+        hist_turn = _tool_turn("hist", tool_text="H" * 2400)
+        cur_user = UserMessage(
+            message_id="u-cur", content=(TextContent(text="连续排查"),)
+        )
+        batch1_call = AssistantMessage(
+            message_id="a-b1",
+            content=(
+                ToolCallContent(
+                    tool_call_id="c-b1",
+                    name="read",
+                    arguments={"path": "logs/1.log"},
+                ),
+            ),
+            finish_reason="tool_calls",
+        )
+        batch1_res = ToolResultMessage(
+            message_id="t-b1",
+            tool_call_id="c-b1",
+            name="read",
+            content=(TextContent(text="X" * 4000),),
+            is_error=False,
+            metadata={"path": "logs/1.log"},
+        )
+        batch2_call = AssistantMessage(
+            message_id="a-b2",
+            content=(
+                ToolCallContent(
+                    tool_call_id="c-b2",
+                    name="read",
+                    arguments={"path": "logs/2.log"},
+                ),
+            ),
+            finish_reason="tool_calls",
+        )
+        batch2_res = ToolResultMessage(
+            message_id="t-b2",
+            tool_call_id="c-b2",
+            name="read",
+            content=(TextContent(text="Y" * 4000),),
+            is_error=False,
+            metadata={"path": "logs/2.log"},
+        )
+        batch3_call = AssistantMessage(
+            message_id="a-b3",
+            content=(
+                ToolCallContent(
+                    tool_call_id="c-b3",
+                    name="read",
+                    arguments={"path": "logs/3.log"},
+                ),
+            ),
+            finish_reason="tool_calls",
+        )
+        batch3_res = ToolResultMessage(
+            message_id="t-b3",
+            tool_call_id="c-b3",
+            name="read",
+            content=(TextContent(text="Z" * 4000),),
+            is_error=False,
+            metadata={"path": "logs/3.log"},
+        )
+        messages: tuple[Message, ...] = (
+            *hist_turn,
+            cur_user,
+            batch1_call,
+            batch1_res,
+            batch2_call,
+            batch2_res,
+            batch3_call,
+            batch3_res,
+        )
+
+        # Default (allow_intra_turn_earlier_batches=False) only prunes t-hist.
+        default_res = prune_historical_tool_results(
+            messages,
+            base_token_units=200,
+            policy=ToolResultPruningPolicy(
+                high_watermark_tokens=2000,
+                low_watermark_tokens=1100,
+                min_result_chars=500,
+            ),
+        )
+        self.assertEqual(default_res.newly_pruned_ids, ("t-hist",))
+
+        # With allow_intra_turn_earlier_batches=True: prunes t-hist (~600 tokens saved),
+        # still > 1100, so prunes t-b1 and t-b2 oldest-first while protecting t-b3!
+        relaxed_res = prune_historical_tool_results(
+            messages,
+            base_token_units=200,
+            policy=ToolResultPruningPolicy(
+                high_watermark_tokens=2000,
+                low_watermark_tokens=1100,
+                min_result_chars=500,
+            ),
+            allow_intra_turn_earlier_batches=True,
+        )
+        self.assertEqual(relaxed_res.newly_pruned_ids, ("t-hist", "t-b1", "t-b2"))
+        by_id = {m.message_id: m for m in relaxed_res.messages}
+        self.assertIn("历史工具输出已省略", message_text(by_id["t-b1"]))
+        self.assertIn("历史工具输出已省略", message_text(by_id["t-b2"]))
+        self.assertEqual(message_text(by_id["t-b3"]), "Z" * 4000)
+        # All ToolCallContent blocks remain intact.
+        self.assertEqual(by_id["a-b1"], batch1_call)
+        self.assertEqual(by_id["a-b2"], batch2_call)
+        self.assertEqual(by_id["a-b3"], batch3_call)
+
+        # If pruning range(last_user_index) already hits <= low_watermark_tokens,
+        # earlier intra-turn batches are untouched even when allow_intra_turn_earlier_batches=True.
+        big_hist = _tool_turn("big-hist", tool_text="H" * 8000)
+        small_b1_res = ToolResultMessage(
+            message_id="t-sb1",
+            tool_call_id="c-b1",
+            name="read",
+            content=(TextContent(text="X" * 800),),
+            is_error=False,
+            metadata={"path": "logs/1.log"},
+        )
+        small_b2_res = ToolResultMessage(
+            message_id="t-sb2",
+            tool_call_id="c-b2",
+            name="read",
+            content=(TextContent(text="Y" * 800),),
+            is_error=False,
+            metadata={"path": "logs/2.log"},
+        )
+        stopped_early = prune_historical_tool_results(
+            (
+                *big_hist,
+                cur_user,
+                batch1_call,
+                small_b1_res,
+                batch2_call,
+                small_b2_res,
+            ),
+            base_token_units=200,
+            policy=ToolResultPruningPolicy(
+                high_watermark_tokens=2000,
+                low_watermark_tokens=1500,
+                min_result_chars=500,
+            ),
+            allow_intra_turn_earlier_batches=True,
+        )
+        self.assertEqual(stopped_early.newly_pruned_ids, ("t-big-hist",))
+        stopped_by_id = {m.message_id: m for m in stopped_early.messages}
+        self.assertEqual(message_text(stopped_by_id["t-sb1"]), "X" * 800)
+
 
 if __name__ == "__main__":
     unittest.main()
