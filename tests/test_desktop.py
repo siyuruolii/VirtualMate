@@ -1067,7 +1067,14 @@ class DesktopTest(unittest.TestCase):
                         writer = conn.makefile("w", encoding="utf-8")
                         raw_req = json.loads(reader.readline())
                         assert "纪要整理者" in raw_req["instructions"]
-                        writer.write(json.dumps({"hold_cancel": True}) + "\n")
+                        writer.write(
+                            json.dumps({"hold_cancel": True, "ack": True}) + "\n"
+                        )
+                        writer.flush()
+                        self.assertEqual(
+                            json.loads(reader.readline()),
+                            {"hold_cancel_ack": True},
+                        )
                         writer.write(
                             json.dumps({"type": "response_start", "model": "fixture"})
                             + "\n"
@@ -1338,7 +1345,9 @@ class DesktopTest(unittest.TestCase):
                         req1 = json.loads(r1.readline())
                         assert "当前本地日期：" in req1["instructions"]
                         assert req1["tools"] == []
-                        w1.write(json.dumps({"hold_cancel": True}) + "\n")
+                        w1.write(json.dumps({"hold_cancel": True, "ack": True}) + "\n")
+                        w1.flush()
+                        assert json.loads(r1.readline()) == {"hold_cancel_ack": True}
                         w1.write(
                             json.dumps({"type": "response_start", "model": "fixture"})
                             + "\n"
