@@ -59,6 +59,15 @@ function call(page, method, params = {}) {
   );
 }
 
+async function waitForCount(locator, expected, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await locator.count()) === expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(await locator.count(), expected);
+}
+
 test(
   "governance MemoryPanel supports categories, keywords, pin, archive/restore, and cancellable consolidation",
   { timeout: 120000 },
@@ -136,26 +145,28 @@ test(
 
       // Filter by category and keyword search
       await page.getByRole("button", { name: "近期便签", exact: true }).click();
+      await waitForCount(savedList.locator("li"), 1);
       await savedList
         .getByText("周五前提交月度报销", { exact: true })
         .waitFor();
-      assert.equal(await savedList.locator("li").count(), 1);
       await page.getByRole("button", { name: "全部分类", exact: true }).click();
+      await waitForCount(savedList.locator("li"), 3);
 
       await page.getByLabel("搜索记忆").fill("饮品");
       await page.getByRole("button", { name: "搜索", exact: true }).click();
+      await waitForCount(savedList.locator("li"), 1);
       await savedList
         .getByText("每天早上喝美式咖啡", { exact: true })
         .waitFor();
-      assert.equal(await savedList.locator("li").count(), 1);
       await page.getByRole("button", { name: "清除", exact: true }).click();
-      assert.equal(await savedList.locator("li").count(), 3);
+      await waitForCount(savedList.locator("li"), 3);
 
       // Archive and restore via archived view
       const noteItem = savedList
         .locator("li")
         .filter({ hasText: "周五前提交月度报销" });
       await noteItem.getByRole("button", { name: "归档", exact: true }).click();
+      await waitForCount(savedList.locator("li"), 2);
       await page.getByRole("button", { name: "已归档", exact: true }).click();
       await savedList
         .getByText("周五前提交月度报销", { exact: true })
@@ -163,7 +174,9 @@ test(
       await savedList
         .getByRole("button", { name: "恢复", exact: true })
         .click();
+      await waitForCount(savedList.locator("li"), 0);
       await page.getByRole("button", { name: /生效中/ }).click();
+      await waitForCount(savedList.locator("li"), 3);
       await savedList
         .getByText("周五前提交月度报销", { exact: true })
         .waitFor();
@@ -191,7 +204,7 @@ test(
       firstRun.finish("interrupted");
       await firstRun.closed;
       await page.getByText("记忆整理已取消，未写入任何变更。").waitFor();
-      assert.equal(await savedList.locator("li").count(), 10);
+      await waitForCount(savedList.locator("li"), 10);
 
       // Successful consolidation merges 2 memories and archives 1 -> panel auto-refreshes
       const activeMemories = await call(page, "memories.list", {
@@ -224,7 +237,7 @@ test(
       await savedList
         .getByText("每天早上喝无糖美式咖啡", { exact: true })
         .waitFor();
-      assert.equal(await savedList.locator("li").count(), 8);
+      await waitForCount(savedList.locator("li"), 8);
 
       // Archived view shows superseded_by trace and allows restoring
       await page.getByRole("button", { name: "已归档", exact: true }).click();
