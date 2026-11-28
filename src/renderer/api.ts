@@ -73,11 +73,69 @@ export interface MessageEntry {
   created_at: string;
   message: Message;
 }
+
+export type MemoryCategory =
+  "preference" | "profile" | "relationship" | "project" | "note";
+
+export type MemoryStatus = "active" | "archived";
+
 export interface RoleMemory {
   id: string;
   role_id: string;
+  category: MemoryCategory;
   text: string;
+  keywords: string[];
+  status: MemoryStatus;
+  pinned: boolean;
+  superseded_by: string | null;
+  source_entry_id: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+  last_recalled_at: string | null;
 }
+
+export interface MemoryMaintenanceState {
+  last_consolidated_at: string | null;
+  writes_since_consolidation: number;
+  active_count: number;
+  should_recommend_consolidation: boolean;
+}
+
+export interface MemoryConsolidationOutcome {
+  run_id: string;
+  role_id: string;
+  status: "ok" | "cancelled" | "error";
+  merged_source_count: number;
+  created_count: number;
+  archived_count: number;
+  circuit_breaker_tripped: boolean;
+  message: string | null;
+}
+
+export type MemoryListOptions = {
+  status?: MemoryStatus | "all";
+  category?: MemoryCategory | null;
+  query?: string | null;
+};
+
+export type MemoryAddInput = {
+  text: string;
+  category?: MemoryCategory;
+  keywords?: string[];
+  pinned?: boolean;
+  expires_at?: string | null;
+  ttl_days?: number | null;
+};
+
+export type MemoryUpdateInput = {
+  text: string;
+  category?: MemoryCategory;
+  keywords?: string[];
+  pinned?: boolean;
+  expires_at?: string | null;
+  ttl_days?: number | null;
+};
 
 type AgentEvent = { run_id: string } & (
   | { type: "agent_start" }
@@ -162,6 +220,8 @@ export interface ChatUpdate {
   event: AgentEvent | null;
   entry: MessageEntry | null;
   outcome: ChatOutcome | null;
+  memories_changed?: boolean;
+  consolidation?: MemoryConsolidationOutcome | null;
 }
 
 declare global {
@@ -184,21 +244,62 @@ export const api = {
       role_id,
       memory_id,
     }) as Promise<null>,
-  updateMemory: (role_id: string, memory_id: string, text: string) =>
-    window.virtualmate.call("memories.update", {
+  updateMemory: (
+    role_id: string,
+    memory_id: string,
+    input: string | MemoryUpdateInput,
+  ) => {
+    const payload = typeof input === "string" ? { text: input } : input;
+    return window.virtualmate.call("memories.update", {
       role_id,
       memory_id,
-      text,
-    }) as Promise<RoleMemory>,
-  memories: (role_id: string) =>
-    window.virtualmate.call("memories.list", { role_id }) as Promise<
+      ...payload,
+    }) as Promise<RoleMemory>;
+  },
+  memories: (role_id: string, options: MemoryListOptions = {}) => {
+    const params: Record<string, unknown> = { role_id };
+    if (options.status !== undefined) params.status = options.status;
+    if (options.category !== undefined) params.category = options.category;
+    if (options.query !== undefined) params.query = options.query;
+    return window.virtualmate.call("memories.list", params) as Promise<
       RoleMemory[]
-    >,
-  addMemory: (role_id: string, text: string) =>
-    window.virtualmate.call("memories.add", {
+    >;
+  },
+  memoryMaintenance: (role_id: string) =>
+    window.virtualmate.call("memories.maintenance", {
       role_id,
-      text,
+    }) as Promise<MemoryMaintenanceState>,
+  addMemory: (role_id: string, input: string | MemoryAddInput) => {
+    const payload = typeof input === "string" ? { text: input } : input;
+    return window.virtualmate.call("memories.add", {
+      role_id,
+      ...payload,
+    }) as Promise<RoleMemory>;
+  },
+  setMemoryPinned: (role_id: string, memory_id: string, pinned: boolean) =>
+    window.virtualmate.call("memories.set_pinned", {
+      role_id,
+      memory_id,
+      pinned,
     }) as Promise<RoleMemory>,
+  archiveMemory: (role_id: string, memory_id: string) =>
+    window.virtualmate.call("memories.archive", {
+      role_id,
+      memory_id,
+    }) as Promise<RoleMemory>,
+  restoreMemory: (role_id: string, memory_id: string) =>
+    window.virtualmate.call("memories.restore", {
+      role_id,
+      memory_id,
+    }) as Promise<RoleMemory>,
+  consolidateMemories: (role_id: string) =>
+    window.virtualmate.call("memories.consolidate", {
+      role_id,
+    }) as Promise<string>,
+  cancelConsolidation: (run_id: string) =>
+    window.virtualmate.call("memories.consolidate_cancel", {
+      run_id,
+    }) as Promise<null>,
   roles: () => window.virtualmate.call("roles.list") as Promise<Role[]>,
   getRole: (role_id: string) =>
     window.virtualmate.call("roles.get", { role_id }) as Promise<Role>,

@@ -41,7 +41,16 @@ from .harness import run_observed_turn as run_observed_turn
 from .harness import run_turn as run_turn
 from .instructions import RoleProfile as RoleProfile
 from .instructions import build_instructions as build_instructions
+from .memory import ConsolidationArchivePayload as ConsolidationArchivePayload
+from .memory import ConsolidationCategory as ConsolidationCategory
+from .memory import ConsolidationMemoryItem as ConsolidationMemoryItem
+from .memory import ConsolidationMemoryStore as ConsolidationMemoryStore
+from .memory import ConsolidationMergePayload as ConsolidationMergePayload
+from .memory import ConsolidationPlanPayload as ConsolidationPlanPayload
+from .memory import ConsolidationStatus as ConsolidationStatus
+from .memory import ConsolidationStepOutcome as ConsolidationStepOutcome
 from .memory import Memory as Memory
+from .memory import run_memory_consolidation as run_memory_consolidation
 from .provider_events import ProviderErrorKind as ProviderErrorKind
 from .tool import Tool as Tool
 from .tools import local_time_tool as local_time_tool

@@ -309,3 +309,42 @@ test("compaction events toggle compacting for the active run without altering en
   assert.equal(chat.notice, "摘要压缩失败，已临时截断较早对话继续回复");
   assert.deepEqual(chat.entries, [existingEntry]);
 });
+
+test("memory governance updates without events or outcomes keep chat state intact", () => {
+  const existingEntry = {
+    entry_id: "entry-1",
+    conversation_id: "conversation",
+    position: 1,
+    created_at: "2026-11-28T00:00:00Z",
+    message: {
+      message_id: "user-1",
+      role: "user",
+      content: [{ type: "text", text: "你好" }],
+    },
+  };
+  const chat = {
+    entries: [existingEntry],
+    lastRunId: "run-1",
+    lastSequence: 4,
+    notice: "保留提示",
+  };
+  const afterMemoryChange = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 5,
+    event: null,
+    entry: null,
+    outcome: null,
+    memories_changed: true,
+    consolidation: {
+      run_id: "cons-1",
+      role_id: "role",
+      status: "ok",
+      merged_source_count: 2,
+      created_count: 1,
+      archived_count: 2,
+      circuit_breaker_tripped: false,
+      message: "已将 2 条记忆合并为 1 条，可在「已归档」随时恢复。",
+    },
+  });
+  assert.equal(afterMemoryChange, chat);
+});
