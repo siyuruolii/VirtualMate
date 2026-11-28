@@ -45,8 +45,16 @@ from .memory import (
     MEMORY_CATEGORY_ORDER as MEMORY_CATEGORY_ORDER,
 )
 from .memory import ConsolidationApplyResult as ConsolidationApplyResult
+from .memory import ConsolidationArchivePayload as ConsolidationArchivePayload
 from .memory import ConsolidationArchiveRequest as ConsolidationArchiveRequest
+from .memory import ConsolidationCategory as ConsolidationCategory
+from .memory import ConsolidationMemoryItem as ConsolidationMemoryItem
+from .memory import ConsolidationMemoryStore as ConsolidationMemoryStore
+from .memory import ConsolidationMergePayload as ConsolidationMergePayload
 from .memory import ConsolidationMergeRequest as ConsolidationMergeRequest
+from .memory import ConsolidationPlanPayload as ConsolidationPlanPayload
+from .memory import ConsolidationStatus as ConsolidationStatus
+from .memory import ConsolidationStepOutcome as ConsolidationStepOutcome
 from .memory import CoreMemoryPolicy as CoreMemoryPolicy
 from .memory import FlushOperation as FlushOperation
 from .memory import FlushPlan as FlushPlan
@@ -63,6 +71,7 @@ from .memory import format_overflow_directory as format_overflow_directory
 from .memory import (
     format_recalled_memories_section as format_recalled_memories_section,
 )
+from .memory import run_memory_consolidation as run_memory_consolidation
 from .memory import run_pre_compaction_flush as run_pre_compaction_flush
 from .memory import select_core_memories as select_core_memories
 from .provider_events import ProviderErrorKind as ProviderErrorKind

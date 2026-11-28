@@ -24,9 +24,15 @@ const methods = new Set([
   "chat.retry",
   "chat.stop",
   "memories.list",
+  "memories.maintenance",
   "memories.add",
   "memories.update",
+  "memories.set_pinned",
+  "memories.archive",
+  "memories.restore",
   "memories.delete",
+  "memories.consolidate",
+  "memories.consolidate_cancel",
 ]);
 let backend;
 let quitting = false;

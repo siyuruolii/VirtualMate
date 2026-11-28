@@ -1,5 +1,11 @@
-import { useEffect, useState } from "react";
-import { api, type Role, type RoleMemory } from "./api";
+import { useEffect, useRef, useState } from "react";
+import {
+  api,
+  type MemoryConsolidationOutcome,
+  type MemoryMaintenanceState,
+  type Role,
+  type RoleMemory,
+} from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
 import {
   acceptRun,
@@ -8,7 +14,7 @@ import {
   mergeEntries,
   type ChatState,
 } from "./chat/state";
-import { MemoryPanel } from "./role-memory/MemoryPanel";
+import { MemoryPanel, type MemoryFilters } from "./role-memory/MemoryPanel";
 import { RoleAvatar } from "./roles/RoleAvatar";
 import { RoleDetail } from "./roles/RoleDetail";
 import { RoleForm } from "./roles/RoleForm";
@@ -20,14 +26,52 @@ type ViewMode =
   | { kind: "role-edit" }
   | { kind: "memories" };
 
+const defaultMemoryFilters: MemoryFilters = {
+  status: "active",
+  category: "all",
+  query: "",
+};
+
 export function App() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [role, setRole] = useState<Role>();
   const [chats, setChats] = useState<Record<string, ChatState>>({});
   const [view, setView] = useState<ViewMode>({ kind: "chat" });
   const [memories, setMemories] = useState<RoleMemory[]>([]);
+  const [memoryMaintenance, setMemoryMaintenance] =
+    useState<MemoryMaintenanceState | null>(null);
+  const [memoryFilters, setMemoryFilters] =
+    useState<MemoryFilters>(defaultMemoryFilters);
+  const [consolidationRuns, setConsolidationRuns] = useState<
+    Record<string, string>
+  >({});
+  const [consolidationOutcomes, setConsolidationOutcomes] = useState<
+    Record<string, MemoryConsolidationOutcome>
+  >({});
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+
+  const roleRef = useRef<Role | undefined>(role);
+  const viewRef = useRef<ViewMode>(view);
+  const filtersRef = useRef<MemoryFilters>(memoryFilters);
+  const completedConsolidationsRef = useRef<Set<string>>(new Set());
+  roleRef.current = role;
+  viewRef.current = view;
+  filtersRef.current = memoryFilters;
+
+  async function refreshMemories(roleId: string, filters: MemoryFilters) {
+    const [items, maintenance] = await Promise.all([
+      api.memories(roleId, {
+        status: filters.status,
+        category: filters.category === "all" ? null : filters.category,
+        query: filters.query.trim() || null,
+      }),
+      api.memoryMaintenance(roleId),
+    ]);
+    if (roleRef.current?.id !== roleId) return;
+    setMemories(items);
+    setMemoryMaintenance(maintenance);
+  }
 
   async function selectRole(selected: Role) {
     const history = await api.history(selected.id);
@@ -45,7 +89,10 @@ export function App() {
     });
     setView({ kind: "chat" });
     setMemories([]);
+    setMemoryMaintenance(null);
+    setMemoryFilters(defaultMemoryFilters);
   }
+
   async function perform(action: () => Promise<void>): Promise<boolean> {
     setBusy(true);
     setError("");
@@ -66,6 +113,7 @@ export function App() {
       setBusy(false);
     }
   }
+
   useEffect(() => {
     const unsubscribe = window.virtualmate.onChatUpdate((update) => {
       setChats((current) => ({
@@ -75,10 +123,34 @@ export function App() {
           update,
         ),
       }));
+      if (update.consolidation) {
+        const consolidation = update.consolidation;
+        completedConsolidationsRef.current.add(consolidation.run_id);
+        setConsolidationRuns((current) => {
+          if (!(update.role_id in current)) return current;
+          const next = { ...current };
+          delete next[update.role_id];
+          return next;
+        });
+        setConsolidationOutcomes((current) => ({
+          ...current,
+          [update.role_id]: consolidation,
+        }));
+      }
+      if (
+        (update.memories_changed || update.consolidation) &&
+        roleRef.current?.id === update.role_id &&
+        viewRef.current.kind === "memories"
+      ) {
+        void refreshMemories(update.role_id, filtersRef.current).catch(
+          () => {},
+        );
+      }
     });
     const unsubscribeFailure = window.virtualmate.onBackendFailure(
       (message) => {
         setError(message);
+        setConsolidationRuns({});
         setChats((current) =>
           Object.fromEntries(
             Object.entries(current).map(([id, chat]) => [
@@ -106,6 +178,10 @@ export function App() {
 
   const chat = (role && chats[role.id]) || emptyChat;
   const notice = error || (view.kind === "chat" ? chat.notice : "");
+  const activeConsolidationRunId = role
+    ? (consolidationRuns[role.id] ?? null)
+    : null;
+  const roleRunning = Boolean(chat.run) || Boolean(activeConsolidationRunId);
 
   function recordAcceptedRun(roleId: string, runId: string) {
     setChats((current) => ({
@@ -211,7 +287,7 @@ export function App() {
                     if (view.kind === "memories") {
                       setView({ kind: "chat" });
                     } else {
-                      setMemories(await api.memories(role.id));
+                      await refreshMemories(role.id, memoryFilters);
                       setView({ kind: "memories" });
                     }
                   })
@@ -248,7 +324,7 @@ export function App() {
           <RoleDetail
             key={role.id}
             role={role}
-            running={Boolean(chat.run)}
+            running={roleRunning}
             busy={busy}
             onEdit={() => {
               setError("");
@@ -264,6 +340,7 @@ export function App() {
                   return next;
                 });
                 setMemories([]);
+                setMemoryMaintenance(null);
                 const items = await api.roles();
                 setRoles(items);
                 if (items[0]) {
@@ -299,32 +376,96 @@ export function App() {
             key={role.id}
             role={role}
             memories={memories}
+            maintenance={memoryMaintenance}
+            filters={memoryFilters}
             busy={busy}
-            onUpdate={(id, text) =>
+            running={Boolean(chat.run)}
+            consolidatingRunId={activeConsolidationRunId}
+            consolidationOutcome={consolidationOutcomes[role.id] ?? null}
+            onFiltersChange={(next) => {
+              setMemoryFilters(next);
+              void refreshMemories(role.id, next).catch((failure) => {
+                setError(
+                  failure instanceof Error
+                    ? failure.message.replace(
+                        /^Error invoking remote method '[^']+': Error: /,
+                        "",
+                      )
+                    : "操作失败，请重试。",
+                );
+              });
+            }}
+            onUpdate={(id, input) =>
               perform(async () => {
-                await api.updateMemory(role.id, id, text);
-                setMemories(await api.memories(role.id));
+                await api.updateMemory(role.id, id, input);
+                await refreshMemories(role.id, memoryFilters);
+              })
+            }
+            onTogglePinned={(id, nextPinned) =>
+              perform(async () => {
+                await api.setMemoryPinned(role.id, id, nextPinned);
+                await refreshMemories(role.id, memoryFilters);
+              })
+            }
+            onArchive={(id) =>
+              perform(async () => {
+                await api.archiveMemory(role.id, id);
+                await refreshMemories(role.id, memoryFilters);
+              })
+            }
+            onRestore={(id) =>
+              perform(async () => {
+                await api.restoreMemory(role.id, id);
+                await refreshMemories(role.id, memoryFilters);
               })
             }
             onDelete={(id) =>
               perform(async () => {
                 await api.deleteMemory(role.id, id);
-                setMemories(await api.memories(role.id));
+                await refreshMemories(role.id, memoryFilters);
               })
             }
-            onAdd={(text) =>
+            onAdd={(input) =>
               perform(async () => {
-                await api.addMemory(role.id, text);
-                setMemories(await api.memories(role.id));
+                await api.addMemory(role.id, input);
+                await refreshMemories(role.id, memoryFilters);
               })
             }
+            onStartConsolidation={async () => {
+              await perform(async () => {
+                setConsolidationOutcomes((current) => {
+                  const next = { ...current };
+                  delete next[role.id];
+                  return next;
+                });
+                const runId = await api.consolidateMemories(role.id);
+                if (!completedConsolidationsRef.current.has(runId)) {
+                  setConsolidationRuns((current) => ({
+                    ...current,
+                    [role.id]: runId,
+                  }));
+                }
+              });
+            }}
+            onCancelConsolidation={async (runId) => {
+              await perform(async () => {
+                await api.cancelConsolidation(runId);
+              });
+            }}
+            onDismissConsolidationOutcome={() => {
+              setConsolidationOutcomes((current) => {
+                const next = { ...current };
+                delete next[role.id];
+                return next;
+              });
+            }}
           />
         ) : role ? (
           <ChatPanel
             key={role.id}
             role={role}
             chat={chat}
-            busy={busy}
+            busy={busy || Boolean(activeConsolidationRunId)}
             onSend={(text) =>
               perform(async () => {
                 recordAcceptedRun(role.id, await api.send(role.id, text));

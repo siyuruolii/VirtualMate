@@ -2,20 +2,108 @@
   overflow: auto;
   padding: 30px 36px;
 }
+.memory-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+  max-width: 720px;
+}
 .memory-panel h1 {
   font-size: 24px;
   font-weight: 500;
+  margin-top: 0;
 }
 .memory-intro {
   max-width: 65ch;
   color: #6c7489;
-  line-height: 1.9;
+  line-height: 1.8;
+  margin-bottom: 0;
+}
+.memory-header-actions {
+  flex-shrink: 0;
+}
+.memory-banner {
+  max-width: 720px;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.memory-recommend {
+  background: #edf0fb;
+  border: 1px solid #d4dbf4;
+  color: #3f4875;
+}
+.memory-guard-notice {
+  background: #f2f3f8;
+  border: 1px solid #dde1ec;
+  color: #5a637c;
+}
+.memory-outcome-ok {
+  background: #ebf6f0;
+  border: 1px solid #c9e5d6;
+  color: #275a40;
+}
+.memory-outcome-cancelled {
+  background: #f4f4f8;
+  border: 1px solid #dcdde8;
+  color: #596179;
+}
+.memory-outcome-error {
+  background: #fae9ed;
+  border: 1px solid #ecc6cf;
+  color: #8c3449;
+}
+.memory-dismiss {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+.memory-toolbar {
+  max-width: 720px;
+  margin-top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.memory-status-tabs,
+.memory-category-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.filter-chip {
+  background: #eceef7;
+  color: #4d5574;
+  padding: 6px 12px;
+  font-size: 13px;
+  border-radius: 999px;
+}
+.filter-chip.active {
+  background: #5253a0;
+  color: white;
+}
+.memory-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.memory-search input {
+  padding: 9px 12px;
+}
+.memory-search button {
+  padding: 9px 14px;
 }
 .memory-list {
   list-style: none;
   padding: 0;
   max-width: 720px;
-  margin: 28px 0;
+  margin: 22px 0;
 }
 .memory-list li {
   background: white;
@@ -27,6 +115,57 @@
   overflow-wrap: anywhere;
   line-height: 1.8;
 }
+.memory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  white-space: normal;
+}
+.memory-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: #eef0f8;
+  color: #495377;
+}
+.memory-pinned {
+  background: #fff3d6;
+  color: #7c580c;
+  font-weight: 600;
+}
+.memory-expiry {
+  background: #f5eefb;
+  color: #64458a;
+}
+.memory-meta-note {
+  color: #7b8398;
+}
+.memory-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  white-space: normal;
+}
+.memory-keyword-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f3f5fa;
+  border: 1px solid #e1e5f0;
+  color: #5b647d;
+  font-size: 12px;
+}
+.memory-superseded {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #7b8398;
+  white-space: normal;
+}
 .memory-empty {
   color: #6c7489;
   margin: 28px 0;
@@ -34,8 +173,45 @@
 .memory-panel form {
   max-width: 720px;
 }
+.memory-add-form,
+.memory-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.memory-form-row,
+.memory-expiry-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+}
+.memory-field {
+  flex: 1;
+  min-width: 180px;
+}
+.memory-field select {
+  width: 100%;
+  border: 1px solid #d4d9e6;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+.memory-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
+  padding: 10px 0;
+  cursor: pointer;
+}
+.memory-checkbox input {
+  width: auto;
+}
 .memory-panel label {
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 .memory-panel .form-actions {
   margin-top: 14px;
