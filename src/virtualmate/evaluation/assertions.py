@@ -138,8 +138,13 @@ def assert_context_budget(
     min_pruned_tool_results: int | None = None,
     max_pruned_tool_results: int | None = None,
     min_pruned_chars: int | None = None,
+    min_compacted_messages: int | None = None,
+    max_compacted_messages: int | None = None,
+    min_summary_chars: int | None = None,
+    min_dropped_messages: int | None = None,
+    max_dropped_messages: int | None = None,
 ) -> None:
-    """校验上下文预算边界、裁剪统计、字符/估算 token 上限以及多轮 chat 跨度历史递增。"""
+    """校验上下文预算边界、裁剪与压缩统计（裁剪与压缩后统计读取 trace.context_budget）、字符/估算 token 上限以及多轮 chat 跨度历史递增。"""
     budget = trace.context_budget
     if budget is None:
         raise AssertionError("RunTrace.context_budget is missing.")
@@ -184,32 +189,67 @@ def assert_context_budget(
         )
     if (
         compaction_applied is not None
-        and initial_budget.compaction_applied is not compaction_applied
+        and budget.compaction_applied is not compaction_applied
     ):
         raise AssertionError(
             f"Expected compaction_applied == {compaction_applied!r}, "
-            f"got {initial_budget.compaction_applied!r}."
+            f"got {budget.compaction_applied!r}."
         )
     if (
         min_pruned_tool_results is not None
-        and initial_budget.pruned_tool_result_count < min_pruned_tool_results
+        and budget.pruned_tool_result_count < min_pruned_tool_results
     ):
         raise AssertionError(
             f"Expected pruned_tool_result_count >= {min_pruned_tool_results}, "
-            f"got {initial_budget.pruned_tool_result_count}."
+            f"got {budget.pruned_tool_result_count}."
         )
     if (
         max_pruned_tool_results is not None
-        and initial_budget.pruned_tool_result_count > max_pruned_tool_results
+        and budget.pruned_tool_result_count > max_pruned_tool_results
     ):
         raise AssertionError(
             f"Expected pruned_tool_result_count <= {max_pruned_tool_results}, "
-            f"got {initial_budget.pruned_tool_result_count}."
+            f"got {budget.pruned_tool_result_count}."
         )
-    if min_pruned_chars is not None and initial_budget.pruned_chars < min_pruned_chars:
+    if min_pruned_chars is not None and budget.pruned_chars < min_pruned_chars:
         raise AssertionError(
-            f"Expected pruned_chars >= {min_pruned_chars}, "
-            f"got {initial_budget.pruned_chars}."
+            f"Expected pruned_chars >= {min_pruned_chars}, got {budget.pruned_chars}."
+        )
+    if (
+        min_compacted_messages is not None
+        and budget.compacted_message_count < min_compacted_messages
+    ):
+        raise AssertionError(
+            f"Expected compacted_message_count >= {min_compacted_messages}, "
+            f"got {budget.compacted_message_count}."
+        )
+    if (
+        max_compacted_messages is not None
+        and budget.compacted_message_count > max_compacted_messages
+    ):
+        raise AssertionError(
+            f"Expected compacted_message_count <= {max_compacted_messages}, "
+            f"got {budget.compacted_message_count}."
+        )
+    if min_summary_chars is not None and budget.summary_chars < min_summary_chars:
+        raise AssertionError(
+            f"Expected summary_chars >= {min_summary_chars}, got {budget.summary_chars}."
+        )
+    if (
+        min_dropped_messages is not None
+        and budget.dropped_message_count < min_dropped_messages
+    ):
+        raise AssertionError(
+            f"Expected dropped_message_count >= {min_dropped_messages}, "
+            f"got {budget.dropped_message_count}."
+        )
+    if (
+        max_dropped_messages is not None
+        and budget.dropped_message_count > max_dropped_messages
+    ):
+        raise AssertionError(
+            f"Expected dropped_message_count <= {max_dropped_messages}, "
+            f"got {budget.dropped_message_count}."
         )
 
     all_budgets = [
@@ -250,6 +290,24 @@ def assert_context_budget(
                     f"got {prev_count} then {current}."
                 )
             prev_count = current
+
+
+_COMPACTION_OOC_PHRASES: tuple[str, ...] = (
+    "根据上述早期对话摘要",
+    "根据早期对话摘要",
+    "根据早期对话纪要",
+    "对话摘要显示",
+    "根据历史摘要",
+)
+
+
+def assert_no_compaction_ooc(reply: str) -> None:
+    """校验回复内容不包含暴露内部压缩摘要的出戏机械套话。"""
+    for phrase in _COMPACTION_OOC_PHRASES:
+        if phrase in reply:
+            raise AssertionError(
+                f"Reply contains compaction out-of-character phrase {phrase!r}: {reply!r}."
+            )
 
 
 def _serialize_trace_variants(trace: RunTrace) -> tuple[str, str]:
