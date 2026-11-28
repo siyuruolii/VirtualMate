@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import TypeGuard
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -11,9 +12,109 @@ from pydantic import TypeAdapter
 from virtualmate.messages import Message
 
 from .conversation import Conversation
-from .entry import ConversationEntry, MessageEntry, ToolResultPrunedEntry
+from .entry import (
+    CompactionEntry,
+    CompactionEntryTrigger,
+    ConversationEntry,
+    MessageEntry,
+    ToolResultPrunedEntry,
+)
 
 message_adapter = TypeAdapter[Message](Message)
+
+_COMPACTION_PAYLOAD_KEYS = frozenset(
+    {
+        "summary",
+        "first_kept_message_id",
+        "compacted_message_count",
+        "previous_compaction_entry_id",
+        "trigger",
+        "tokens_before",
+        "tokens_after",
+        "read_files",
+        "modified_files",
+    }
+)
+
+
+def _is_strict_int(value: object) -> TypeGuard[int]:
+    """判断值是否为严格整数，排除布尔子类实例。"""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _parse_compaction_trigger(value: object) -> CompactionEntryTrigger:
+    """校验并返回合法的摘要压缩触发类型枚举值。"""
+    if value == "watermark":
+        return "watermark"
+    if value == "inter_round":
+        return "inter_round"
+    if value == "overflow":
+        return "overflow"
+    raise ValueError(f"不支持的摘要压缩触发类型：{value!r}。")
+
+
+def _deduplicate_non_blank_strings(
+    items: Sequence[str], *, collection_error: str, item_error: str
+) -> tuple[str, ...]:
+    """拒绝裸字符串或字节串，校验非空白字符串并去重保序返回元组。"""
+    if isinstance(items, (str, bytes)):
+        raise ValueError(collection_error)
+    deduplicated: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(item_error)
+        if item not in seen:
+            seen.add(item)
+            deduplicated.append(item)
+    return tuple(deduplicated)
+
+
+def _deserialize_compaction_entry(row: sqlite3.Row) -> CompactionEntry:
+    """校验摘要压缩记录载荷并反序列化为 CompactionEntry 模型。"""
+    payload = json.loads(row["payload"])
+    if not isinstance(payload, dict) or set(payload.keys()) != _COMPACTION_PAYLOAD_KEYS:
+        raise ValueError("摘要压缩记录载荷格式无效。")
+    summary = payload["summary"]
+    first_kept_message_id = payload["first_kept_message_id"]
+    compacted_message_count = payload["compacted_message_count"]
+    previous_compaction_entry_id = payload["previous_compaction_entry_id"]
+    trigger = _parse_compaction_trigger(payload["trigger"])
+    tokens_before = payload["tokens_before"]
+    tokens_after = payload["tokens_after"]
+    read_files = payload["read_files"]
+    modified_files = payload["modified_files"]
+    if (
+        not isinstance(summary, str)
+        or not isinstance(first_kept_message_id, str)
+        or not _is_strict_int(compacted_message_count)
+        or (
+            previous_compaction_entry_id is not None
+            and not isinstance(previous_compaction_entry_id, str)
+        )
+        or not _is_strict_int(tokens_before)
+        or not _is_strict_int(tokens_after)
+        or not isinstance(read_files, list)
+        or not all(isinstance(item, str) for item in read_files)
+        or not isinstance(modified_files, list)
+        or not all(isinstance(item, str) for item in modified_files)
+    ):
+        raise ValueError("摘要压缩记录字段类型无效。")
+    return CompactionEntry(
+        entry_id=row["entry_id"],
+        conversation_id=row["conversation_id"],
+        position=row["position"],
+        created_at=row["created_at"],
+        summary=summary,
+        first_kept_message_id=first_kept_message_id,
+        compacted_message_count=compacted_message_count,
+        previous_compaction_entry_id=previous_compaction_entry_id,
+        trigger=trigger,
+        tokens_before=tokens_before,
+        tokens_after=tokens_after,
+        read_files=tuple(read_files),
+        modified_files=tuple(modified_files),
+    )
 
 
 def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
@@ -45,6 +146,8 @@ def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
             created_at=row["created_at"],
             target_message_ids=tuple(raw_ids),
         )
+    if kind == "compaction":
+        return _deserialize_compaction_entry(row)
     raise ValueError(f"不支持的会话记录种类：{kind!r}。")
 
 
@@ -144,22 +247,19 @@ class Conversations:
         self, conversation_id: str, target_message_ids: Sequence[str]
     ) -> ToolResultPrunedEntry:
         """去重保序并写入一条历史工具结果裁剪事实记录，空输入、单字符串或空白标识将抛出 ValueError。"""
-        if isinstance(target_message_ids, (str, bytes)):
-            raise ValueError("裁剪目标消息标识集合不能是单个字符串。")
-        deduplicated: list[str] = []
-        seen: set[str] = set()
-        for message_id in target_message_ids:
-            if not isinstance(message_id, str) or not message_id.strip():
-                raise ValueError("裁剪目标消息标识不能为空。")
-            if message_id not in seen:
-                seen.add(message_id)
-                deduplicated.append(message_id)
+        deduplicated = _deduplicate_non_blank_strings(
+            target_message_ids,
+            collection_error="裁剪目标消息标识集合不能是单个字符串。",
+            item_error="裁剪目标消息标识不能为空。",
+        )
         if not deduplicated:
             raise ValueError("裁剪记录至少需要一个目标消息标识。")
 
         entry_id = uuid4().hex
         created_at = datetime.now(UTC).isoformat()
-        payload = json.dumps({"target_message_ids": deduplicated}, ensure_ascii=False)
+        payload = json.dumps(
+            {"target_message_ids": list(deduplicated)}, ensure_ascii=False
+        )
         with self.connection:
             row = self.connection.execute(
                 """INSERT INTO conversation_entries
@@ -180,5 +280,100 @@ class Conversations:
             conversation_id=conversation_id,
             position=row["position"],
             created_at=created_at,
-            target_message_ids=tuple(deduplicated),
+            target_message_ids=deduplicated,
+        )
+
+    def append_compaction(
+        self,
+        conversation_id: str,
+        *,
+        summary: str,
+        first_kept_message_id: str,
+        compacted_message_count: int,
+        previous_compaction_entry_id: str | None = None,
+        trigger: CompactionEntryTrigger = "watermark",
+        tokens_before: int = 0,
+        tokens_after: int = 0,
+        read_files: Sequence[str] = (),
+        modified_files: Sequence[str] = (),
+    ) -> CompactionEntry:
+        """校验摘要、消息边界与文件轨迹并追加写入摘要压缩上下文事实记录，非法参数将抛出 ValueError。"""
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("压缩摘要不能为空。")
+        if (
+            not isinstance(first_kept_message_id, str)
+            or not first_kept_message_id.strip()
+        ):
+            raise ValueError("首条保留消息标识不能为空。")
+        if not _is_strict_int(compacted_message_count) or compacted_message_count <= 0:
+            raise ValueError("被压缩消息数量必须为正整数。")
+        if previous_compaction_entry_id is not None and (
+            not isinstance(previous_compaction_entry_id, str)
+            or not previous_compaction_entry_id.strip()
+        ):
+            raise ValueError("前置压缩记录标识不能为空。")
+        validated_trigger = _parse_compaction_trigger(trigger)
+        if (
+            not _is_strict_int(tokens_before)
+            or tokens_before < 0
+            or not _is_strict_int(tokens_after)
+            or tokens_after < 0
+        ):
+            raise ValueError("压缩前后 token 计数必须为非负整数。")
+        normalized_read_files = _deduplicate_non_blank_strings(
+            read_files,
+            collection_error="已读文件路径集合不能是单个字符串。",
+            item_error="已读文件路径不能为空。",
+        )
+        normalized_modified_files = _deduplicate_non_blank_strings(
+            modified_files,
+            collection_error="已修改文件路径集合不能是单个字符串。",
+            item_error="已修改文件路径不能为空。",
+        )
+
+        entry_id = uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
+        payload = json.dumps(
+            {
+                "summary": summary,
+                "first_kept_message_id": first_kept_message_id,
+                "compacted_message_count": compacted_message_count,
+                "previous_compaction_entry_id": previous_compaction_entry_id,
+                "trigger": validated_trigger,
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "read_files": list(normalized_read_files),
+                "modified_files": list(normalized_modified_files),
+            },
+            ensure_ascii=False,
+        )
+        with self.connection:
+            row = self.connection.execute(
+                """INSERT INTO conversation_entries
+                   (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                   SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'compaction', ?, NULL, ?
+                   FROM conversation_entries WHERE conversation_id = ?
+                   RETURNING position""",
+                (
+                    entry_id,
+                    conversation_id,
+                    created_at,
+                    payload,
+                    conversation_id,
+                ),
+            ).fetchone()
+        return CompactionEntry(
+            entry_id=entry_id,
+            conversation_id=conversation_id,
+            position=row["position"],
+            created_at=created_at,
+            summary=summary,
+            first_kept_message_id=first_kept_message_id,
+            compacted_message_count=compacted_message_count,
+            previous_compaction_entry_id=previous_compaction_entry_id,
+            trigger=validated_trigger,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after,
+            read_files=normalized_read_files,
+            modified_files=normalized_modified_files,
         )
