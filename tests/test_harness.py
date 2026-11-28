@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from pydantic import ValidationError
 
 from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
     ProviderEvent,
     ProviderResponseEndEvent,
     ProviderResponseStartEvent,
@@ -14,9 +15,12 @@ from virtualmate.adapters._provider_events import (
 from virtualmate.adapters.provider import ModelInput, ToolDefinition
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
+    COMPACTION_INITIAL_SYSTEM_PROMPT,
     AgentEndEvent,
     AgentEvent,
     ChatPayload,
+    CompactionPayload,
+    CompactionPolicy,
     ContextPayload,
     ContextPrepared,
     ExecuteToolPayload,
@@ -615,6 +619,183 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("旧内容", serialized)
         self.assertNotIn("中文返回结果", serialized)
         self.assertNotIn("已经帮你整理好了", serialized)
+
+    async def test_compaction_trace_tracks_budget_tokens_and_privacy_invariants(
+        self,
+    ) -> None:
+        """验证 run_observed_turn 记录 compaction 跨度、更新预算并在零正文模式下屏蔽摘要与路径。"""
+
+        class CompactionModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture-model")
+                if request.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 秘密路径决策 Bearer sk-secret99999999"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=300, output_tokens=25)
+                        ),
+                    )
+                    return
+                yield ProviderTextDeltaEvent(delta="已按精简上下文回复。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop",
+                    message=AssistantSnapshot(
+                        usage=Usage(input_tokens=150, output_tokens=12)
+                    ),
+                )
+
+        messages = (
+            UserMessage(
+                message_id="u1",
+                content=(TextContent(text="请读取秘密文件 " + ("甲" * 160)),),
+            ),
+            AssistantMessage(
+                message_id="a1",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="c1",
+                        name="read",
+                        arguments={"path": "secrets/private.txt"},
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="t1",
+                tool_call_id="c1",
+                name="read",
+                content=(TextContent(text="密文内容" * 80),),
+                is_error=False,
+                metadata={"path": "secrets/private.txt"},
+            ),
+            AssistantMessage(
+                message_id="a1-reply",
+                content=(TextContent(text="已读取完毕。" + ("乙" * 120)),),
+                finish_reason="stop",
+            ),
+            UserMessage(message_id="u2", content=(TextContent(text="近况消息第一条"),)),
+            AssistantMessage(
+                message_id="a2",
+                content=(TextContent(text="回复消息第一条"),),
+                finish_reason="stop",
+            ),
+            UserMessage(message_id="u3", content=(TextContent(text="近况消息第二条"),)),
+            AssistantMessage(
+                message_id="a3",
+                content=(TextContent(text="回复消息第二条"),),
+                finish_reason="stop",
+            ),
+            UserMessage(
+                message_id="u4", content=(TextContent(text="当前需要回答的问题"),)
+            ),
+        )
+        compaction_policy = CompactionPolicy(
+            trigger_tokens=500,
+            keep_recent_tokens=10,
+            min_keep_complete_turns=2,
+            min_prefix_tokens=100,
+            min_gain_ratio=0.10,
+        )
+        pruning_policy = ToolResultPruningPolicy(
+            high_watermark_tokens=50_000, low_watermark_tokens=20_000
+        )
+
+        meta_trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            messages,
+            model=CompactionModel(),
+            pruning_policy=pruning_policy,
+            compaction_policy=compaction_policy,
+            capture=TraceCaptureConfig(capture_content=False),
+        )
+        self.assertFalse(meta_trace.content_captured)
+        self.assertTrue(all(span.payload is None for span in meta_trace.spans))
+        self.assertEqual(
+            [span.operation for span in meta_trace.spans],
+            ["invoke_agent", "context", "compaction", "chat"],
+        )
+        comp_span = next(s for s in meta_trace.spans if s.operation == "compaction")
+        self.assertEqual(comp_span.status, "ok")
+        self.assertEqual(comp_span.attributes["trigger"], "watermark")
+        self.assertEqual(comp_span.attributes["outcome"], "compacted")
+        self.assertEqual(comp_span.attributes["newly_compacted_message_count"], 4)
+        self.assertEqual(comp_span.attributes["read_file_count"], 1)
+        self.assertEqual(comp_span.attributes["modified_file_count"], 0)
+        self.assertEqual(meta_trace.input_tokens, 450)
+        self.assertEqual(meta_trace.output_tokens, 37)
+
+        ctx_span = next(s for s in meta_trace.spans if s.operation == "context")
+        chat_span = next(s for s in meta_trace.spans if s.operation == "chat")
+        assert ctx_span.context_budget is not None
+        assert chat_span.context_budget is not None
+        self.assertEqual(
+            chat_span.context_budget.instructions_chars,
+            ctx_span.context_budget.instructions_chars,
+        )
+        self.assertEqual(chat_span.context_budget.compacted_message_count, 4)
+        self.assertGreater(chat_span.context_budget.summary_chars, 0)
+        self.assertTrue(chat_span.context_budget.compaction_applied)
+        self.assertGreater(
+            chat_span.context_budget.total_input_chars,
+            chat_span.context_budget.instructions_chars
+            + chat_span.context_budget.history_chars,
+        )
+
+        raw_meta = meta_trace.model_dump_json()
+        for leak in (
+            "秘密路径决策",
+            "secrets/private.txt",
+            "sk-secret99999999",
+            "密文内容",
+        ):
+            self.assertNotIn(leak, raw_meta)
+
+        # Opt-in content capture redacts secrets in CompactionPayload
+        captured_trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            messages,
+            model=CompactionModel(),
+            pruning_policy=pruning_policy,
+            compaction_policy=compaction_policy,
+            capture=TraceCaptureConfig(capture_content=True, max_text_chars=40),
+        )
+        cap_comp_span = next(
+            s for s in captured_trace.spans if s.operation == "compaction"
+        )
+        assert isinstance(cap_comp_span.payload, CompactionPayload)
+        assert cap_comp_span.payload.summary_preview is not None
+        self.assertNotIn("sk-secret99999999", cap_comp_span.payload.summary_preview)
+        self.assertIn("<REDACTED>", cap_comp_span.payload.summary_preview)
+
+    async def test_context_overflow_failure_sets_context_overflow_stop_reason(
+        self,
+    ) -> None:
+        """验证无法恢复的上下文超限会将根轨迹归因为 context_overflow。"""
+
+        class OverflowModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderErrorEvent(error_kind="context_overflow")
+
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (UserMessage(message_id="u1", content=(TextContent(text="单轮超限"),)),),
+            model=OverflowModel(),
+        )
+        self.assertEqual(trace.status, "error")
+        self.assertEqual(trace.stop_reason, "context_overflow")
+        self.assertEqual(trace.spans[0].error_type, "context_overflow")
+        chat_span = next(s for s in trace.spans if s.operation == "chat")
+        self.assertEqual(chat_span.error_type, "context_overflow")
+        comp_span = next(s for s in trace.spans if s.operation == "compaction")
+        self.assertEqual(comp_span.status, "error")
+        self.assertEqual(comp_span.attributes["rejected_reason"], "no_safe_split")
 
 
 class RedactionAndTraceInvariantsTest(unittest.TestCase):

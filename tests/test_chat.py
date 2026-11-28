@@ -23,6 +23,10 @@ from virtualmate.agent import (
     AgentEndEvent,
     AgentEvent,
     ChatPayload,
+    CompactionEndEvent,
+    CompactionPolicy,
+    CompactionRecorded,
+    CompactionStartEvent,
     ContextPayload,
     ContextPrepared,
     InvokeAgentPayload,
@@ -44,13 +48,19 @@ from virtualmate.agent.provider_events import (
     TextEndEvent,
 )
 from virtualmate.application import Chat, ChatOutcome, ChatUpdate, RoleLifecycle
-from virtualmate.conversations import Conversations, ToolResultPrunedEntry
+from virtualmate.conversations import (
+    CompactionEntry,
+    Conversations,
+    ToolResultPrunedEntry,
+)
 from virtualmate.messages import (
     AssistantMessage,
+    TextContent,
     ToolCallContent,
     ToolResult,
     ToolResultMessage,
     Usage,
+    UserMessage,
     message_text,
 )
 from virtualmate.role_memory import RoleMemories
@@ -750,6 +760,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             def on_context(self, fact: ContextPrepared) -> None:
                 recorded.append(("context", fact))
 
+            def on_compaction(self, fact: CompactionRecorded) -> None:
+                recorded.append(("compaction", fact.outcome))
+
             def on_event(self, event: AgentEvent) -> None:
                 recorded.append(("event", event.type))
 
@@ -759,6 +772,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         class BrokenObserver:
             def on_context(self, fact: ContextPrepared) -> None:
                 raise RuntimeError("context observer crash")
+
+            def on_compaction(self, fact: CompactionRecorded) -> None:
+                raise RuntimeError("compaction observer crash")
 
             def on_event(self, event: AgentEvent) -> None:
                 raise RuntimeError("event observer crash")
@@ -1091,8 +1107,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=1200,
-            low_watermark_tokens=850,
+            high_watermark_tokens=1400,
+            low_watermark_tokens=1000,
             min_result_chars=500,
         )
 
@@ -1129,9 +1145,12 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     async with asyncio.timeout(5):
                         await ended.wait()
 
-                    # Turn 3 crosses high watermark (1200), pruning only tool A down below low watermark (850)
+                    # Turn 3 crosses high watermark (1400), pruning only tool A down below low watermark (1000)
                     ended.clear()
-                    chat.start(role.id, text="总结两份日志")
+                    chat.start(
+                        role.id,
+                        text="总结两份日志的详细要点与核心结论" + ("。" * 55),
+                    )
                     async with asyncio.timeout(5):
                         await ended.wait()
                 finally:
@@ -1873,3 +1892,374 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(len(prune_error_spans), 1)
             self.assertEqual(prune_error_spans[0].error_type, "storage_error")
+
+    async def test_compaction_persists_replays_after_restart_and_isolates_stale_usage(
+        self,
+    ) -> None:
+        """验证裁剪升级压缩、确定性文件轨迹、重启组合重放与陈旧 usage 锚点隔离。"""
+        recorded_requests: list[ModelInput] = []
+
+        async def handle_file(
+            arguments: dict[str, JsonValue], _progress: object, _stop: object
+        ) -> ToolResult:
+            path_arg = str(arguments["path"])
+            return ToolResult.from_text(
+                f"CONTENT({path_arg}): " + ("F" * 1000),
+                metadata={"path": path_arg},
+            )
+
+        read_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读取文件",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
+            ),
+            execute=handle_file,
+        )
+        write_tool = Tool(
+            definition=ToolDefinition(
+                name="write",
+                description="写入文件",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
+            ),
+            execute=handle_file,
+        )
+
+        class CompactionChatModel(StreamingProvider):
+            def __init__(self) -> None:
+                self._calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture")
+                if "纪要整理者" in request.instructions:
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 确定使用端口 9000"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=300, output_tokens=20)
+                        ),
+                    )
+                    return
+                self._calls += 1
+                idx = self._calls
+                if idx == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-r",
+                            name="read",
+                            arguments={"path": "docs/spec.md"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=150, output_tokens=10)
+                        ),
+                    )
+                    return
+                if idx == 3:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc-w",
+                            name="write",
+                            arguments={"path": "src/main.py"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=500, output_tokens=10)
+                        ),
+                    )
+                    return
+                # Only turn 4's reply (idx == 6) sets a high usage within the 3x sanity window
+                # so turn 5 compacts once; post-compaction replies return small usage.
+                reply_usage = (
+                    Usage(input_tokens=1_500, output_tokens=15)
+                    if idx == 6
+                    else Usage(input_tokens=300, output_tokens=15)
+                )
+                yield ProviderTextDeltaEvent(delta=f"回复-{idx}")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop",
+                    message=AssistantSnapshot(usage=reply_usage),
+                )
+
+        pruning_policy = ToolResultPruningPolicy(
+            high_watermark_tokens=100_000,
+            low_watermark_tokens=50_000,
+            min_result_chars=500,
+        )
+        compaction_policy = CompactionPolicy(
+            trigger_tokens=1_200,
+            keep_recent_tokens=10,
+            min_keep_complete_turns=2,
+            min_prefix_tokens=300,
+            min_gain_ratio=0.10,
+        )
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "chat.sqlite3"
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+            seen_events: list[AgentEvent] = []
+
+            def notify(update: ChatUpdate) -> None:
+                if update.event is not None:
+                    seen_events.append(update.event)
+                if update.outcome is not None:
+                    ended.set()
+
+            model = CompactionChatModel()
+            with closing(connect(db_path)) as connection:
+                conversations = Conversations(connection)
+                roles = Roles(connection)
+                role = roles.create("小岚", "温和")
+                chat = Chat(
+                    roles,
+                    conversations,
+                    RoleMemories(connection),
+                    model,
+                    sink,
+                    notify,
+                    tools=(read_tool, write_tool),
+                    pruning_policy=pruning_policy,
+                    compaction_policy=compaction_policy,
+                )
+                try:
+                    for prompt in (
+                        "先读 docs/spec.md " + ("甲" * 180),
+                        "再写 src/main.py " + ("乙" * 180),
+                        "近况轮1",
+                        "近况轮2",
+                        "触发摘要压缩",
+                    ):
+                        ended.clear()
+                        chat.start(role.id, text=prompt)
+                        async with asyncio.timeout(5):
+                            await ended.wait()
+                finally:
+                    await chat.close()
+
+                comp_entries = [
+                    entry
+                    for entry in conversations.timeline_for_role(role.id)
+                    if isinstance(entry, CompactionEntry)
+                ]
+                self.assertEqual(len(comp_entries), 1)
+                self.assertEqual(comp_entries[0].read_files, ("docs/spec.md",))
+                self.assertEqual(comp_entries[0].modified_files, ("src/main.py",))
+                self.assertTrue(
+                    any(isinstance(e, CompactionStartEvent) for e in seen_events)
+                )
+                self.assertTrue(
+                    any(
+                        isinstance(e, CompactionEndEvent) and e.status == "ok"
+                        for e in seen_events
+                    )
+                )
+                # UI history preserves all 5 user turns + tool calls/results + replies
+                ui_texts = [
+                    message_text(entry.message)
+                    for entry in chat.history(role.id).entries
+                ]
+                self.assertTrue(any("先读 docs/spec.md" in t for t in ui_texts))
+                self.assertTrue(any("CONTENT(docs/spec.md)" in t for t in ui_texts))
+
+            # Restart: reopen DB and verify replay uses active slice + compaction_summary + no double compaction
+            recorded_requests.clear()
+            reopened_sink = RecordingTraceSink()
+            ended.clear()
+            with closing(connect(db_path)) as reopened_conn:
+                reopened_chat = Chat(
+                    Roles(reopened_conn),
+                    Conversations(reopened_conn),
+                    RoleMemories(reopened_conn),
+                    model,
+                    reopened_sink,
+                    notify,
+                    tools=(read_tool, write_tool),
+                    pruning_policy=pruning_policy,
+                    compaction_policy=compaction_policy,
+                )
+                try:
+                    reopened_chat.start(role.id, text="重启后的新问题")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await reopened_chat.close()
+
+                # Only 1 model request (no redundant compaction caused by stale 99_000 usage)
+                self.assertEqual(len(recorded_requests), 1)
+                req = recorded_requests[0]
+                self.assertIsNotNone(req.compaction_summary)
+                assert req.compaction_summary is not None
+                self.assertIn("确定使用端口 9000", req.compaction_summary)
+                self.assertNotIn("确定使用端口 9000", req.instructions)
+                self.assertEqual(
+                    [message_text(m) for m in req.messages if m.role == "user"],
+                    ["近况轮1", "近况轮2", "触发摘要压缩", "重启后的新问题"],
+                )
+                reopened_budget = reopened_sink.traces[0].context_budget
+                assert reopened_budget is not None
+                self.assertEqual(reopened_budget.compacted_message_count, 8)
+                self.assertGreater(reopened_budget.summary_chars, 0)
+
+    async def test_compaction_cancel_and_db_write_failure_and_fallback_warnings(
+        self,
+    ) -> None:
+        """验证压缩中取消可重试、写库失败不阻断回复与主动降级保留告警。"""
+        compaction_started = asyncio.Event()
+        release_compaction = asyncio.Event()
+        mode = "cancel"
+
+        class ControlledCompactionModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                if "纪要整理者" in request.instructions:
+                    if mode == "error":
+                        yield ProviderErrorEvent(message="summary failed")
+                        return
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 压缩完成"
+                    )
+                    if mode == "cancel":
+                        compaction_started.set()
+                        await release_compaction.wait()
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="主回复成功。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            conversations = Conversations(connection)
+            roles = Roles(connection)
+            role = roles.create("小岚", "温和")
+            conv = conversations.for_role(role.id)
+            for idx in range(3):
+                conversations.append(
+                    conv.id,
+                    UserMessage(
+                        message_id=f"u-{idx}",
+                        content=(TextContent(text=f"历史{idx} " + ("文" * 300)),),
+                    ),
+                )
+                conversations.append(
+                    conv.id,
+                    AssistantMessage(
+                        message_id=f"a-{idx}",
+                        content=(TextContent(text=f"回答{idx} " + ("字" * 300)),),
+                        finish_reason="stop",
+                    ),
+                )
+
+            sink = RecordingTraceSink()
+            ended = asyncio.Event()
+            outcomes: list[ChatOutcome] = []
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    outcomes.append(update.outcome)
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                RoleMemories(connection),
+                ControlledCompactionModel(),
+                sink,
+                notify,
+                pruning_policy=ToolResultPruningPolicy(
+                    high_watermark_tokens=50_000, low_watermark_tokens=20_000
+                ),
+                compaction_policy=CompactionPolicy(
+                    trigger_tokens=500,
+                    keep_recent_tokens=10,
+                    min_keep_complete_turns=2,
+                    min_prefix_tokens=200,
+                    min_gain_ratio=0.10,
+                ),
+            )
+            try:
+                # 1) Cancel mid-compaction -> zero CompactionEntry persisted, recovery="retry"
+                run_id = chat.start(role.id, text="触发压缩并取消")
+                async with asyncio.timeout(5):
+                    await compaction_started.wait()
+                chat.stop(run_id)
+                release_compaction.set()
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                cancel_outcome = outcomes[-1]
+                self.assertEqual(cancel_outcome.status, "cancelled")
+                self.assertEqual(cancel_outcome.recovery, "retry")
+                self.assertFalse(
+                    any(
+                        isinstance(e, CompactionEntry)
+                        for e in conversations.timeline_for_role(role.id)
+                    )
+                )
+
+                # 2) Compaction DB write failure -> warning emitted, reply still succeeds, stop_reason not hijacked
+                mode = "ok"
+                connection.executescript("""
+                    CREATE TRIGGER reject_compaction BEFORE INSERT ON conversation_entries
+                    WHEN NEW.kind = 'compaction'
+                    BEGIN SELECT RAISE(ABORT, 'synthetic compaction write failure'); END;
+                """)
+                ended.clear()
+                chat.start(role.id, recovery="retry")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                db_fail_outcome = outcomes[-1]
+                self.assertEqual(db_fail_outcome.status, "ok")
+                assert db_fail_outcome.warning is not None
+                self.assertIn("对话压缩记录保存失败", db_fail_outcome.warning)
+                self.assertEqual(sink.traces[-1].stop_reason, "completed")
+                self.assertTrue(
+                    any(
+                        span.operation == "persistence"
+                        and span.status == "error"
+                        and span.attributes.get("persistence_kind") == "compaction"
+                        for span in sink.traces[-1].spans
+                    )
+                )
+
+                # 3) Active fallback when compaction LLM errors -> non-fatal warning and reply succeeds
+                mode = "error"
+                ended.clear()
+                chat.start(role.id, text="再发一轮触发降级")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                fallback_outcome = outcomes[-1]
+                self.assertEqual(fallback_outcome.status, "ok")
+                assert fallback_outcome.warning is not None
+                self.assertIn("摘要压缩失败", fallback_outcome.warning)
+                last_trace = sink.traces[-1]
+                assert last_trace.context_budget is not None
+                self.assertGreater(last_trace.context_budget.dropped_message_count, 0)
+            finally:
+                await chat.close()

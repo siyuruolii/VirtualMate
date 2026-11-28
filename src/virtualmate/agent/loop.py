@@ -13,11 +13,15 @@ from virtualmate.messages import (
     ToolCallContent,
 )
 
+from .compaction import ContextCompactor
+from .context import CompactionTrigger
 from .events import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
     AgentToolResult,
+    CompactionEndEvent,
+    CompactionStartEvent,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
@@ -35,6 +39,7 @@ from .provider_events import (
     AssistantMessageEvent,
     AssistantSnapshot,
     AssistantStartEvent,
+    ProviderErrorKind,
 )
 from .tool import INTERRUPTED, Tool, failed_tool_result
 from .tool_execution import execute_tool
@@ -46,10 +51,11 @@ RUN_FAILURE = "本次运行失败，请重新查看聊天记录。"
 
 @dataclass(frozen=True)
 class _ModelRoundResult:
-    """单轮模型流结束后向主循环回传的状态与错误摘要。"""
+    """单轮模型流结束后向主循环回传的状态、错误摘要与供应商错误分类。"""
 
     status: RunStatus
     error: str | None
+    error_kind: ProviderErrorKind | None = None
 
 
 async def run_agent_loop(
@@ -58,8 +64,10 @@ async def run_agent_loop(
     run_id: str,
     stop: asyncio.Event,
     registered_tools: tuple[Tool, ...],
+    *,
+    compactor: ContextCompactor | None = None,
 ) -> AsyncGenerator[AgentEvent]:
-    """发布完整运行事件，逐轮回送配对工具结果并执行停止、失败与轮次上限约定。"""
+    """发布完整运行事件，执行轮前/轮间/超限治理并逐轮回送配对工具结果。"""
     messages_added: list[Message] = []
 
     def finish(status: RunStatus, error: str | None = None) -> AgentEndEvent:
@@ -86,6 +94,41 @@ async def run_agent_loop(
             if stop.is_set():
                 yield finish("cancelled")
                 return
+            if compactor is not None:
+                request, should_compact = compactor.prepare_before_round(
+                    request, round_number=number
+                )
+                if should_compact:
+                    trigger: CompactionTrigger = (
+                        "watermark" if number == 1 else "inter_round"
+                    )
+                    compaction_round = None if number == 1 else number
+                    yield CompactionStartEvent(
+                        run_id=run_id,
+                        trigger=trigger,
+                        round_number=compaction_round,
+                    )
+                    step = await compactor.compact_before_round(
+                        request,
+                        model=model,
+                        stop=stop,
+                        round_number=compaction_round,
+                    )
+                    yield CompactionEndEvent(
+                        run_id=run_id,
+                        trigger=trigger,
+                        round_number=compaction_round,
+                        status=step.event_status,
+                        warning=step.warning,
+                    )
+                    if step.event_status == "cancelled" or stop.is_set():
+                        yield finish("cancelled")
+                        return
+                    if step.event_status == "error":
+                        yield finish("error", step.error or RUN_FAILURE)
+                        return
+                    request = step.request
+
             yield TurnStartEvent(run_id=run_id, round_number=number)
             assistant = None
             round_result: _ModelRoundResult | None = None
@@ -103,7 +146,9 @@ async def run_agent_loop(
                     yield event
 
             assert round_result is not None
-            status, error = round_result.status, round_result.error
+            status = round_result.status
+            error = round_result.error
+            error_kind = round_result.error_kind
             calls = (
                 [
                     block
@@ -119,7 +164,45 @@ async def run_agent_loop(
                     round_number=number,
                     status=status,
                     message=assistant,
+                    error_kind=error_kind,
                 )
+                if (
+                    status == "error"
+                    and error_kind == "context_overflow"
+                    and assistant is None
+                    and not stop.is_set()
+                    and compactor is not None
+                    and number < MAX_MODEL_REQUESTS
+                    and compactor.can_recover_overflow(request, round_number=number)
+                ):
+                    yield CompactionStartEvent(
+                        run_id=run_id,
+                        trigger="overflow",
+                        round_number=number,
+                    )
+                    step = await compactor.recover_overflow(
+                        request,
+                        model=model,
+                        stop=stop,
+                        round_number=number,
+                    )
+                    yield CompactionEndEvent(
+                        run_id=run_id,
+                        trigger="overflow",
+                        round_number=number,
+                        status=step.event_status,
+                        warning=step.warning,
+                    )
+                    if step.event_status == "cancelled" or stop.is_set():
+                        yield finish("cancelled")
+                        return
+                    if step.event_status == "error":
+                        yield finish("error", step.error or error)
+                        return
+                    request = step.request
+                    continue
+                if status == "ok" and compactor is not None:
+                    compactor.on_round_succeeded()
                 yield finish(status, error)
                 return
 
@@ -195,10 +278,13 @@ async def run_agent_loop(
                 status=status,
                 message=assistant,
                 tool_results=tool_results,
+                error_kind=error_kind,
             )
             if status != "ok":
                 yield finish(status, error)
                 return
+            if compactor is not None:
+                compactor.on_round_succeeded()
             request = replace(request, messages=tuple(history))
     except Exception:
         yield finish("error", RUN_FAILURE)
@@ -212,6 +298,7 @@ async def _stream_message(
     message_id = uuid4().hex
     model_name = None
     terminal: AssistantSnapshot | None = None
+    error_kind: ProviderErrorKind | None = None
     async with aclosing(source) as stream:
         async for event in stream:
             match event:
@@ -220,11 +307,12 @@ async def _stream_message(
                     yield MessageStartEvent(
                         run_id=run_id, message_id=message_id, message=message
                     )
-                case (
-                    AssistantDoneEvent(message=message)
-                    | AssistantErrorEvent(error=message)
-                ):
+                case AssistantDoneEvent(message=message):
                     terminal = message
+                    break
+                case AssistantErrorEvent(error=message, error_kind=kind):
+                    terminal = message
+                    error_kind = kind
                     break
                 case _:
                     yield MessageUpdateEvent(
@@ -239,11 +327,17 @@ async def _stream_message(
     finish = terminal.finish_reason if terminal is not None else None
     if finish == "interrupted":
         status = "cancelled"
+        error_kind = None
     elif finish is None or finish == "error":
         status = "error"
-        error = "模型回复失败，请检查模型配置或稍后重试。"
+        error = (
+            "当前上下文已超出模型长度限制，请重试。"
+            if error_kind == "context_overflow"
+            else "模型回复失败，请检查模型配置或稍后重试。"
+        )
     else:
         status = "ok"
+        error_kind = None
 
     usage = terminal.usage if terminal is not None else None
     if terminal is not None:
@@ -257,4 +351,4 @@ async def _stream_message(
                 finish_reason=finish or "error",
             )
             yield MessageEndEvent(run_id=run_id, message_id=message_id, message=reply)
-    yield _ModelRoundResult(status, error)
+    yield _ModelRoundResult(status, error, error_kind)

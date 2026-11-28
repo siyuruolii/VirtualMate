@@ -862,3 +862,264 @@ class DesktopTest(unittest.TestCase):
                     if block["type"] == "text"
                 )
                 self.assertEqual(history_text, large_content)
+
+    def test_desktop_compaction_events_preserve_full_history_and_support_cancel(
+        self,
+    ) -> None:
+        """验证桌面子进程支持摘要压缩事件推送、无损历史保留以及压缩期间 chat.stop 取消。"""
+        with tempfile.TemporaryDirectory() as directory:
+            # 1) Compaction flow over desktop subprocess with VIRTUALMATE_MODEL_CONTEXT_WINDOW=4000
+            # (L1 high=2000, L2 trigger=3000, keep_recent=1000, min_prefix=1000)
+            turns = (
+                ScriptedTurn(model="fixture", text_deltas=("答1 " + ("甲" * 500),)),
+                ScriptedTurn(model="fixture", text_deltas=("答2 " + ("乙" * 500),)),
+                ScriptedTurn(model="fixture", text_deltas=("答3 " + ("丙" * 300),)),
+                ScriptedTurn(model="fixture", text_deltas=("答4 " + ("丁" * 200),)),
+                ScriptedTurn(
+                    model="fixture",
+                    text_deltas=("### 关键事实与用户决策\n- 桌面端摘要已生成",),
+                ),
+                ScriptedTurn(model="fixture", text_deltas=("压缩后答5",)),
+                ScriptedTurn(model="fixture", text_deltas=("重启后答6",)),
+            )
+            with ControlledFixtureServer(turns) as server:
+                env_overrides = {
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
+                    "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "4000",
+                }
+                role = session(
+                    directory,
+                    command("roles.create", name="小岚", soul="温和"),
+                    mode="fixture-controlled",
+                    env=env_overrides,
+                )[0]["result"]
+                role_id = role["id"]
+
+                # Turns 1-4 stay below 3000 trigger_tokens (~2600 total)
+                session(
+                    directory,
+                    command("chat.send", role_id=role_id, text="问1 " + ("戌" * 400)),
+                    command("chat.send", role_id=role_id, text="问2 " + ("己" * 400)),
+                    command("chat.send", role_id=role_id, text="问3 " + ("庚" * 200)),
+                    command("chat.send", role_id=role_id, text="问4 " + ("辛" * 200)),
+                    mode="fixture-controlled",
+                    env=env_overrides,
+                )
+
+                # Turn 5 crosses 3000 trigger_tokens -> compaction_start / compaction_end + reply
+                env = {
+                    **os.environ,
+                    "VIRTUALMATE_MODEL_MODE": "fixture-controlled",
+                    **env_overrides,
+                }
+                env.pop("OPENAI_API_KEY", None)
+                seen_compaction_events: list[dict[str, Any]] = []
+                with subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "virtualmate.desktop",
+                        "--data-dir",
+                        directory,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    env=env,
+                ) as process:
+                    assert process.stdin and process.stdout
+                    try:
+                        send_res = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            10,
+                            "chat.send",
+                            role_id=role_id,
+                            text="触发压缩的第五句 " + ("壬" * 500),
+                        )
+                        run_id = send_res["result"]
+                        while True:
+                            update = json.loads(process.stdout.readline())["update"]
+                            ev = update.get("event")
+                            if ev and ev["type"] in (
+                                "compaction_start",
+                                "compaction_end",
+                            ):
+                                seen_compaction_events.append(ev)
+                            if update.get("outcome") is not None:
+                                self.assertEqual(update["outcome"]["run_id"], run_id)
+                                self.assertEqual(update["outcome"]["status"], "ok")
+                                break
+                        listed = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            11,
+                            "messages.list",
+                            role_id=role_id,
+                        )["result"]
+                    finally:
+                        process.stdin.close()
+                    self.assertEqual(process.wait(timeout=5), 0)
+
+                self.assertEqual(
+                    [ev["type"] for ev in seen_compaction_events],
+                    ["compaction_start", "compaction_end"],
+                )
+                self.assertEqual(seen_compaction_events[1]["status"], "ok")
+                self.assertEqual(len(listed), 10)
+                self.assertIn("问1", listed[0]["message"]["content"][0]["text"])
+
+                # Next turn after process restart delivers compaction_summary cleanly
+                turn6 = session(
+                    directory,
+                    command("chat.send", role_id=role_id, text="第六句"),
+                    mode="fixture-controlled",
+                    env=env_overrides,
+                )[0]
+                self.assertEqual(turn6["terminal"]["status"], "ok")
+                last_req = server.requests[-1]
+                self.assertIn("桌面端摘要已生成", last_req["compaction_summary"])
+                self.assertNotIn("桌面端摘要已生成", last_req["instructions"])
+
+            # 2) Cancel mid-compaction over desktop subprocess via chat.stop
+            setup_turns = (
+                ScriptedTurn(model="fixture", text_deltas=("预热答1 " + ("甲" * 500),)),
+                ScriptedTurn(model="fixture", text_deltas=("预热答2 " + ("乙" * 500),)),
+                ScriptedTurn(model="fixture", text_deltas=("预热答3 " + ("丙" * 300),)),
+                ScriptedTurn(model="fixture", text_deltas=("预热答4 " + ("丁" * 200),)),
+            )
+            with ControlledFixtureServer(setup_turns) as setup_server:
+                setup_env = {
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(setup_server.port),
+                    "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "4000",
+                }
+                role2 = session(
+                    directory,
+                    command("roles.create", name="阿衡", soul="冷静"),
+                    mode="fixture-controlled",
+                    env=setup_env,
+                )[0]["result"]
+                role2_id = role2["id"]
+                session(
+                    directory,
+                    command(
+                        "chat.send", role_id=role2_id, text="预热1 " + ("戌" * 400)
+                    ),
+                    command(
+                        "chat.send", role_id=role2_id, text="预热2 " + ("己" * 400)
+                    ),
+                    command(
+                        "chat.send", role_id=role2_id, text="预热3 " + ("庚" * 200)
+                    ),
+                    command(
+                        "chat.send", role_id=role2_id, text="预热4 " + ("辛" * 200)
+                    ),
+                    mode="fixture-controlled",
+                    env=setup_env,
+                )
+
+            comp_started = threading.Event()
+            comp_cancelled_seen = threading.Event()
+            cancel_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            cancel_server.bind(("127.0.0.1", 0))
+            cancel_server.listen(1)
+            cancel_port = cancel_server.getsockname()[1]
+            cancel_errors: list[BaseException] = []
+
+            def serve_cancel_compaction() -> None:
+                try:
+                    conn, _ = cancel_server.accept()
+                    with conn:
+                        reader = conn.makefile("r", encoding="utf-8")
+                        writer = conn.makefile("w", encoding="utf-8")
+                        raw_req = json.loads(reader.readline())
+                        assert "纪要整理者" in raw_req["instructions"]
+                        writer.write(json.dumps({"hold_cancel": True}) + "\n")
+                        writer.write(
+                            json.dumps({"type": "response_start", "model": "fixture"})
+                            + "\n"
+                        )
+                        writer.write(
+                            json.dumps({"type": "text_delta", "delta": "半截摘要"})
+                            + "\n"
+                        )
+                        writer.flush()
+                        comp_started.set()
+                        line = reader.readline()
+                        if line and json.loads(line).get("cancelled"):
+                            comp_cancelled_seen.set()
+                            writer.write(
+                                json.dumps(
+                                    {
+                                        "type": "response_end",
+                                        "message": {},
+                                        "finish_reason": "interrupted",
+                                    }
+                                )
+                                + "\n"
+                            )
+                            writer.flush()
+                except BaseException as exc:  # pragma: no cover
+                    cancel_errors.append(exc)
+
+            thread = threading.Thread(target=serve_cancel_compaction, daemon=True)
+            thread.start()
+            try:
+                cancel_env = {
+                    **os.environ,
+                    "VIRTUALMATE_MODEL_MODE": "fixture-controlled",
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(cancel_port),
+                    "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "4000",
+                }
+                cancel_env.pop("OPENAI_API_KEY", None)
+                with subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "virtualmate.desktop",
+                        "--data-dir",
+                        directory,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    env=cancel_env,
+                ) as process:
+                    assert process.stdin and process.stdout
+                    try:
+                        send_res = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            20,
+                            "chat.send",
+                            role_id=role2_id,
+                            text="触发取消的第五句 " + ("壬" * 500),
+                        )
+                        run_id = send_res["result"]
+                        self.assertTrue(comp_started.wait(timeout=5))
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            21,
+                            "chat.stop",
+                            run_id=run_id,
+                        )
+                        self.assertTrue(comp_cancelled_seen.wait(timeout=5))
+                        while True:
+                            payload = json.loads(process.stdout.readline())
+                            update = payload.get("update")
+                            if update and update.get("outcome") is not None:
+                                self.assertEqual(
+                                    update["outcome"]["status"], "cancelled"
+                                )
+                                self.assertEqual(update["outcome"]["recovery"], "retry")
+                                break
+                    finally:
+                        process.stdin.close()
+                    self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                cancel_server.close()
+                thread.join(timeout=5)
+            self.assertEqual(cancel_errors, [])

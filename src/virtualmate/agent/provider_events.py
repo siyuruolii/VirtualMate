@@ -1,3 +1,5 @@
+"""定义 Agent 与模型适配器之间的供应商事件契约。"""
+
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -93,6 +95,7 @@ class ToolCallEndEvent(WireModel):
 
 DoneReason = Literal["stop", "length", "toolUse", "interrupted"]
 ErrorReason = Literal["aborted", "error"]
+type ProviderErrorKind = Literal["provider_error", "context_overflow"]
 
 
 class AssistantDoneEvent(WireModel):
@@ -102,9 +105,12 @@ class AssistantDoneEvent(WireModel):
 
 
 class AssistantErrorEvent(WireModel):
+    """描述模型请求在完成前异常结束的终态事件。"""
+
     type: Literal["error"] = "error"
     reason: ErrorReason
     error: AssistantSnapshot
+    error_kind: ProviderErrorKind = "provider_error"
 
 
 type AssistantMessageEvent = Annotated[

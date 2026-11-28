@@ -24,11 +24,13 @@ class ToolDefinition:
 
 @dataclass(frozen=True)
 class ModelInput:
-    """向模型适配器提供系统指令、历史与本次可用工具声明。"""
+    """向模型适配器提供系统指令、历史、可选压缩摘要、输出上限与工具声明。"""
 
     instructions: str
     messages: tuple[Message, ...]
     tools: tuple[ToolDefinition, ...] = ()
+    compaction_summary: str | None = None
+    max_output_tokens: int | None = None
 
 
 class Model(Protocol):

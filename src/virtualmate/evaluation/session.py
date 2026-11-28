@@ -69,6 +69,7 @@ class ScriptedTurn:
     finish_reason: str | None = None
     usage: tuple[int, int] = (12, 6)
     error: str | None = None
+    error_kind: str = "provider_error"
     hold_cancel: bool = False
     cancelled_tail: tuple[dict[str, Any], ...] = (
         {"type": "text_delta", "delta": "late"},
@@ -177,7 +178,13 @@ class ControlledFixtureServer:
                 return
 
             if turn.error is not None:
-                await send_obj({"type": "error", "message": turn.error})
+                await send_obj(
+                    {
+                        "type": "error",
+                        "message": turn.error,
+                        "error_kind": turn.error_kind,
+                    }
+                )
                 return
 
             finish_reason = turn.finish_reason or (
@@ -341,6 +348,7 @@ class EvalSession:
         self.rounds: list[EvalRoundRecord] = []
         self.checks: list[CheckResult] = []
         self.last_tool_calls: list[str] = []
+        self.last_outcome: dict[str, Any] | None = None
 
     @property
     def trace_db_path(self) -> Path:
@@ -546,11 +554,12 @@ class EvalSession:
         stop_when: Callable[[dict[str, Any]], bool] | None = None,
         raise_on_error: bool = True,
     ) -> tuple[str, RunTrace]:
-        """消费桌面推送事件流直至终态，支持流中段停止并在完成后读取 RunTrace。"""
+        """消费桌面推送事件流直至终态，缓存最新 ChatOutcome，支持流中段停止并在完成后读取 RunTrace。"""
         reply = ""
         tool_calls: list[str] = []
         chat_steps: list[EvalChatStep] = []
         self.last_tool_calls = tool_calls
+        self.last_outcome = None
         stop_requested = False
 
         while True:
@@ -608,6 +617,7 @@ class EvalSession:
                 stop_requested = True
                 self._write_request("chat.stop", run_id=run_id)
             if outcome is not None and outcome["run_id"] == run_id:
+                self.last_outcome = dict(outcome)
                 if raise_on_error and outcome["status"] != "ok":
                     raise ValueError(
                         outcome["error"] or f"运行终态异常: {outcome['status']}"
@@ -648,11 +658,38 @@ class EvalSession:
         text: str,
         *,
         stop_when: Callable[[dict[str, Any]], bool] | None = None,
+        stop_on_event: str | None = None,
         raise_on_error: bool = False,
     ) -> tuple[str, RunTrace]:
-        """发送消息并在满足触发条件时发送 chat.stop，返回中断后落盘的 RunTrace。"""
+        """发送消息并在满足触发条件或收到指定事件类型时发送 chat.stop，返回中断后落盘的 RunTrace。"""
         run_id = str(self.call("chat.send", role_id=role_id, text=text))
-        trigger = stop_when or (lambda update: update["event"] is not None)
+
+        def matches_event(update: dict[str, Any]) -> bool:
+            """判断推送更新是否包含属于当前运行且匹配 stop_on_event 的事件。"""
+            event = update.get("event")
+            return (
+                isinstance(event, dict)
+                and event.get("run_id") == run_id
+                and event.get("type") == stop_on_event
+            )
+
+        def default_trigger(update: dict[str, Any]) -> bool:
+            """在未指定具体条件时于首个运行事件到达后触发停止。"""
+            return update["event"] is not None
+
+        def combined_trigger(update: dict[str, Any]) -> bool:
+            """同时支持自定义停止谓词与按事件类型拦截停止。"""
+            assert stop_when is not None
+            return stop_when(update) or matches_event(update)
+
+        if stop_when is not None and stop_on_event is not None:
+            trigger: Callable[[dict[str, Any]], bool] = combined_trigger
+        elif stop_when is not None:
+            trigger = stop_when
+        elif stop_on_event is not None:
+            trigger = matches_event
+        else:
+            trigger = default_trigger
         return self._wait_for_run(
             run_id, text, stop_when=trigger, raise_on_error=raise_on_error
         )

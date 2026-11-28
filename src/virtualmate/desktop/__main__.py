@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel
 from virtualmate.agent import (
+    CompactionPolicy,
     Model,
     Tool,
     ToolResultPruningPolicy,
@@ -89,8 +90,11 @@ async def serve(
     model_name: str | None = None,
     context_window_tokens: int | None = None,
 ) -> None:
-    """按项目配置注册工具与模型自适应裁剪策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
+    """按项目配置注册工具与模型自适应治理策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
     pruning_policy = ToolResultPruningPolicy.for_model(
+        model_name, context_window_tokens=context_window_tokens
+    )
+    compaction_policy = CompactionPolicy.for_model(
         model_name, context_window_tokens=context_window_tokens
     )
     tools: tuple[Tool, ...] = (local_time_tool(),)
@@ -118,6 +122,7 @@ async def serve(
                 tools=tools,
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
                 pruning_policy=pruning_policy,
+                compaction_policy=compaction_policy,
             )
             role_lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
 

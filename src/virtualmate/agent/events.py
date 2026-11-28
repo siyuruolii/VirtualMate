@@ -9,13 +9,16 @@ from pydantic import JsonValue as JSONValue
 
 from virtualmate.messages import Message, TextContent, ToolResultMessage
 
+from .context import CompactionTrigger
 from .provider_events import (
     AssistantMessageEvent,
     AssistantSnapshot,
+    ProviderErrorKind,
     WireModel,
 )
 
 type RunStatus = Literal["ok", "error", "cancelled"]
+type CompactionEventStatus = Literal["ok", "fallback", "error", "cancelled"]
 
 
 class RunEvent(WireModel):
@@ -53,6 +56,25 @@ class TurnEndEvent(RunEvent):
     round_number: int
     status: RunStatus
     tool_results: list[ToolResultMessage] = Field(default_factory=list)
+    error_kind: ProviderErrorKind | None = None
+
+
+class CompactionStartEvent(RunEvent):
+    """标志一次上下文滚动摘要压缩开始，不携带摘要正文。"""
+
+    type: Literal["compaction_start"] = "compaction_start"
+    trigger: CompactionTrigger
+    round_number: int | None = None
+
+
+class CompactionEndEvent(RunEvent):
+    """标志一次上下文滚动摘要压缩结束及其结果状态，不携带摘要正文。"""
+
+    type: Literal["compaction_end"] = "compaction_end"
+    trigger: CompactionTrigger
+    round_number: int | None = None
+    status: CompactionEventStatus
+    warning: str | None = None
 
 
 class MessageStartEvent(RunEvent):
@@ -102,6 +124,8 @@ class ToolExecutionEndEvent(RunEvent):
 type AgentEvent = Annotated[
     AgentStartEvent
     | AgentEndEvent
+    | CompactionStartEvent
+    | CompactionEndEvent
     | TurnStartEvent
     | TurnEndEvent
     | MessageStartEvent

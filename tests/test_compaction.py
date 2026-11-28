@@ -1,0 +1,983 @@
+"""验证两层治理器、双模摘要压缩、净收益门控、取消拦截、降级与超限恢复。"""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+from collections.abc import AsyncGenerator
+
+from pydantic import JsonValue
+
+from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
+    ProviderEvent,
+    ProviderResponseEndEvent,
+    ProviderResponseStartEvent,
+    ProviderTextDeltaEvent,
+    ProviderToolCallEvent,
+)
+from virtualmate.adapters.provider import ModelInput, ToolDefinition
+from virtualmate.adapters.provider_stream import StreamingProvider
+from virtualmate.agent import (
+    COMPACTION_INITIAL_SYSTEM_PROMPT,
+    COMPACTION_UPDATE_SYSTEM_PROMPT,
+    AgentEndEvent,
+    AgentEvent,
+    CompactionAttempt,
+    CompactionEndEvent,
+    CompactionPolicy,
+    CompactionStartEvent,
+    CompactionState,
+    ContextGovernor,
+    RoleProfile,
+    Tool,
+    ToolResultPruningPolicy,
+    TurnEndEvent,
+    run_observed_turn,
+    run_turn,
+)
+from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.messages import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolCallContent,
+    ToolResult,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+    message_text,
+)
+
+
+def _user(msg_id: str, text: str) -> UserMessage:
+    """构造测试用用户消息。"""
+    return UserMessage(message_id=msg_id, content=(TextContent(text=text),))
+
+
+def _assistant(
+    msg_id: str,
+    text: str,
+    *,
+    usage: Usage | None = None,
+) -> AssistantMessage:
+    """构造测试用助手文本消息。"""
+    return AssistantMessage(
+        message_id=msg_id,
+        content=(TextContent(text=text),),
+        usage=usage,
+        finish_reason="stop",
+    )
+
+
+def _tool_turn(
+    turn_id: str,
+    *,
+    tool_name: str = "read",
+    path: str = "src/app.py",
+    tool_text: str = "工具输出",
+    is_error: bool = False,
+) -> tuple[UserMessage, AssistantMessage, ToolResultMessage, AssistantMessage]:
+    """构造包含读写工具调用的完整测试回合。"""
+    call_id = f"call-{turn_id}"
+    return (
+        _user(f"u-{turn_id}", f"第 {turn_id} 轮请求 " + ("问" * 60)),
+        AssistantMessage(
+            message_id=f"a-call-{turn_id}",
+            content=(
+                ToolCallContent(
+                    tool_call_id=call_id,
+                    name=tool_name,
+                    arguments={"path": path},
+                ),
+            ),
+            finish_reason="tool_calls",
+        ),
+        ToolResultMessage(
+            message_id=f"t-{turn_id}",
+            tool_call_id=call_id,
+            name=tool_name,
+            content=(TextContent(text=tool_text),),
+            is_error=is_error,
+            metadata={"path": path},
+        ),
+        _assistant(f"a-reply-{turn_id}", f"第 {turn_id} 轮完成 " + ("答" * 60)),
+    )
+
+
+class CompactionPromptsAndGovernorTest(unittest.TestCase):
+    """验证双模系统提示词结构、初始上下文组装与轮前触发门槛。"""
+
+    def test_prompts_enforce_third_person_four_sections_and_anchored_update(
+        self,
+    ) -> None:
+        for heading in (
+            "### 互动近况与约定",
+            "### 关键事实与用户决策",
+            "### 工作区与工具状态",
+            "### 当前待续事项",
+        ):
+            self.assertIn(heading, COMPACTION_INITIAL_SYSTEM_PROMPT)
+            self.assertIn(heading, COMPACTION_UPDATE_SYSTEM_PROMPT)
+        self.assertIn("已尝试但失败或被否决的方案", COMPACTION_INITIAL_SYSTEM_PROMPT)
+        self.assertIn("<previous_summary>", COMPACTION_UPDATE_SYSTEM_PROMPT)
+        self.assertIn("<new_messages>", COMPACTION_UPDATE_SYSTEM_PROMPT)
+        self.assertIn("第三人称", COMPACTION_INITIAL_SYSTEM_PROMPT)
+        self.assertIn("严禁", COMPACTION_INITIAL_SYSTEM_PROMPT)
+
+    def test_prepare_initial_context_wraps_summary_and_tracks_pruned_state(
+        self,
+    ) -> None:
+        initial_state = CompactionState(
+            summary="### 关键事实与用户决策\n- 端口固定为 8080",
+            entry_id="comp-0",
+            compacted_message_count=4,
+            read_files=("README.md",),
+            modified_files=("src/main.py",),
+        )
+        governor = ContextGovernor(
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=200,
+                low_watermark_tokens=100,
+                min_result_chars=500,
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=10_000,
+                keep_recent_tokens=100,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=50,
+            ),
+            initial_compaction=initial_state,
+        )
+        msgs: tuple[Message, ...] = (
+            *_tool_turn("1", tool_text="X" * 1200),
+            _user("u-2", "当前问题"),
+        )
+        result = governor.prepare_initial_context("你是「小岚」。", msgs)
+        self.assertIsNotNone(result.context.compaction_summary)
+        assert result.context.compaction_summary is not None
+        self.assertIn("<conversation_summary>", result.context.compaction_summary)
+        self.assertIn("端口固定为 8080", result.context.compaction_summary)
+        self.assertIn("src/main.py", result.context.compaction_summary)
+        self.assertEqual(result.compacted_message_count, 4)
+        self.assertGreater(result.summary_chars, 0)
+        self.assertEqual(result.pruning.newly_pruned_ids, ("t-1",))
+        self.assertGreater(result.base_token_units, result.summary_chars)
+
+        # Round 1 skips L2 because trigger_tokens=10_000 is above current context
+        _, should_compact = governor.prepare_before_round(
+            result.context, round_number=1
+        )
+        self.assertFalse(should_compact)
+
+
+class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
+    """验证主动压缩、滚动增量合并、净收益拒收降级、取消、轮间放宽与超限恢复。"""
+
+    async def test_watermark_and_rolling_compaction_preserve_pure_instructions_and_chain_entries(
+        self,
+    ) -> None:
+        recorded_requests: list[ModelInput] = []
+        persisted_attempts: list[CompactionAttempt] = []
+        recorded_attempts: list[CompactionAttempt] = []
+
+        class CompactionAwareModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture-model")
+                if request.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 决策A：启用缓存"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=400, output_tokens=30)
+                        ),
+                    )
+                    return
+                if request.instructions == COMPACTION_UPDATE_SYSTEM_PROMPT:
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 决策A：启用缓存\n- 决策B：仅读测试通过"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=420, output_tokens=35)
+                        ),
+                    )
+                    return
+                yield ProviderTextDeltaEvent(delta="收到，我已了解最新安排。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop",
+                    message=AssistantSnapshot(
+                        usage=Usage(input_tokens=120, output_tokens=15)
+                    ),
+                )
+
+        def persist_attempt(attempt: CompactionAttempt) -> str:
+            persisted_attempts.append(attempt)
+            return f"entry-{len(persisted_attempts)}"
+
+        messages: tuple[Message, ...] = (
+            *_tool_turn("1", tool_name="read", path="docs/a.md", tool_text="甲" * 150),
+            *_tool_turn(
+                "2", tool_name="write", path="src/mod.py", tool_text="乙" * 150
+            ),
+            _user("u-3", "较近轮1"),
+            _assistant("a-3", "收到1"),
+            _user("u-4", "较近轮2"),
+            _assistant("a-4", "收到2"),
+            _user("u-5", "当前问题"),
+        )
+        policy = CompactionPolicy(
+            trigger_tokens=500,
+            keep_recent_tokens=10,
+            min_keep_complete_turns=2,
+            min_prefix_tokens=100,
+            min_gain_ratio=0.10,
+            max_summary_input_tokens=8_000,
+            max_summary_output_tokens=800,
+        )
+        model = CompactionAwareModel()
+        events1: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和自然"),
+            messages,
+            model=model,
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000, low_watermark_tokens=20_000
+            ),
+            compaction_policy=policy,
+            on_persist_compaction=persist_attempt,
+            on_compaction=lambda fact: recorded_attempts.append(
+                CompactionAttempt(
+                    trigger=fact.trigger,
+                    outcome=fact.outcome,
+                    started_at=fact.started_at,
+                    ended_at=fact.ended_at,
+                    elapsed_ms=fact.elapsed_ms,
+                    previous_compaction_entry_id=fact.previous_compaction_entry_id,
+                    compaction_entry_id=fact.compaction_entry_id,
+                    rolling=fact.rolling,
+                )
+            ),
+        ):
+            events1.append(event)
+
+        self.assertEqual(len(recorded_requests), 2)
+        summary_req, reply_req = recorded_requests
+        self.assertEqual(summary_req.instructions, COMPACTION_INITIAL_SYSTEM_PROMPT)
+        self.assertEqual(summary_req.tools, ())
+        self.assertEqual(summary_req.max_output_tokens, 800)
+        self.assertNotIn("decision", reply_req.instructions)
+        self.assertNotIn("启用缓存", reply_req.instructions)
+        self.assertIsNotNone(reply_req.compaction_summary)
+        assert reply_req.compaction_summary is not None
+        self.assertIn("决策A：启用缓存", reply_req.compaction_summary)
+        self.assertIn("已修改文件：src/mod.py", reply_req.compaction_summary)
+        self.assertIn("仅读取文件：docs/a.md", reply_req.compaction_summary)
+        self.assertEqual(reply_req.messages[0].message_id, "u-3")
+
+        self.assertEqual(len(persisted_attempts), 1)
+        self.assertEqual(persisted_attempts[0].read_files, ("docs/a.md",))
+        self.assertEqual(persisted_attempts[0].modified_files, ("src/mod.py",))
+        self.assertEqual(persisted_attempts[0].first_kept_message_id, "u-3")
+        self.assertIsNone(persisted_attempts[0].previous_compaction_entry_id)
+
+        comp_starts = [e for e in events1 if isinstance(e, CompactionStartEvent)]
+        comp_ends = [e for e in events1 if isinstance(e, CompactionEndEvent)]
+        self.assertEqual(len(comp_starts), 1)
+        self.assertEqual(comp_ends[0].status, "ok")
+
+        # Rolling second compaction builds on entry-1 and uses COMPACTION_UPDATE_SYSTEM_PROMPT
+        state1 = CompactionState(
+            summary=persisted_attempts[0].summary or "",
+            entry_id="entry-1",
+            compacted_message_count=persisted_attempts[0].newly_compacted_message_count,
+            read_files=persisted_attempts[0].read_files,
+            modified_files=persisted_attempts[0].modified_files,
+        )
+        rolling_messages: tuple[Message, ...] = (
+            *_tool_turn("3", tool_name="edit", path="docs/a.md", tool_text="丙" * 150),
+            *_tool_turn("4", tool_name="read", path="docs/b.md", tool_text="丁" * 150),
+            _user("u-6", "保留1"),
+            _assistant("a-6", "答1"),
+            _user("u-7", "保留2"),
+            _assistant("a-7", "答2"),
+            _user("u-8", "新问题"),
+        )
+        recorded_requests.clear()
+        async for _ in run_turn(
+            RoleProfile(name="小岚", soul="温和自然"),
+            rolling_messages,
+            model=model,
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000, low_watermark_tokens=20_000
+            ),
+            compaction_policy=policy,
+            initial_compaction=state1,
+            on_persist_compaction=persist_attempt,
+        ):
+            pass
+
+        self.assertEqual(
+            recorded_requests[0].instructions, COMPACTION_UPDATE_SYSTEM_PROMPT
+        )
+        transcript_text = message_text(recorded_requests[0].messages[0])
+        self.assertIn("<previous_summary>", transcript_text)
+        self.assertIn("决策A：启用缓存", transcript_text)
+        self.assertIn("<new_messages>", transcript_text)
+        self.assertEqual(len(persisted_attempts), 2)
+        self.assertEqual(persisted_attempts[1].previous_compaction_entry_id, "entry-1")
+        self.assertTrue(persisted_attempts[1].rolling)
+        # docs/a.md promoted from read_files to modified_files!
+        self.assertEqual(persisted_attempts[1].read_files, ("docs/b.md",))
+        self.assertEqual(
+            persisted_attempts[1].modified_files, ("docs/a.md", "src/mod.py")
+        )
+
+    async def test_net_gain_rejection_and_error_fallback_truncate_without_persisting(
+        self,
+    ) -> None:
+        persisted = 0
+
+        def fail_if_persisted(_attempt: CompactionAttempt) -> str:
+            nonlocal persisted
+            persisted += 1
+            return "bad"
+
+        for mode in ("bloated", "empty", "model_error"):
+            with self.subTest(mode=mode):
+                persisted = 0
+                requests: list[ModelInput] = []
+
+                class FallbackModel(StreamingProvider):
+                    async def _stream_provider_events(
+                        self, request: ModelInput
+                    ) -> AsyncGenerator[ProviderEvent]:
+                        requests.append(request)
+                        if request.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+                            if mode == "model_error":
+                                yield ProviderErrorEvent(message="upstream err")
+                                return
+                            yield ProviderResponseStartEvent(model="fixture")
+                            if mode == "bloated":
+                                yield ProviderTextDeltaEvent(delta="超长膨胀摘要" * 400)
+                            else:
+                                yield ProviderTextDeltaEvent(delta="   ")
+                            yield ProviderResponseEndEvent(
+                                finish_reason="stop", message=AssistantSnapshot()
+                            )
+                            return
+                        yield ProviderResponseStartEvent(model="fixture")
+                        yield ProviderTextDeltaEvent(delta="降级后正常回复。")
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop", message=AssistantSnapshot()
+                        )
+
+                msgs: tuple[Message, ...] = (
+                    _user("u-1", "A" * 800),
+                    _assistant("a-1", "B" * 800),
+                    _user("u-2", "近况1"),
+                    _assistant("a-2", "回复1"),
+                    _user("u-3", "近况2"),
+                    _assistant("a-3", "回复2"),
+                    _user("u-4", "当前"),
+                )
+                events: list[AgentEvent] = []
+                async for event in run_turn(
+                    RoleProfile(name="小岚", soul="温和"),
+                    msgs,
+                    model=FallbackModel(),
+                    pruning_policy=ToolResultPruningPolicy(
+                        high_watermark_tokens=50_000, low_watermark_tokens=20_000
+                    ),
+                    compaction_policy=CompactionPolicy(
+                        trigger_tokens=300,
+                        keep_recent_tokens=10,
+                        min_keep_complete_turns=2,
+                        min_prefix_tokens=100,
+                        min_gain_ratio=0.20,
+                    ),
+                    on_persist_compaction=fail_if_persisted,
+                ):
+                    events.append(event)
+
+                self.assertEqual(persisted, 0)
+                end_comp = next(e for e in events if isinstance(e, CompactionEndEvent))
+                self.assertEqual(end_comp.status, "fallback")
+                self.assertIsNotNone(end_comp.warning)
+                agent_end = events[-1]
+                assert isinstance(agent_end, AgentEndEvent)
+                self.assertEqual(agent_end.status, "ok")
+                # Prefix (u-1, a-1) was truncated in memory; reply request starts at u-2
+                self.assertEqual(requests[-1].messages[0].message_id, "u-2")
+                self.assertIsNone(requests[-1].compaction_summary)
+
+    async def test_cancel_during_compaction_skips_persistence_and_reply(self) -> None:
+        stop = asyncio.Event()
+        persisted = 0
+        reply_called = False
+
+        class CancelMidCompactionModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                if request.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(delta="### 互动近况与约定\n进行中")
+                    stop.set()
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                nonlocal reply_called
+                reply_called = True
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="不应发出")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        def on_persist(_attempt: CompactionAttempt) -> str:
+            nonlocal persisted
+            persisted += 1
+            return "should-not-exist"
+
+        msgs: tuple[Message, ...] = (
+            _user("u-1", "A" * 800),
+            _assistant("a-1", "B" * 800),
+            _user("u-2", "近况消息第一条"),
+            _assistant("a-2", "回复消息第一条"),
+            _user("u-3", "近况消息第二条"),
+            _assistant("a-3", "回复消息第二条"),
+            _user("u-4", "当前需要压缩的消息"),
+        )
+        events: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            msgs,
+            model=CancelMidCompactionModel(),
+            stop=stop,
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000, low_watermark_tokens=20_000
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=300,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=100,
+            ),
+            on_persist_compaction=on_persist,
+        ):
+            events.append(event)
+
+        self.assertEqual(persisted, 0)
+        self.assertFalse(reply_called)
+        end_comp = next(e for e in events if isinstance(e, CompactionEndEvent))
+        self.assertEqual(end_comp.status, "cancelled")
+        agent_end = events[-1]
+        assert isinstance(agent_end, AgentEndEvent)
+        self.assertEqual(agent_end.status, "cancelled")
+
+    async def test_overflow_recovery_and_single_turn_intraturn_pruning_and_caps(
+        self,
+    ) -> None:
+        # 1) Provider returns context_overflow on round 1 -> overflow compaction -> round 2 succeeds
+        persisted: list[CompactionAttempt] = []
+        requests: list[ModelInput] = []
+
+        class OverflowThenRecoverModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                requests.append(request)
+                if request.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 压缩完成"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                if request.compaction_summary is None:
+                    yield ProviderErrorEvent(error_kind="context_overflow")
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="应急恢复成功。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        msgs: tuple[Message, ...] = (
+            _user("u-1", "A" * 600),
+            _assistant("a-1", "B" * 600),
+            _user("u-2", "当前轮"),
+        )
+
+        def persist_overflow(attempt: CompactionAttempt) -> str:
+            persisted.append(attempt)
+            return "c-overflow"
+
+        events: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            msgs,
+            model=OverflowThenRecoverModel(),
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000, low_watermark_tokens=20_000
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10_000,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+            on_persist_compaction=persist_overflow,
+        ):
+            events.append(event)
+
+        self.assertEqual(len(persisted), 1)
+        self.assertEqual(persisted[0].trigger, "overflow")
+        turn_ends = [e for e in events if isinstance(e, TurnEndEvent)]
+        self.assertEqual(
+            [(e.round_number, e.status, e.error_kind) for e in turn_ends],
+            [(1, "error", "context_overflow"), (2, "ok", None)],
+        )
+        self.assertIsInstance(events[-1], AgentEndEvent)
+        assert isinstance(events[-1], AgentEndEvent)
+        self.assertEqual(events[-1].status, "ok")
+
+        # 2) Single-turn multi-step tool chain: no safe split, overflow triggers intra-turn L1 pruning
+        pruned_callbacks: list[tuple[tuple[str, ...], int]] = []
+
+        async def big_read(
+            args: dict[str, JsonValue], _p: object, _s: object
+        ) -> ToolResult:
+            path = str(args.get("path", "x.log"))
+            return ToolResult.from_text(
+                f"DATA-{path}-" + ("Z" * 1200), metadata={"path": path}
+            )
+
+        read_tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读文件",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
+            ),
+            execute=big_read,
+        )
+
+        class SingleTurnOverflowModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                if self.calls == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="c1",
+                            name="read",
+                            arguments={"path": "1.log"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                if self.calls == 2:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="c2",
+                            name="read",
+                            arguments={"path": "2.log"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                if self.calls == 3:
+                    # Provider hits overflow on round 3; batch 1 (1.log) can be intra-turn pruned,
+                    # while latest batch (2.log) stays intact!
+                    yield ProviderErrorEvent(error_kind="context_overflow")
+                    return
+                tool_msgs = [
+                    m for m in request.messages if isinstance(m, ToolResultMessage)
+                ]
+                assert "历史工具输出已省略" in message_text(tool_msgs[0])
+                assert "DATA-2.log-" in message_text(tool_msgs[1])
+                yield ProviderTextDeltaEvent(delta="单轮长工具链已放宽恢复。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        events_single: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (_user("u-single", "连续读取两份大日志"),),
+            model=SingleTurnOverflowModel(),
+            tools=(read_tool,),
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000,
+                low_watermark_tokens=20_000,
+                min_result_chars=500,
+            ),
+            compaction_policy=CompactionPolicy(trigger_tokens=50_000),
+            on_pruned=lambda ids, rnd: pruned_callbacks.append((ids, rnd)),
+        ):
+            events_single.append(event)
+
+        self.assertEqual(len(pruned_callbacks), 1)
+        self.assertEqual(pruned_callbacks[0][1], 3)
+        self.assertEqual(len(pruned_callbacks[0][0]), 1)
+        assert isinstance(events_single[-1], AgentEndEvent)
+        self.assertEqual(events_single[-1].status, "ok")
+
+        # 3) Unrecoverable single-turn overflow (no safe split, nothing to prune)
+        class AlwaysOverflowModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderErrorEvent(error_kind="context_overflow")
+
+        events_fail: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (_user("u-only", "单条超限"),),
+            model=AlwaysOverflowModel(),
+        ):
+            events_fail.append(event)
+        comp_end_fail = next(
+            e for e in events_fail if isinstance(e, CompactionEndEvent)
+        )
+        self.assertEqual(comp_end_fail.status, "error")
+        assert isinstance(events_fail[-1], AgentEndEvent)
+        self.assertEqual(events_fail[-1].status, "error")
+        self.assertIn("无法继续自动压缩", events_fail[-1].error or "")
+
+
+class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
+    """验证单次运行最多 2 次超限恢复以及无进展不连续重试规则。"""
+
+    async def test_blocks_consecutive_no_progress_overflow_and_caps_at_two_recoveries(
+        self,
+    ) -> None:
+        # Case A: Round 1 overflows -> recovers -> Round 2 immediately overflows -> must NOT retry consecutively
+        class ConsecutiveOverflowModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.main_calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                if request.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(
+                        delta="### 关键事实与用户决策\n- 短摘要"
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                self.main_calls += 1
+                yield ProviderErrorEvent(error_kind="context_overflow")
+
+        model_a = ConsecutiveOverflowModel()
+        events_a: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (
+                _user("u-1", "A" * 600),
+                _assistant("a-1", "B" * 600),
+                _user("u-2", "C" * 600),
+                _assistant("a-2", "D" * 600),
+                _user("u-3", "当前"),
+            ),
+            model=model_a,
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000, low_watermark_tokens=20_000
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+        ):
+            events_a.append(event)
+        self.assertEqual(model_a.main_calls, 2)
+        self.assertEqual(
+            len([e for e in events_a if isinstance(e, CompactionStartEvent)]), 1
+        )
+        assert isinstance(events_a[-1], AgentEndEvent)
+        self.assertEqual(events_a[-1].status, "error")
+
+        # Case B: Two separate successful recoveries allowed; 3rd overflow stopped by cap=2
+        async def ok_tool(
+            args: dict[str, JsonValue], _p: object, _s: object
+        ) -> ToolResult:
+            return ToolResult.from_text("ok-" + ("T" * 600), metadata={"path": "t.txt"})
+
+        tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读",
+                parameters={"type": "object", "properties": {}},
+            ),
+            execute=ok_tool,
+        )
+
+        class ThreeOverflowsModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.main_calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                if request.instructions in (
+                    COMPACTION_INITIAL_SYSTEM_PROMPT,
+                    COMPACTION_UPDATE_SYSTEM_PROMPT,
+                ):
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderTextDeltaEvent(delta="### 关键事实与用户决策\n- 精简")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                self.main_calls += 1
+                # Calls 1 (overflow #1), 3 (overflow #2), 5 (overflow #3 -> blocked by cap=2)
+                if self.main_calls in (1, 3, 5):
+                    yield ProviderErrorEvent(error_kind="context_overflow")
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderToolCallEvent(
+                    tool_call=ToolCallContent(
+                        tool_call_id=f"c-{self.main_calls}",
+                        name="read",
+                        arguments={},
+                    )
+                )
+                yield ProviderResponseEndEvent(
+                    finish_reason="tool_calls", message=AssistantSnapshot()
+                )
+
+        model_b = ThreeOverflowsModel()
+        events_b: list[AgentEvent] = []
+        async for event in run_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (
+                _user("u-1", "A" * 600),
+                _assistant("a-1", "B" * 600),
+                _user("u-2", "当前"),
+            ),
+            model=model_b,
+            tools=(tool,),
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000, low_watermark_tokens=20_000
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+        ):
+            events_b.append(event)
+
+        self.assertEqual(
+            len([e for e in events_b if isinstance(e, CompactionStartEvent)]), 2
+        )
+        assert isinstance(events_b[-1], AgentEndEvent)
+        self.assertEqual(events_b[-1].status, "error")
+
+    async def test_overflow_l1_only_recovery_emits_compaction_span_and_rebases_budget(
+        self,
+    ) -> None:
+        class OverflowThenOkModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                if self.calls == 1:
+                    yield ProviderErrorEvent(error_kind="context_overflow")
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="已通过轮内 L1 裁剪恢复。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        # Single active turn with two tool batches: earlier batch (tr-1) can be pruned
+        # by forced L1 recovery, while relax_tail=True cannot drop the only active turn.
+        messages = (
+            _user("u-cur", "请连续核查两份文件"),
+            AssistantMessage(
+                message_id="a-c1",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="c-1", name="read", arguments={"path": "a.py"}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="tr-1",
+                tool_call_id="c-1",
+                name="read",
+                content=(TextContent(text="A" * 1600),),
+                is_error=False,
+            ),
+            AssistantMessage(
+                message_id="a-c2",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="c-2", name="read", arguments={"path": "b.py"}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="tr-2",
+                tool_call_id="c-2",
+                name="read",
+                content=(TextContent(text="B" * 1600),),
+                is_error=False,
+            ),
+        )
+        model = OverflowThenOkModel()
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            messages,
+            model=model,
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000,
+                low_watermark_tokens=20_000,
+                min_result_chars=500,
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+        )
+
+        self.assertEqual(trace.status, "ok")
+        self.assertEqual(model.calls, 2)
+        compaction_spans = [s for s in trace.spans if s.operation == "compaction"]
+        self.assertEqual(len(compaction_spans), 1)
+        span = compaction_spans[0]
+        self.assertEqual(span.status, "ok")
+        self.assertEqual(span.attributes["trigger"], "overflow")
+        self.assertEqual(span.attributes["outcome"], "compacted")
+        self.assertEqual(span.attributes["newly_compacted_message_count"], 0)
+        after_tokens = span.attributes["after_estimated_tokens"]
+        before_tokens = span.attributes["before_estimated_tokens"]
+        assert isinstance(after_tokens, int)
+        assert isinstance(before_tokens, int)
+        self.assertLess(after_tokens, before_tokens)
+        assert trace.context_budget is not None
+        self.assertTrue(trace.context_budget.compaction_applied)
+        self.assertEqual(trace.context_budget.pruned_tool_result_count, 1)
+        self.assertGreater(trace.context_budget.pruned_chars, 0)
+        chat_spans = [s for s in trace.spans if s.operation == "chat"]
+        self.assertEqual(len(chat_spans), 2)
+        self.assertEqual(chat_spans[1].context_budget, trace.context_budget)
+
+    async def test_inter_round_l1_only_pruning_rebases_chat_and_root_trace_budget(
+        self,
+    ) -> None:
+        async def large_tool(
+            args: dict[str, JsonValue], _p: object, _s: object
+        ) -> ToolResult:
+            return ToolResult.from_text("L" * 4000, metadata={"path": "big.log"})
+
+        tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读日志",
+                parameters={"type": "object", "properties": {}},
+            ),
+            execute=large_tool,
+        )
+
+        class TwoRoundModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                if self.calls == 1:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="c-round1",
+                            name="read",
+                            arguments={},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="完成汇总。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        t1_user, t1_call, t1_result, t1_reply = _tool_turn("1", tool_text="H" * 1600)
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (t1_user, t1_call, t1_result, t1_reply, _user("u-cur", "再读一份日志")),
+            model=TwoRoundModel(),
+            tools=(tool,),
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=1_200,
+                low_watermark_tokens=1_000,
+                min_result_chars=500,
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+        )
+
+        self.assertEqual(trace.status, "ok")
+        self.assertEqual([s for s in trace.spans if s.operation == "compaction"], [])
+        chat_spans = [s for s in trace.spans if s.operation == "chat"]
+        self.assertEqual(len(chat_spans), 2)
+        assert chat_spans[0].context_budget is not None
+        assert chat_spans[1].context_budget is not None
+        self.assertFalse(chat_spans[0].context_budget.compaction_applied)
+        self.assertEqual(chat_spans[0].context_budget.pruned_tool_result_count, 0)
+        self.assertTrue(chat_spans[1].context_budget.compaction_applied)
+        self.assertEqual(chat_spans[1].context_budget.pruned_tool_result_count, 1)
+        self.assertGreater(chat_spans[1].context_budget.pruned_chars, 0)
+        self.assertEqual(trace.context_budget, chat_spans[1].context_budget)
+        root_span = trace.spans[0]
+        self.assertEqual(root_span.operation, "invoke_agent")
+        self.assertEqual(root_span.context_budget, chat_spans[1].context_budget)
+
+
+if __name__ == "__main__":
+    unittest.main()

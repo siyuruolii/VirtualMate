@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncGenerator
 
+import openai
 from openai import AsyncOpenAI
 from openai.types.chat import (
     ChatCompletionFunctionToolParam,
@@ -11,7 +12,7 @@ from openai.types.chat import (
 )
 
 from virtualmate.adapters.provider import ModelInput
-from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.agent.provider_events import AssistantSnapshot, ProviderErrorKind
 from virtualmate.messages import (
     AssistantMessage,
     ToolCallContent,
@@ -30,6 +31,73 @@ from ._provider_events import (
     ProviderToolCallEvent,
 )
 from .provider_stream import StreamingProvider
+
+_OVERFLOW_ERROR_CODES = frozenset(
+    {"context_length_exceeded", "string_above_max_length"}
+)
+_OVERFLOW_MESSAGE_PATTERNS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context length exceeded",
+    "prompt is too long",
+    "input is too long",
+    "too many tokens",
+    "exceeds the maximum number of tokens",
+)
+
+
+def _extract_error_code_and_text(exc: openai.APIStatusError) -> tuple[str | None, str]:
+    """从状态异常及其响应体提取错误码与小写拼接文本，仅用于本地错误分类。"""
+    code = exc.code if isinstance(exc.code, str) else None
+    texts = [exc.message]
+    body = exc.body
+    if isinstance(body, dict):
+        if code is None and isinstance(body.get("code"), str):
+            code = body["code"]
+        if isinstance(body.get("message"), str):
+            texts.append(body["message"])
+        nested = body.get("error")
+        if isinstance(nested, dict):
+            if code is None and isinstance(nested.get("code"), str):
+                code = nested["code"]
+            if isinstance(nested.get("message"), str):
+                texts.append(nested["message"])
+    return code, " ".join(texts).lower()
+
+
+def _classify_provider_error(exc: Exception) -> ProviderErrorKind:
+    """将供应商异常分类为上下文超限或通用供应商错误，不向外部透传异常正文。"""
+    if not isinstance(exc, openai.APIStatusError):
+        return "provider_error"
+    if exc.status_code not in (400, 413):
+        return "provider_error"
+    code, lowered_text = _extract_error_code_and_text(exc)
+    if code is not None and code.lower() in _OVERFLOW_ERROR_CODES:
+        return "context_overflow"
+    if any(pattern in lowered_text for pattern in _OVERFLOW_MESSAGE_PATTERNS):
+        return "context_overflow"
+    return "provider_error"
+
+
+def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageParam]:
+    """组装协议层消息列表，保持 system 指令纯净并在首条用户消息前合入摘要。"""
+    messages: list[ChatCompletionMessageParam] = [
+        {"role": "system", "content": request.instructions}
+    ]
+    summary = request.compaction_summary
+    if not summary or not summary.strip():
+        messages.extend(to_provider_message(message) for message in request.messages)
+        return messages
+    if request.messages and isinstance(request.messages[0], UserMessage):
+        first_user_text = message_text(request.messages[0])
+        messages.append({"role": "user", "content": f"{summary}\n\n{first_user_text}"})
+        messages.extend(
+            to_provider_message(message) for message in request.messages[1:]
+        )
+        return messages
+    messages.append({"role": "user", "content": summary})
+    messages.extend(to_provider_message(message) for message in request.messages)
+    return messages
 
 
 def to_provider_message(
@@ -57,6 +125,8 @@ def to_provider_message(
 
 
 class OpenAIChatModel(StreamingProvider):
+    """基于 OpenAI 兼容 Chat Completions 流式接口实现的模型适配器。"""
+
     def __init__(self, client: AsyncOpenAI | None, model: str) -> None:
         """接收调用方管理的异步客户端和模型名，允许客户端缺省以处理未配置凭据的场景。"""
         self.client = client
@@ -65,14 +135,11 @@ class OpenAIChatModel(StreamingProvider):
     async def _stream_provider_events(
         self, request: ModelInput
     ) -> AsyncGenerator[ProviderEvent]:
-        """流式转发文本，从最终响应提取工具调用和用量，并将供应商异常转换为模型错误事件。"""
+        """流式转发文本，从最终响应提取工具调用和用量，并将供应商异常分类转换为错误事件。"""
         if self.client is None:
             yield ProviderErrorEvent()
             return
-        messages: list[ChatCompletionMessageParam] = [
-            {"role": "system", "content": request.instructions},
-            *(to_provider_message(message) for message in request.messages),
-        ]
+        messages = _build_provider_messages(request)
         tools: list[ChatCompletionFunctionToolParam] = [
             {
                 "type": "function",
@@ -93,6 +160,11 @@ class OpenAIChatModel(StreamingProvider):
             async with self.client.chat.completions.stream(
                 model=self.model,
                 messages=messages,
+                max_tokens=(
+                    request.max_output_tokens
+                    if request.max_output_tokens is not None
+                    else openai.omit
+                ),
                 extra_body=provider_options or None,
                 stream_options={"include_usage": True},
             ) as stream:
@@ -135,5 +207,5 @@ class OpenAIChatModel(StreamingProvider):
                     else None
                 ),
             )
-        except Exception:
-            yield ProviderErrorEvent()
+        except Exception as exc:
+            yield ProviderErrorEvent(error_kind=_classify_provider_error(exc))

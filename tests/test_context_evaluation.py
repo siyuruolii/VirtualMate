@@ -35,22 +35,26 @@ class ContextEvaluationTest(unittest.TestCase):
                 text=True,
                 encoding="cp1252",
                 env=env,
-                timeout=120,
+                timeout=240,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
 
             report = EvalReport.model_validate_json(
                 (out / "report.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(report.meta.suite_versions.get("context"), "context/v1")
+            self.assertEqual(report.meta.suite_versions.get("context"), "context/v2")
             self.assertEqual(
                 [case.case_id for case in report.cases],
                 [
                     "tool-pruning-below-watermark",
                     "tool-pruning-watermark-reclaim",
+                    "compaction-after-pruning-escalation",
+                    "compaction-chained-rolling-and-restart",
+                    "compaction-overflow-recovery",
+                    "compaction-failure-fallback-and-cancel",
                 ],
             )
-            self.assertEqual(report.passed_cases, 2)
+            self.assertEqual(report.passed_cases, 6)
             self.assertEqual(report.failed_cases, 0)
             self.assertEqual(report.skipped_cases, 0)
             for case in report.cases:
@@ -80,15 +84,16 @@ class ContextEvaluationTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 env=env,
-                timeout=120,
+                timeout=240,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
 
             report = EvalReport.model_validate_json(
                 (out / "report.json").read_text(encoding="utf-8")
             )
+            self.assertEqual(report.meta.suite_versions.get("context"), "context/v2")
             self.assertFalse(report.meta.capture_content)
-            self.assertEqual(report.passed_cases, 2)
+            self.assertEqual(report.passed_cases, 6)
             self.assertEqual(report.failed_cases, 0)
             for case in report.cases:
                 with self.subTest(case=case.case_id):

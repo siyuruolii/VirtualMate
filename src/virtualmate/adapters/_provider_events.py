@@ -1,3 +1,5 @@
+"""定义适配器内部解析用的供应商流式事件模型。"""
+
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -5,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import JsonValue as JSONValue
 
-from virtualmate.agent.provider_events import AssistantSnapshot
+from virtualmate.agent.provider_events import AssistantSnapshot, ProviderErrorKind
 from virtualmate.messages import ToolCallContent as ToolCall
 
 
@@ -70,7 +72,7 @@ class ProviderResponseEndEvent(BaseModel):
 
 
 class ProviderErrorEvent(BaseModel):
-    """A provider-level error that can be surfaced by the agent layer."""
+    """可由 Agent 层感知并分类处理的供应商级错误事件。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -78,6 +80,7 @@ class ProviderErrorEvent(BaseModel):
     message: str = "Provider stream failed"
     data: dict[str, JSONValue] | None = None
     response_provider: str | None = None
+    error_kind: ProviderErrorKind = "provider_error"
 
 
 type ProviderEvent = Annotated[

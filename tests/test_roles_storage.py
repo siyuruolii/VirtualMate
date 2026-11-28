@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from pydantic import TypeAdapter, ValidationError
 
 from virtualmate.conversations import (
+    CompactionEntry,
+    CompactionEntryTrigger,
     ConversationEntry,
     Conversations,
     MessageEntry,
@@ -556,3 +558,299 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 for entry in timeline_view:
                     round_tripped = entry_adapter.validate_json(entry.model_dump_json())
                     self.assertEqual(round_tripped, entry)
+
+    def test_compaction_entry_validation_chaining_dual_view_constraints_and_cascade(
+        self,
+    ) -> None:
+        """校验 CompactionEntry 模型约束、append_compaction 链式持久化、双视图投影与级联清理。"""
+        entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
+        valid_trigger: CompactionEntryTrigger = "watermark"
+        valid_entry = CompactionEntry(
+            entry_id="cmp-0",
+            conversation_id="conv-0",
+            position=1,
+            created_at="2026-11-28T00:00:00+00:00",
+            summary="早期讨论了日志排查结论。",
+            first_kept_message_id="u-2",
+            compacted_message_count=3,
+            trigger=valid_trigger,
+        )
+        self.assertEqual(valid_entry.type, "compaction")
+        self.assertIsNone(valid_entry.previous_compaction_entry_id)
+        self.assertEqual(valid_entry.tokens_before, 0)
+        self.assertEqual(valid_entry.tokens_after, 0)
+        self.assertEqual(valid_entry.read_files, ())
+        self.assertEqual(valid_entry.modified_files, ())
+
+        with self.assertRaises(ValidationError):
+            valid_entry.summary = "不允许修改"
+        with self.assertRaises(ValidationError):
+            CompactionEntry(
+                entry_id="cmp-extra",
+                conversation_id="conv-0",
+                position=1,
+                created_at="2026-11-28T00:00:00+00:00",
+                summary="摘要",
+                first_kept_message_id="u-2",
+                compacted_message_count=1,
+                unknown_field="x",  # type: ignore[call-arg]
+            )
+
+        invalid_model_cases: tuple[dict[str, object], ...] = (
+            {"summary": ""},
+            {"summary": "   \t\n  "},
+            {"first_kept_message_id": ""},
+            {"first_kept_message_id": "   "},
+            {"previous_compaction_entry_id": ""},
+            {"previous_compaction_entry_id": "   "},
+            {"position": 0},
+            {"position": -1},
+            {"compacted_message_count": 0},
+            {"compacted_message_count": -2},
+            {"compacted_message_count": True},
+            {"tokens_before": -1},
+            {"tokens_after": -1},
+            {"tokens_before": False},
+            {"trigger": "manual"},
+            {"read_files": ["docs/a.md"]},
+            {"read_files": ("docs/a.md", "   ")},
+            {"modified_files": ("",)},
+        )
+        for overrides in invalid_model_cases:
+            payload: dict[str, object] = {
+                "entry_id": "cmp-bad",
+                "conversation_id": "conv-0",
+                "position": 1,
+                "created_at": "2026-11-28T00:00:00+00:00",
+                "summary": "有效摘要",
+                "first_kept_message_id": "u-2",
+                "compacted_message_count": 2,
+            }
+            payload.update(overrides)
+            with (
+                self.subTest(overrides=overrides),
+                self.assertRaises(ValidationError),
+            ):
+                CompactionEntry(**payload)  # type: ignore[arg-type]
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "compaction.sqlite3"
+            with closing(connect(db_path)) as conn:
+                roles = Roles(conn)
+                conversations = Conversations(conn)
+                target = roles.create("小岚", "温和细致")
+                survivor = roles.create("阿夜", "冷静理性")
+
+                target_conv = conversations.for_role(target.id)
+                survivor_conv = conversations.for_role(survivor.id)
+
+                u1 = UserMessage(
+                    message_id="u-1", content=(TextContent(text="第一轮问题"),)
+                )
+                a1 = AssistantMessage(
+                    message_id="a-1",
+                    content=(TextContent(text="第一轮答复"),),
+                    finish_reason="stop",
+                )
+                u2 = UserMessage(
+                    message_id="u-2", content=(TextContent(text="第二轮问题"),)
+                )
+                a2 = AssistantMessage(
+                    message_id="a-2",
+                    content=(TextContent(text="第二轮答复"),),
+                    finish_reason="stop",
+                )
+                u3 = UserMessage(
+                    message_id="u-3", content=(TextContent(text="第三轮问题"),)
+                )
+                e1, e2, e3 = conversations.append_batch(target_conv.id, (u1, a1, u2))
+                pruned = conversations.append_tool_result_pruned(
+                    target_conv.id, ("t-old",)
+                )
+
+                # append_compaction 参数校验
+                invalid_append_cases: tuple[dict[str, object], ...] = (
+                    {"summary": "   "},
+                    {"first_kept_message_id": ""},
+                    {"first_kept_message_id": "  \n "},
+                    {"previous_compaction_entry_id": ""},
+                    {"previous_compaction_entry_id": "   "},
+                    {"compacted_message_count": 0},
+                    {"compacted_message_count": -1},
+                    {"compacted_message_count": True},
+                    {"trigger": "manual"},
+                    {"tokens_before": -1},
+                    {"tokens_after": -1},
+                    {"tokens_before": True},
+                    {"tokens_after": False},
+                    {"read_files": "docs/a.md"},
+                    {"read_files": b"docs/a.md"},
+                    {"read_files": ("docs/a.md", "   ")},
+                    {"modified_files": "src/a.py"},
+                    {"modified_files": b"src/a.py"},
+                    {"modified_files": ("",)},
+                )
+                for overrides in invalid_append_cases:
+                    kwargs: dict[str, object] = {
+                        "summary": "有效摘要",
+                        "first_kept_message_id": "u-2",
+                        "compacted_message_count": 2,
+                    }
+                    kwargs.update(overrides)
+                    with (
+                        self.subTest(append_overrides=overrides),
+                        self.assertRaises(ValueError),
+                    ):
+                        conversations.append_compaction(
+                            target_conv.id,
+                            **kwargs,  # type: ignore[arg-type]
+                        )
+
+                cmp_1 = conversations.append_compaction(
+                    target_conv.id,
+                    summary="第一阶段摘要：已确认日志路径。\n保留原始换行  ",
+                    first_kept_message_id="u-2",
+                    compacted_message_count=2,
+                    trigger="watermark",
+                    tokens_before=49_000,
+                    tokens_after=17_200,
+                    read_files=["docs/a.md", "docs/b.md", "docs/a.md"],
+                    modified_files=("src/app.py", "src/app.py"),
+                )
+                self.assertEqual(cmp_1.type, "compaction")
+                self.assertEqual(cmp_1.position, 5)
+                self.assertIsNone(cmp_1.previous_compaction_entry_id)
+                self.assertEqual(cmp_1.read_files, ("docs/a.md", "docs/b.md"))
+                self.assertEqual(cmp_1.modified_files, ("src/app.py",))
+                self.assertEqual(
+                    cmp_1.summary, "第一阶段摘要：已确认日志路径。\n保留原始换行  "
+                )
+
+                e6, e7 = conversations.append_batch(target_conv.id, (a2, u3))
+                cmp_2 = conversations.append_compaction(
+                    target_conv.id,
+                    summary="第二阶段滚动摘要：已完成修复方案确认。",
+                    first_kept_message_id="u-3",
+                    compacted_message_count=4,
+                    previous_compaction_entry_id=cmp_1.entry_id,
+                    trigger="inter_round",
+                    tokens_before=52_000,
+                    tokens_after=11_400,
+                    read_files=("docs/a.md", "docs/c.md"),
+                    modified_files=("src/app.py", "tests/test_app.py"),
+                )
+                self.assertEqual(cmp_2.position, 8)
+                self.assertEqual(cmp_2.previous_compaction_entry_id, cmp_1.entry_id)
+                self.assertEqual(cmp_2.trigger, "inter_round")
+
+                # SQLite 存储层 message_id 为 NULL，且 CHECK 约束拒绝非空 message_id
+                stored_rows = conn.execute(
+                    """SELECT kind, message_id FROM conversation_entries
+                       WHERE conversation_id = ? AND kind = 'compaction'
+                       ORDER BY position""",
+                    (target_conv.id,),
+                ).fetchall()
+                self.assertEqual(
+                    [(row["kind"], row["message_id"]) for row in stored_rows],
+                    [("compaction", None), ("compaction", None)],
+                )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(
+                        """INSERT INTO conversation_entries
+                           (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                           VALUES ('bad-cmp', ?, 9, 'compaction', '2026-11-28T00:00:00+00:00', 'non-null-id', '{}')""",
+                        (target_conv.id,),
+                    )
+
+                # 为保留角色也写入一条消息与压缩记录，验证级联清理隔离
+                conversations.append(
+                    survivor_conv.id,
+                    UserMessage(
+                        message_id="s-u1", content=(TextContent(text="保留消息"),)
+                    ),
+                )
+                survivor_cmp = conversations.append_compaction(
+                    survivor_conv.id,
+                    summary="保留角色的压缩摘要",
+                    first_kept_message_id="s-u1",
+                    compacted_message_count=1,
+                    trigger="overflow",
+                    tokens_before=30_000,
+                    tokens_after=8_000,
+                )
+
+            with closing(connect(db_path)) as reopened:
+                reopened_roles = Roles(reopened)
+                reopened_conversations = Conversations(reopened)
+
+                messages_view = reopened_conversations.entries_for_role(target.id)
+                timeline_view = reopened_conversations.timeline_for_role(target.id)
+
+                # entries_for_role 仅返回原始消息，position 非连续
+                self.assertEqual(
+                    [entry.position for entry in messages_view],
+                    [e1.position, e2.position, e3.position, e6.position, e7.position],
+                )
+                self.assertTrue(
+                    all(isinstance(entry, MessageEntry) for entry in messages_view)
+                )
+
+                # timeline_for_role 按 position 顺序混排消息、裁剪与压缩记录
+                self.assertEqual(
+                    [entry.position for entry in timeline_view],
+                    [1, 2, 3, 4, 5, 6, 7, 8],
+                )
+                self.assertEqual(
+                    [entry.type for entry in timeline_view],
+                    [
+                        "message",
+                        "message",
+                        "message",
+                        "tool_result_pruned",
+                        "compaction",
+                        "message",
+                        "message",
+                        "compaction",
+                    ],
+                )
+                self.assertEqual(timeline_view[3], pruned)
+                self.assertEqual(timeline_view[4], cmp_1)
+                self.assertEqual(timeline_view[7], cmp_2)
+                loaded_cmp_2 = timeline_view[7]
+                assert isinstance(loaded_cmp_2, CompactionEntry)
+                self.assertEqual(
+                    loaded_cmp_2.previous_compaction_entry_id, cmp_1.entry_id
+                )
+
+                for entry in timeline_view:
+                    round_tripped = entry_adapter.validate_json(entry.model_dump_json())
+                    self.assertEqual(round_tripped, entry)
+
+                # 破坏载荷键或字段类型时反序列化严格报错
+                reopened.execute(
+                    """INSERT INTO conversation_entries
+                       (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                       VALUES ('bad-payload', ?, 9, 'compaction', '2026-11-28T00:00:00+00:00', NULL, '{"summary":"x"}')""",
+                    (target_conv.id,),
+                )
+                with self.assertRaises(ValueError):
+                    reopened_conversations.timeline_for_role(target.id)
+                reopened.execute(
+                    "DELETE FROM conversation_entries WHERE entry_id = 'bad-payload'"
+                )
+                reopened.commit()
+
+                # 删除目标角色级联清理其所有 conversation_entries（含 compaction），保留其他角色数据
+                reopened_roles.delete(target.id)
+                self.assertEqual(
+                    reopened.execute(
+                        "SELECT COUNT(*) FROM conversation_entries WHERE conversation_id = ?",
+                        (target_conv.id,),
+                    ).fetchone()[0],
+                    0,
+                )
+                survivor_timeline = reopened_conversations.timeline_for_role(
+                    survivor.id
+                )
+                self.assertEqual(len(survivor_timeline), 2)
+                self.assertEqual(survivor_timeline[1], survivor_cmp)

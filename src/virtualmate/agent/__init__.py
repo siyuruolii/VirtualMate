@@ -3,11 +3,31 @@
 from virtualmate.adapters.provider import Model as Model
 from virtualmate.adapters.provider import ModelInput as ModelInput
 
+from .compaction import (
+    COMPACTION_INITIAL_SYSTEM_PROMPT as COMPACTION_INITIAL_SYSTEM_PROMPT,
+)
+from .compaction import (
+    COMPACTION_UPDATE_SYSTEM_PROMPT as COMPACTION_UPDATE_SYSTEM_PROMPT,
+)
+from .compaction import CompactionAttempt as CompactionAttempt
+from .compaction import CompactionOutcome as CompactionOutcome
+from .compaction import CompactionStepResult as CompactionStepResult
+from .compaction import ContextCompactor as ContextCompactor
+from .compaction import ContextGovernor as ContextGovernor
+from .compaction import InitialContextResult as InitialContextResult
+from .context import CompactionPolicy as CompactionPolicy
+from .context import CompactionSplit as CompactionSplit
+from .context import CompactionState as CompactionState
+from .context import CompactionTrigger as CompactionTrigger
 from .context import ToolResultPruningPolicy as ToolResultPruningPolicy
+from .context import WorkspaceFileTracks as WorkspaceFileTracks
 from .context import resolve_model_context_window as resolve_model_context_window
 from .events import AgentEndEvent as AgentEndEvent
 from .events import AgentEvent as AgentEvent
 from .events import AgentStartEvent as AgentStartEvent
+from .events import CompactionEndEvent as CompactionEndEvent
+from .events import CompactionEventStatus as CompactionEventStatus
+from .events import CompactionStartEvent as CompactionStartEvent
 from .events import MessageEndEvent as MessageEndEvent
 from .events import MessageStartEvent as MessageStartEvent
 from .events import MessageUpdateEvent as MessageUpdateEvent
@@ -22,10 +42,13 @@ from .harness import run_turn as run_turn
 from .instructions import RoleProfile as RoleProfile
 from .instructions import build_instructions as build_instructions
 from .memory import Memory as Memory
+from .provider_events import ProviderErrorKind as ProviderErrorKind
 from .tool import Tool as Tool
 from .tools import local_time_tool as local_time_tool
 from .tools import workspace_tools as workspace_tools
 from .trace import ChatPayload as ChatPayload
+from .trace import CompactionPayload as CompactionPayload
+from .trace import CompactionRecorded as CompactionRecorded
 from .trace import ContextBudget as ContextBudget
 from .trace import ContextPayload as ContextPayload
 from .trace import ContextPrepared as ContextPrepared

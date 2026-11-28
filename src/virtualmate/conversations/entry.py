@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from virtualmate.messages import Message
 
+type CompactionEntryTrigger = Literal["watermark", "inter_round", "overflow"]
+
 
 class MessageEntry(BaseModel):
     """承载对话中一条原始不可变会话消息的记录项。"""
@@ -41,7 +43,52 @@ class ToolResultPrunedEntry(BaseModel):
         return value
 
 
+class CompactionEntry(BaseModel):
+    """记录一次将早期对话压缩为结构化滚动摘要的只增上下文边界事实。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    type: Literal["compaction"] = "compaction"
+    entry_id: str
+    conversation_id: str
+    position: Annotated[int, Field(gt=0)]
+    created_at: str
+    summary: str = Field(min_length=1)
+    first_kept_message_id: str = Field(min_length=1)
+    compacted_message_count: Annotated[int, Field(gt=0)]
+    previous_compaction_entry_id: str | None = None
+    trigger: CompactionEntryTrigger = "watermark"
+    tokens_before: Annotated[int, Field(ge=0)] = 0
+    tokens_after: Annotated[int, Field(ge=0)] = 0
+    read_files: tuple[str, ...] = ()
+    modified_files: tuple[str, ...] = ()
+
+    @field_validator("summary", "first_kept_message_id")
+    @classmethod
+    def _validate_required_non_blank(cls, value: str) -> str:
+        """校验摘要正文与首条保留消息标识均为非空白字符串。"""
+        if not value.strip():
+            raise ValueError("摘要正文和首条保留消息标识不能为空。")
+        return value
+
+    @field_validator("previous_compaction_entry_id")
+    @classmethod
+    def _validate_previous_compaction_entry_id(cls, value: str | None) -> str | None:
+        """校验前置压缩记录标识在提供时为非空白字符串。"""
+        if value is not None and not value.strip():
+            raise ValueError("前置压缩记录标识不能为空。")
+        return value
+
+    @field_validator("read_files", "modified_files")
+    @classmethod
+    def _validate_file_paths(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """校验工作区文件路径集合中的每一项均为非空白字符串。"""
+        if any(not item.strip() for item in value):
+            raise ValueError("工作区文件路径不能为空。")
+        return value
+
+
 type ConversationEntry = Annotated[
-    MessageEntry | ToolResultPrunedEntry,
+    MessageEntry | ToolResultPrunedEntry | CompactionEntry,
     Field(discriminator="type"),
 ]

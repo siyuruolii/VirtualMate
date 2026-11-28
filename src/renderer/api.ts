@@ -88,6 +88,18 @@ type AgentEvent = { run_id: string } & (
       status: "ok" | "error" | "cancelled";
     }
   | {
+      type: "compaction_start";
+      trigger?: string;
+      round_number?: number | null;
+    }
+  | {
+      type: "compaction_end";
+      trigger?: string;
+      round_number?: number | null;
+      status?: string;
+      warning?: string | null;
+    }
+  | {
       type: "message_start";
       message_id: string;
       message: { role?: "tool" };
