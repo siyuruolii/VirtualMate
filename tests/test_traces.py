@@ -700,6 +700,171 @@ class TracesStoreTest(unittest.TestCase):
         msg_trace = msg_observer.finalize("error")
         self.assertEqual(msg_trace.stop_reason, "persistence_error")
 
+    def test_connect_traces_migrates_legacy_runs_trigger_check_preserving_data_and_cascade(
+        self,
+    ) -> None:
+        """验证旧版 v1 traces.sqlite3 在 connect_traces() 后原地升级 runs.trigger 约束并保留历史与级联。"""
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            with closing(sqlite3.connect(db_path)) as legacy_conn:
+                legacy_conn.row_factory = sqlite3.Row
+                legacy_conn.executescript("""
+                    PRAGMA journal_mode = WAL;
+                    PRAGMA synchronous = NORMAL;
+                    PRAGMA foreign_keys = ON;
+
+                    CREATE TABLE runs (
+                        run_id TEXT PRIMARY KEY,
+                        trace_id TEXT NOT NULL,
+                        schema_version INTEGER NOT NULL DEFAULT 1,
+                        role_id TEXT,
+                        conversation_id TEXT,
+                        trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct')),
+                        status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                        stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT NOT NULL,
+                        elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                        model TEXT,
+                        input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+                        output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+                        round_count INTEGER NOT NULL DEFAULT 0 CHECK (round_count >= 0),
+                        tool_call_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_call_count >= 0),
+                        tool_error_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_error_count >= 0),
+                        message_ids_json TEXT NOT NULL DEFAULT '[]',
+                        memory_ids_json TEXT NOT NULL DEFAULT '[]',
+                        context_budget_json TEXT,
+                        content_captured INTEGER NOT NULL DEFAULT 0 CHECK (content_captured IN (0, 1)),
+                        attributes_json TEXT NOT NULL DEFAULT '{}'
+                    );
+
+                    CREATE TABLE spans (
+                        span_id TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                        parent_span_id TEXT REFERENCES spans(span_id) ON DELETE CASCADE,
+                        sequence INTEGER NOT NULL CHECK (sequence >= 0),
+                        operation TEXT NOT NULL CHECK (length(trim(operation)) > 0),
+                        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+                        status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                        error_type TEXT,
+                        round_number INTEGER CHECK (round_number IS NULL OR round_number >= 1),
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT NOT NULL,
+                        elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                        ttft_ms REAL CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+                        model TEXT,
+                        finish_reason TEXT,
+                        input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+                        output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+                        tool_name TEXT,
+                        tool_call_id TEXT,
+                        tool_is_error INTEGER CHECK (tool_is_error IS NULL OR tool_is_error IN (0, 1)),
+                        context_budget_json TEXT,
+                        attributes_json TEXT NOT NULL DEFAULT '{}',
+                        payload_json TEXT,
+                        UNIQUE (run_id, sequence)
+                    );
+
+                    CREATE INDEX idx_runs_started_at ON runs(started_at DESC);
+                    CREATE INDEX idx_runs_status_started_at ON runs(status, started_at);
+                    CREATE INDEX idx_runs_role_started_at ON runs(role_id, started_at DESC);
+                    CREATE INDEX idx_spans_run_seq ON spans(run_id, sequence);
+                    CREATE INDEX idx_spans_op_tool ON spans(operation, tool_name, status);
+
+                    PRAGMA user_version = 1;
+                """)
+                legacy_trace_1 = _make_trace(
+                    "1" * 32,
+                    role_id="role-legacy-1",
+                    trigger="send",
+                    started_at="2026-11-20T10:00:00.000000Z",
+                    ended_at="2026-11-20T10:00:01.250000Z",
+                )
+                legacy_trace_2 = _make_trace(
+                    "2" * 32,
+                    role_id="role-legacy-2",
+                    trigger="direct",
+                    started_at="2026-11-21T10:00:00.000000Z",
+                    ended_at="2026-11-21T10:00:01.250000Z",
+                )
+                legacy_store = TraceStore(legacy_conn)
+                legacy_store.record(legacy_trace_1)
+                legacy_store.record(legacy_trace_2)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    legacy_store.record(_make_trace("9" * 32, trigger="consolidate"))
+
+            conn = connect_traces(db_path)
+            try:
+                self.assertEqual(
+                    int(conn.execute("PRAGMA user_version").fetchone()[0]), 1
+                )
+                self.assertEqual(
+                    int(conn.execute("PRAGMA foreign_keys").fetchone()[0]), 1
+                )
+                self.assertEqual(
+                    conn.execute("PRAGMA foreign_key_check").fetchall(), []
+                )
+                runs_sql = str(
+                    conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
+                    ).fetchone()[0]
+                )
+                self.assertIn("'consolidate'", runs_sql)
+
+                store = TraceStore(conn)
+                self.assertEqual(store.get_run("1" * 32), legacy_trace_1)
+                self.assertEqual(store.get_run("2" * 32), legacy_trace_2)
+
+                consolidate_trace = _make_trace(
+                    "3" * 32,
+                    role_id="role-legacy-1",
+                    conversation_id=None,
+                    trigger="consolidate",
+                    started_at="2026-11-22T10:00:00.000000Z",
+                    ended_at="2026-11-22T10:00:01.250000Z",
+                )
+                store.record(consolidate_trace)
+                self.assertEqual(store.get_run("3" * 32), consolidate_trace)
+
+                # Deleting a migrated run must cascade to delete its spans.
+                with conn:
+                    conn.execute("DELETE FROM runs WHERE run_id = ?", ("1" * 32,))
+                self.assertIsNone(store.get_run("1" * 32))
+                self.assertEqual(
+                    int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM spans WHERE run_id = ?", ("1" * 32,)
+                        ).fetchone()[0]
+                    ),
+                    0,
+                )
+                self.assertEqual(
+                    int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM spans WHERE run_id = ?", ("2" * 32,)
+                        ).fetchone()[0]
+                    ),
+                    len(legacy_trace_2.spans),
+                )
+            finally:
+                close_traces(conn)
+
+            # Re-opening via connect_traces() must be idempotent.
+            reopened = connect_traces(db_path)
+            try:
+                self.assertEqual(
+                    int(reopened.execute("PRAGMA user_version").fetchone()[0]), 1
+                )
+                self.assertEqual(
+                    reopened.execute("PRAGMA foreign_key_check").fetchall(), []
+                )
+                reopened_store = TraceStore(reopened)
+                self.assertIsNone(reopened_store.get_run("1" * 32))
+                self.assertEqual(reopened_store.get_run("2" * 32), legacy_trace_2)
+                self.assertEqual(reopened_store.get_run("3" * 32), consolidate_trace)
+            finally:
+                close_traces(reopened)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -265,7 +265,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS conversation_entries_fts USING fts5(
 
 ### 4.3 独立轨迹零正文契约（`src/virtualmate/agent/trace.py`）
 
-保持 `TRACE_SCHEMA_VERSION = 1` 不变（`spans.operation` 与 `runs.trigger` 列均无硬编码枚举约束）：
+保持 `TRACE_SCHEMA_VERSION = 1` 不变（`spans.operation` 列无硬编码枚举 `CHECK` 约束；`runs.trigger` 的 `CHECK` 约束扩展加入了 `'consolidate'`，且 `connect_traces()` 会对既有 v1 `traces.sqlite3` 执行幂等的原地 `runs` 表重建，完整保留历史 `runs`/`spans` 记录及外键级联删除约束）：
 - `SpanOperation` 新增 `"memory_flush"` 与 `"memory_consolidation"`；`RunTrigger` 新增 `"consolidate"`；`ContextBudget` 保持向后兼容，可补充 `memory_count` / `memory_chars` 涵盖已注入 Tier 1 + Tier 2，并在 `ContextPrepared.attributes` 记录纯整数元数据：`core_memory_count`、`recalled_memory_count`、`overflow_memory_count`、`active_memory_total`、`expired_note_count`；
 - 新增 `MemoryFlushRecorded` 与 `MemoryConsolidationRecorded` 边界事实及 `RunObserver` 回调（`TraceObserver` 累计冲刷或整理消耗的 `input_tokens`/`output_tokens` 至运行总用量，`attributes` 仅含 `trigger`、`outcome`、`saved_count`、`merged_source_count`、`created_count`、`archived_count`、`deduplicated_count`、`rejected_count`、`skipped_count`、`circuit_breaker_tripped`、`written_memory_ids`）；
 - **零泄露保证**：默认 `capture_content=False` 与 `--metadata-only` 下，所有 `SpanPayload` 恒为 `None`，所有工具结果 `metadata` 与错误文本、`ContextPrepared`、`memory_flush` 及 `memory_consolidation` `attributes` 严格禁止写入任何记忆正文、`keywords` 原文、检索词原文或被拒凭据。
