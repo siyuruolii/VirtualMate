@@ -132,6 +132,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 真实模型运行后均应结合 `summary.md` / `report.html` 的人工评审清单抽样复核角色口吻与工具协同效果。可复现的失败经脱敏后加入回归集，记录方式见[工程协作与记录](engineering-workflow.md)。
 
 - 当前新体系真实模型基线：[2026-11-26-trace-eval-real-v1](evaluations/results/2026-11-26-trace-eval-real-v1/summary.md)（`deepseek-chat` / `deepseek-flash`，`memory` 5/5、`role` 4/4、`tool-loop` 2/2 通过、`tool-cancellation-and-cap` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-26-trace-eval-real-v1/report.html)；同期 `smoke.py` `role-chat/v3` 默认零正文与 `--capture-content` 双模式实测通过）。
+- `context/v2` 长对话压缩真实模型基线：[2026-11-28-compaction-real-v1](evaluations/results/2026-11-28-compaction-real-v1/summary.md)（`deepseek-chat`，4/4 可执行真实模型用例通过、`compaction-overflow-recovery` 与 `compaction-failure-fallback-and-cancel` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-compaction-real-v1/report.html)）。
 
 ## 历史评估归档与参考
 
