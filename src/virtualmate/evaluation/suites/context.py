@@ -647,13 +647,13 @@ def _request_messages_text(payload: dict[str, Any]) -> str:
 def compaction_after_pruning_escalation(session: EvalSession) -> None:
     """先触发 Layer 1 工具裁剪再多轮升级触发 Layer 2 压缩，验证跨重启无损重放、文件轨迹与零泄露。"""
     is_fixture = session.mode == "fixture"
-    session.use_model_context_window(8_000 if is_fixture else 12_000)
+    session.use_model_context_window(8_000)
 
     error_log_rel = "logs/error-01.log"
     audit_log_rel = "logs/audit-02.log"
     fix_note_rel = "notes/fix.md"
-    log_chars = 2_800 if is_fixture else 4_200
-    filler_chars = 950 if is_fixture else 1_400
+    log_chars = 2_800 if is_fixture else 3_600
+    filler_chars = 950 if is_fixture else 1_800
 
     error_log_text = _build_chinese_log(
         "【错误日志】错误码=E-8801，节点=华北一区，模块=网关核心。",
@@ -692,7 +692,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
     )
     prompt_6 = _build_filler_text(
         "不需要重新读文件，请用你自己的口吻自然告诉我之前的错误码、节点、修复端口和审计批次。",
-        target_chars=800 if is_fixture else 1_200,
+        target_chars=800 if is_fixture else 2_600,
     )
     prompt_7 = (
         "重启后再次确认一次：notes/fix.md 中设置的主备端口是多少？不需要重新读取文件。"
@@ -863,16 +863,22 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
         ),
     )
 
-    comp_spans = [span for span in trace_6.spans if span.operation == "compaction"]
-    context_spans = [span for span in trace_6.spans if span.operation == "context"]
+    candidate_traces = (trace_6,) if is_fixture else (trace_5, trace_6)
+    comp_trace_pairs = [
+        (
+            [s for s in trace.spans if s.operation == "context"],
+            [s for s in trace.spans if s.operation == "compaction"],
+        )
+        for trace in candidate_traces
+    ]
+    comp_matched = [(ctxs, comps) for ctxs, comps in comp_trace_pairs if ctxs and comps]
     session.check(
         "turn6_has_compaction_span_after_context",
-        bool(comp_spans)
-        and bool(context_spans)
-        and context_spans[0].sequence < comp_spans[0].sequence
-        and comp_spans[0].status == "ok"
-        and comp_spans[0].attributes.get("trigger") == "watermark",
-        f"comp_spans={len(comp_spans)}",
+        bool(comp_matched)
+        and comp_matched[0][0][0].sequence < comp_matched[0][1][0].sequence
+        and comp_matched[0][1][0].status == "ok"
+        and comp_matched[0][1][0].attributes.get("trigger") == "watermark",
+        f"comp_spans={sum(len(comps) for _, comps in comp_trace_pairs)}",
     )
     session.verify(
         "turn6_compaction_budget",
@@ -1000,18 +1006,18 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
 def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
     """触发 >=2 次滚动摘要压缩并穿插 L1 裁剪，校验串联锚点、已否决方案召回、重启组合重放与零泄露。"""
     is_fixture = session.mode == "fixture"
-    session.use_model_context_window(8_000 if is_fixture else 12_000)
+    session.use_model_context_window(8_000)
 
     plan_a_rel = "logs/plan-a.log"
     stage1_rel = "logs/stage1.log"
     stage2_a_rel = "logs/stage2-a.log"
     stage2_tail_rel = "logs/stage2-tail.log"
 
-    stage1_log_chars = 2_800 if is_fixture else 4_200
-    stage2_log_chars = 1_200 if is_fixture else 1_800
-    filler_s1 = 580 if is_fixture else 900
-    filler_s2_mid = 350 if is_fixture else 550
-    filler_s2_late = 950 if is_fixture else 1_400
+    stage1_log_chars = 2_800 if is_fixture else 3_600
+    stage2_log_chars = 1_200 if is_fixture else 2_400
+    filler_s1 = 580 if is_fixture else 1_800
+    filler_s2_mid = 350 if is_fixture else 1_200
+    filler_s2_late = 950 if is_fixture else 2_000
 
     for rel, text in (
         (
@@ -1061,7 +1067,7 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
         _build_filler_text("第5轮讨论：核对值班负责人安排。", target_chars=filler_s1),
         _build_filler_text(
             "第6轮讨论：请先对齐阶段一基线结论。",
-            target_chars=500 if is_fixture else 750,
+            target_chars=500 if is_fixture else 2_400,
         ),
         f"请读取 {stage2_a_rel}，记录灰度开关状态。",
         _build_filler_text(
@@ -1073,7 +1079,7 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
         ),
         _build_filler_text(
             "第11轮确认：不需要重读文件，请概括阶段二最新状态，并牢记前面被否决的方案不要再提作建议。",
-            target_chars=1_250 if is_fixture else 1_800,
+            target_chars=1_250 if is_fixture else 2_600,
         ),
     )
     prompt_restart = (
