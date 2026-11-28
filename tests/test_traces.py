@@ -14,13 +14,16 @@ from unittest.mock import patch
 
 from virtualmate.agent import (
     ChatPayload,
+    CompactionPayload,
     ContextBudget,
     ContextPayload,
     ExecuteToolPayload,
     InvokeAgentPayload,
+    PersistenceRecorded,
     RunTrace,
     RunTrigger,
     StopReason,
+    TraceObserver,
     TraceSpan,
     TraceStatus,
 )
@@ -590,8 +593,112 @@ class TracesStoreTest(unittest.TestCase):
                     legacy_loaded.context_budget.pruned_tool_result_count, 0
                 )
                 self.assertEqual(legacy_loaded.context_budget.pruned_chars, 0)
+                self.assertEqual(
+                    legacy_loaded.context_budget.compacted_message_count, 0
+                )
+                self.assertEqual(legacy_loaded.context_budget.summary_chars, 0)
             finally:
                 close_traces(conn)
+
+    def test_compaction_span_payload_roundtrip_and_non_fatal_persistence_stop_reason(
+        self,
+    ) -> None:
+        """验证 CompactionPayload 持久化往返，且轮间裁剪/压缩写库失败不误判为 persistence_error。"""
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                store = TraceStore(conn)
+                base = _make_trace(
+                    "d" * 32,
+                    status="error",
+                    stop_reason="context_overflow",
+                    content_captured=True,
+                )
+                comp_budget = ContextBudget(
+                    instructions_chars=120,
+                    memory_count=1,
+                    memory_chars=24,
+                    history_message_count=2,
+                    history_chars=96,
+                    tool_definition_count=2,
+                    tool_definitions_chars=300,
+                    total_input_chars=700,
+                    estimated_input_tokens=220,
+                    compaction_applied=True,
+                    compacted_message_count=6,
+                    summary_chars=184,
+                )
+                comp_span = TraceSpan(
+                    span_id="dddddddddddd0004",
+                    parent_span_id=base.spans[0].span_id,
+                    sequence=4,
+                    operation="compaction",
+                    name="compaction",
+                    status="error",
+                    error_type="compaction_error",
+                    round_number=2,
+                    started_at=base.started_at,
+                    ended_at=base.ended_at,
+                    elapsed_ms=42.0,
+                    model="gpt-4o-mini",
+                    input_tokens=50,
+                    output_tokens=10,
+                    context_budget=comp_budget,
+                    attributes={"trigger": "overflow", "outcome": "error"},
+                    payload=CompactionPayload(
+                        summary_preview="摘要预览", summary_truncated=False
+                    ),
+                )
+                comp_trace = base.model_copy(
+                    update={
+                        "context_budget": comp_budget,
+                        "spans": (*base.spans, comp_span),
+                    }
+                )
+                store.record(comp_trace)
+                loaded = store.get_run("d" * 32)
+                self.assertEqual(loaded, comp_trace)
+            finally:
+                close_traces(conn)
+
+        # Even when round_number is set, persistence_kind in ("compaction", "tool_result_pruned")
+        # must NOT be misclassified as fatal persistence_error.
+        observer = TraceObserver("e" * 32, role_id="role-1", trigger="send")
+        ts = "2026-11-28T12:00:00.000000Z"
+        for kind in ("tool_result_pruned", "compaction"):
+            observer.on_persistence(
+                PersistenceRecorded(
+                    operation="persistence",
+                    status="error",
+                    started_at=ts,
+                    ended_at=ts,
+                    elapsed_ms=1.0,
+                    round_number=2,
+                    error_type="storage_error",
+                    persistence_kind=kind,
+                )
+            )
+        non_fatal_trace = observer.finalize("error", stop_reason=None, error_type=None)
+        self.assertNotEqual(non_fatal_trace.stop_reason, "persistence_error")
+        self.assertEqual(non_fatal_trace.stop_reason, "internal_error")
+
+        # persistence_kind="messages" failure DOES classify as persistence_error
+        msg_observer = TraceObserver("f" * 32, role_id="role-1", trigger="send")
+        msg_observer.on_persistence(
+            PersistenceRecorded(
+                operation="persistence",
+                status="error",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=1.0,
+                round_number=2,
+                error_type="storage_error",
+                persistence_kind="messages",
+            )
+        )
+        msg_trace = msg_observer.finalize("error")
+        self.assertEqual(msg_trace.stop_reason, "persistence_error")
 
 
 if __name__ == "__main__":

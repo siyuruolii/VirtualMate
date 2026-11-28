@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Annotated, Literal, Protocol, Self
@@ -30,6 +30,7 @@ from virtualmate.messages import (
 
 from ._redaction import scrub_and_truncate_text, scrub_tool_args
 from .context import (
+    CompactionTrigger,
     estimate_message_chars,
     estimate_message_token_units,
     text_token_units,
@@ -55,6 +56,7 @@ type SpanOperation = Literal[
     "invoke_agent",
     "user_persistence",
     "context",
+    "compaction",
     "chat",
     "execute_tool",
     "persistence",
@@ -67,6 +69,7 @@ type StopReason = Literal[
     "cancelled",
     "max_requests",
     "model_error",
+    "context_overflow",
     "incomplete_tool_call",
     "persistence_error",
     "internal_error",
@@ -79,6 +82,8 @@ type ErrorType = Literal[
     "request_limit",
     "incomplete_call",
     "model_error",
+    "context_overflow",
+    "compaction_error",
     "storage_error",
     "validation_error",
     "unexpected_error",
@@ -86,7 +91,9 @@ type ErrorType = Literal[
 type SpanFinishReason = Literal[
     "stop", "length", "tool_calls", "content_filter", "error", "interrupted"
 ]
-type PersistenceKind = Literal["user_message", "messages", "tool_result_pruned"]
+type PersistenceKind = Literal[
+    "user_message", "messages", "tool_result_pruned", "compaction"
+]
 
 _VALID_ERROR_TYPES: frozenset[str] = frozenset(
     (
@@ -97,6 +104,8 @@ _VALID_ERROR_TYPES: frozenset[str] = frozenset(
         "request_limit",
         "incomplete_call",
         "model_error",
+        "context_overflow",
+        "compaction_error",
         "storage_error",
         "validation_error",
         "unexpected_error",
@@ -158,6 +167,8 @@ class ContextBudget(BaseModel):
     dropped_message_count: NonNegativeInt = 0
     pruned_tool_result_count: NonNegativeInt = 0
     pruned_chars: NonNegativeInt = 0
+    compacted_message_count: NonNegativeInt = 0
+    summary_chars: NonNegativeInt = 0
 
 
 def build_context_budget(
@@ -173,14 +184,18 @@ def build_context_budget(
     dropped_message_count: int = 0,
     pruned_tool_result_count: int = 0,
     pruned_chars: int = 0,
+    compacted_message_count: int = 0,
+    summary_chars: int = 0,
 ) -> ContextBudget:
-    """汇总系统指令、记忆、历史与工具声明字符数及校准 token，构造上下文预算指标。"""
+    """汇总系统指令、记忆、历史、摘要与工具声明字符数及校准 token，构造上下文预算指标。"""
     history_chars = sum(estimate_message_chars(message) for message in messages)
-    total_input_chars = instructions_chars + history_chars + tool_definitions_chars
+    total_input_chars = (
+        instructions_chars + history_chars + summary_chars + tool_definitions_chars
+    )
     resolved_base_units = (
         base_token_units
         if base_token_units is not None
-        else instructions_chars + tool_definitions_chars
+        else instructions_chars + summary_chars + tool_definitions_chars
     )
     total_token_units = resolved_base_units + sum(
         estimate_message_token_units(message) for message in messages
@@ -199,6 +214,8 @@ def build_context_budget(
         dropped_message_count=dropped_message_count,
         pruned_tool_result_count=pruned_tool_result_count,
         pruned_chars=pruned_chars,
+        compacted_message_count=compacted_message_count,
+        summary_chars=summary_chars,
     )
 
 
@@ -248,8 +265,22 @@ class ExecuteToolPayload(BaseModel):
     tool_result_truncated: bool = False
 
 
+class CompactionPayload(BaseModel):
+    """滚动摘要压缩跨度的可选正文预览，仅在显式开启内容捕获时构造。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    type: Literal["compaction"] = "compaction"
+    summary_preview: str | None = None
+    summary_truncated: bool = False
+
+
 type SpanPayload = Annotated[
-    InvokeAgentPayload | ContextPayload | ChatPayload | ExecuteToolPayload,
+    InvokeAgentPayload
+    | ContextPayload
+    | CompactionPayload
+    | ChatPayload
+    | ExecuteToolPayload,
     Field(discriminator="type"),
 ]
 
@@ -379,11 +410,49 @@ class PersistenceRecorded:
     persistence_kind: PersistenceKind | None = None
 
 
+@dataclass(frozen=True)
+class CompactionRecorded:
+    """由运行时在每次摘要压缩或降级截断结束后发出的只读边界事实。"""
+
+    run_id: str
+    trigger: CompactionTrigger
+    outcome: Literal["compacted", "fallback_truncated", "cancelled", "error"]
+    started_at: str
+    ended_at: str
+    elapsed_ms: float
+    round_number: int | None = None
+    newly_compacted_message_count: int = 0
+    total_compacted_message_count: int = 0
+    kept_message_count: int = 0
+    dropped_message_count: int = 0
+    read_file_count: int = 0
+    modified_file_count: int = 0
+    first_kept_message_id: str | None = None
+    previous_compaction_entry_id: str | None = None
+    compaction_entry_id: str | None = None
+    summary_chars: int = 0
+    before_estimated_tokens: int = 0
+    after_estimated_tokens: int = 0
+    rolling: bool = False
+    rejected_reason: str | None = None
+    error_type: ErrorType | None = None
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    summary_text: str | None = None
+    updated_context_budget: ContextBudget | None = None
+    updated_base_token_units: int = 0
+
+
 class RunObserver(Protocol):
-    """外部事件流订阅者契约，接收上下文、持久化与标准运行事件。"""
+    """外部事件流订阅者契约，接收上下文、压缩、持久化与标准运行事件。"""
 
     def on_context(self, fact: ContextPrepared) -> None:
         """接收一次上下文组装完成事实。"""
+        ...
+
+    def on_compaction(self, fact: CompactionRecorded) -> None:
+        """接收一次滚动摘要压缩或降级截断事实。"""
         ...
 
     def on_event(self, event: AgentEvent) -> None:
@@ -530,7 +599,10 @@ class TraceObserver:
             return base
         history_chars = base.history_chars + self._extra_history_chars
         total_input_chars = (
-            base.instructions_chars + history_chars + base.tool_definitions_chars
+            base.instructions_chars
+            + history_chars
+            + base.summary_chars
+            + base.tool_definitions_chars
         )
         return ContextBudget(
             instructions_chars=base.instructions_chars,
@@ -549,6 +621,8 @@ class TraceObserver:
             dropped_message_count=base.dropped_message_count,
             pruned_tool_result_count=base.pruned_tool_result_count,
             pruned_chars=base.pruned_chars,
+            compacted_message_count=base.compacted_message_count,
+            summary_chars=base.summary_chars,
         )
 
     def _expand_root_start(self, started_at: str) -> None:
@@ -864,6 +938,98 @@ class TraceObserver:
             )
         )
 
+    def on_compaction(self, fact: CompactionRecorded) -> None:
+        """记录 compaction 跨度，累计摘要用量并在上下文收缩时重置预算基准。"""
+        self._expand_root_start(fact.started_at)
+        if fact.input_tokens is not None or fact.output_tokens is not None:
+            self._total_input_tokens += fact.input_tokens or 0
+            self._total_output_tokens += fact.output_tokens or 0
+            self._has_usage = True
+
+        span_status: TraceStatus
+        if fact.outcome == "compacted":
+            span_status = "ok"
+        elif fact.outcome == "cancelled":
+            span_status = "cancelled"
+        else:
+            span_status = "error"
+
+        attributes: dict[str, JsonValue] = {
+            "trigger": fact.trigger,
+            "outcome": fact.outcome,
+            "newly_compacted_message_count": fact.newly_compacted_message_count,
+            "total_compacted_message_count": fact.total_compacted_message_count,
+            "kept_message_count": fact.kept_message_count,
+            "dropped_message_count": fact.dropped_message_count,
+            "read_file_count": fact.read_file_count,
+            "modified_file_count": fact.modified_file_count,
+            "summary_chars": fact.summary_chars,
+            "before_estimated_tokens": fact.before_estimated_tokens,
+            "after_estimated_tokens": fact.after_estimated_tokens,
+            "rolling": fact.rolling,
+        }
+        if fact.first_kept_message_id is not None:
+            attributes["first_kept_message_id"] = fact.first_kept_message_id
+        if fact.previous_compaction_entry_id is not None:
+            attributes["previous_compaction_entry_id"] = (
+                fact.previous_compaction_entry_id
+            )
+        if fact.compaction_entry_id is not None:
+            attributes["compaction_entry_id"] = fact.compaction_entry_id
+        if fact.rejected_reason is not None:
+            attributes["rejected_reason"] = fact.rejected_reason
+
+        payload: CompactionPayload | None = None
+        if self._capture.capture_content:
+            summary_preview, summary_truncated = (
+                scrub_and_truncate_text(fact.summary_text, self._capture.max_text_chars)
+                if fact.summary_text
+                else (None, False)
+            )
+            payload = CompactionPayload(
+                summary_preview=summary_preview,
+                summary_truncated=summary_truncated,
+            )
+
+        if fact.updated_context_budget is not None:
+            if self._base_context is not None:
+                self._base_context = replace(
+                    self._base_context,
+                    context_budget=fact.updated_context_budget,
+                    base_token_units=fact.updated_base_token_units,
+                )
+            self._last_round_budget = fact.updated_context_budget
+            self._base_total_token_units = (
+                fact.updated_base_token_units
+                if fact.updated_base_token_units > 0
+                else fact.updated_context_budget.estimated_input_tokens * 4
+            )
+            self._extra_message_count = 0
+            self._extra_history_chars = 0
+            self._extra_token_units = 0
+
+        self._spans.append(
+            TraceSpan(
+                span_id=_new_span_id(),
+                parent_span_id=self._root_span_id,
+                sequence=self._take_sequence(),
+                operation="compaction",
+                name="compaction",
+                status=span_status,
+                error_type=fact.error_type,
+                round_number=fact.round_number,
+                started_at=fact.started_at,
+                ended_at=fact.ended_at,
+                elapsed_ms=fact.elapsed_ms,
+                model=fact.model,
+                input_tokens=fact.input_tokens,
+                output_tokens=fact.output_tokens,
+                context_budget=fact.updated_context_budget,
+                attributes=attributes,
+                payload=payload,
+            )
+        )
+
     def on_event(self, event: AgentEvent) -> None:
         """将标准 AgentEvent 流增量映射为有序跨度。"""
         match event:
@@ -963,11 +1129,19 @@ class TraceObserver:
                 round_number=round_number,
                 status=turn_status,
                 tool_results=tool_results,
+                error_kind=error_kind,
             ):
                 if self._pending_chat is not None:
+                    turn_error_type: ErrorType | None = None
+                    if turn_status == "error":
+                        turn_error_type = (
+                            "context_overflow"
+                            if error_kind == "context_overflow"
+                            else "model_error"
+                        )
                     self._close_pending_chat(
                         status=turn_status,
-                        error_type="model_error" if turn_status == "error" else None,
+                        error_type=turn_error_type,
                     )
                 if self._pending_tool is not None:
                     self._close_pending_tool(
@@ -1008,6 +1182,16 @@ class TraceObserver:
                         is_error=end_status != "ok",
                     )
 
+    @staticmethod
+    def _is_fatal_persistence_span(span: TraceSpan) -> bool:
+        """判断持久化跨度是否属于会阻断对话运行的致命写入失败。"""
+        if span.status != "error":
+            return False
+        kind = span.attributes.get("persistence_kind")
+        if kind is not None:
+            return kind in ("user_message", "messages")
+        return span.operation == "user_persistence"
+
     def _infer_stop_reason(
         self, status: TraceStatus, error_type: ErrorType | None
     ) -> StopReason:
@@ -1023,16 +1207,21 @@ class TraceObserver:
 
         span_errors = [span.error_type for span in self._spans if span.error_type]
         if error_type == "storage_error" or any(
-            span.status == "error"
-            and (
-                span.operation == "user_persistence"
-                or (span.operation == "persistence" and span.round_number is not None)
-            )
-            for span in self._spans
+            self._is_fatal_persistence_span(span) for span in self._spans
         ):
             return "persistence_error"
         if error_type == "request_limit" or "request_limit" in span_errors:
             return "max_requests"
+        last_chat = next(
+            (span for span in reversed(self._spans) if span.operation == "chat"),
+            None,
+        )
+        if error_type == "context_overflow" or (
+            last_chat is not None
+            and last_chat.status == "error"
+            and last_chat.error_type == "context_overflow"
+        ):
+            return "context_overflow"
         if error_type == "model_error" or any(
             span.operation == "chat" and span.status == "error" for span in self._spans
         ):
@@ -1057,6 +1246,7 @@ class TraceObserver:
             "incomplete_tool_call": "incomplete_call",
             "persistence_error": "storage_error",
             "model_error": "model_error",
+            "context_overflow": "context_overflow",
             "internal_error": "unexpected_error",
         }
         return mapping.get(stop_reason, "unexpected_error")
