@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,9 +21,20 @@ from virtualmate.agent import (
     CompactionPolicy,
     CompactionRecorded,
     CompactionState,
+    ConsolidationApplyResult,
+    ConsolidationArchiveRequest,
+    ConsolidationMergeRequest,
     ContextPrepared,
+    CoreMemoryPolicy,
     ErrorType,
+    HistoryReader,
+    HistorySearchItem,
     Memory,
+    MemoryCategory,
+    MemoryFlushRecorded,
+    MemorySaveResult,
+    MemorySearchItem,
+    MemoryStore,
     MessageEndEvent,
     MessageStartEvent,
     Model,
@@ -41,7 +52,9 @@ from virtualmate.agent import (
     TraceSink,
     TurnEndEvent,
     TurnStartEvent,
+    memory_tools,
     run_turn,
+    select_core_memories,
 )
 from virtualmate.conversations import (
     CompactionEntry,
@@ -57,8 +70,15 @@ from virtualmate.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    message_text,
 )
-from virtualmate.role_memory import RoleMemories
+from virtualmate.role_memory import (
+    ConsolidationArchiveOp,
+    ConsolidationMergeOp,
+    ConsolidationPlan,
+    RoleMemories,
+    RoleMemory,
+)
 from virtualmate.roles import Roles
 
 type Recovery = Literal["continue", "retry"]
@@ -77,6 +97,8 @@ class ChatOutcome(BaseModel):
 
 
 class ChatUpdate(BaseModel):
+    """封装单次增量推送给桌面端或订阅方的事件、消息、终态或记忆变更通知。"""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     role_id: str
@@ -84,6 +106,7 @@ class ChatUpdate(BaseModel):
     event: AgentEvent | None = None
     entry: MessageEntry | None = None
     outcome: ChatOutcome | None = None
+    memories_changed: bool = False
 
 
 class ChatHistory(BaseModel):
@@ -280,6 +303,243 @@ def _fan_out_persistence(
             pass
 
 
+def _fan_out_memory_flush(
+    primary: TraceObserver,
+    extras: tuple[RunObserver, ...],
+    fact: MemoryFlushRecorded,
+) -> None:
+    """将记忆冲刷边界事实先交付主轨迹观察者，再隔离转发给额外订阅者。"""
+    primary.on_memory_flush(fact)
+    for observer in extras:
+        try:
+            observer.on_memory_flush(fact)
+        except Exception:
+            pass
+
+
+def _to_agent_memory(memory: RoleMemory) -> Memory:
+    """将角色记忆领域模型投影为与持久化无关的 Agent 只读记忆结构。"""
+    return Memory(
+        id=memory.id,
+        text=memory.text,
+        category=memory.category,
+        keywords=memory.keywords,
+        pinned=memory.pinned,
+        created_at=memory.created_at,
+        updated_at=memory.updated_at,
+        expires_at=memory.expires_at,
+    )
+
+
+def _latest_user_text(messages: Sequence[Message]) -> str | None:
+    """提取历史末尾最近一条用户消息的纯文本，不存在时返回 None。"""
+    for message in reversed(messages):
+        if isinstance(message, UserMessage):
+            return message_text(message)
+    return None
+
+
+def _merge_turn_tools(
+    base_tools: tuple[Tool, ...],
+    builtin_memory_tools: tuple[Tool, ...],
+) -> tuple[Tool, ...]:
+    """合并调用方工具与内置记忆工具，按工具名保留调用方优先且避免重复声明。"""
+    existing_names = {tool.definition.name for tool in base_tools}
+    extras = tuple(
+        tool
+        for tool in builtin_memory_tools
+        if tool.definition.name not in existing_names
+    )
+    return (*base_tools, *extras)
+
+
+class _RoleMemoryStoreAdapter(MemoryStore):
+    """按当前角色、触发消息来源与本地日期闭包的 Agent 记忆存储适配器。"""
+
+    def __init__(
+        self,
+        memories: RoleMemories,
+        role_id: str,
+        *,
+        default_source_entry_id: str | None,
+        today_local: str,
+        on_mutated: Callable[[], None] | None = None,
+    ) -> None:
+        """绑定角色仓储、角色标识、来源消息标识、本地日期与变更广播回调。"""
+        self._memories = memories
+        self._role_id = role_id
+        self._default_source_entry_id = default_source_entry_id
+        self._today_local = today_local
+        self._on_mutated = on_mutated
+
+    def list_active(self) -> tuple[Memory, ...]:
+        """返回当前角色全部活跃记忆的 Agent 只读投影。"""
+        return tuple(
+            _to_agent_memory(item)
+            for item in self._memories.list_for_role(self._role_id, status="active")
+        )
+
+    def active_count(self) -> int:
+        """返回当前角色的活跃记忆条数。"""
+        return self._memories.maintenance_state(self._role_id).active_count
+
+    def save(
+        self,
+        *,
+        text: str,
+        category: MemoryCategory,
+        keywords: Sequence[str] = (),
+        replaces_ids: Sequence[str] = (),
+        pinned: bool = False,
+        expires_at: str | None = None,
+        ttl_days: int | None = None,
+        source_entry_id: str | None = None,
+    ) -> MemorySaveResult:
+        """以当前角色和来源消息标识提交受控保存，并在落盘后触发记忆变更通知。"""
+        effective_source = (
+            source_entry_id
+            if source_entry_id is not None
+            else self._default_source_entry_id
+        )
+        result = self._memories.save_governed(
+            self._role_id,
+            text=text,
+            category=category,
+            keywords=keywords,
+            replaces_ids=replaces_ids,
+            pinned=pinned,
+            expires_at=expires_at,
+            ttl_days=ttl_days,
+            source_entry_id=effective_source,
+            today_local=self._today_local,
+        )
+        if self._on_mutated is not None:
+            self._on_mutated()
+        return MemorySaveResult(
+            action=result.action,
+            memory_id=result.memory.id,
+            category=result.memory.category,
+            archived_ids=result.archived_ids,
+        )
+
+    def archive(self, memory_id: str) -> str:
+        """将当前角色的指定活跃记忆移入已归档安全网并推送变更通知。"""
+        archived = self._memories.archive(self._role_id, memory_id)
+        if self._on_mutated is not None:
+            self._on_mutated()
+        return archived.id
+
+    def search(
+        self,
+        query: str | None = None,
+        *,
+        category: MemoryCategory | None = None,
+        include_archived: bool = False,
+        limit: int = 5,
+    ) -> tuple[MemorySearchItem, ...]:
+        """检索或按分类浏览当前角色的记忆条目。"""
+        rows = self._memories.search_for_role(
+            self._role_id,
+            query,
+            category=category,
+            include_archived=include_archived,
+            limit=limit,
+        )
+        return tuple(
+            MemorySearchItem(
+                id=row.id,
+                category=row.category,
+                text=row.text,
+                keywords=row.keywords,
+                status=row.status,
+                pinned=row.pinned,
+                created_at=row.created_at,
+                expires_at=row.expires_at,
+            )
+            for row in rows
+        )
+
+    def apply_consolidation(
+        self,
+        *,
+        merges: Sequence[ConsolidationMergeRequest],
+        archives: Sequence[ConsolidationArchiveRequest],
+    ) -> ConsolidationApplyResult:
+        """将 Agent 整理计划转换为领域计划并在单事务中校验提交。"""
+        plan = ConsolidationPlan(
+            merges=tuple(
+                ConsolidationMergeOp(
+                    replaces_ids=op.replaces_ids,
+                    text=op.text,
+                    category=op.category,
+                    keywords=op.keywords,
+                    pinned=op.pinned,
+                    expires_at=op.expires_at,
+                    ttl_days=op.ttl_days,
+                )
+                for op in merges
+            ),
+            archives=tuple(
+                ConsolidationArchiveOp(memory_id=op.memory_id) for op in archives
+            ),
+        )
+        result = self._memories.apply_consolidation_plan(
+            self._role_id,
+            plan,
+            today_local=self._today_local,
+        )
+        if (
+            not result.circuit_breaker_tripped
+            and (result.created_count > 0 or result.archived_count > 0)
+            and self._on_mutated is not None
+        ):
+            self._on_mutated()
+        return ConsolidationApplyResult(
+            merged_source_count=result.merged_source_count,
+            created_count=result.created_count,
+            archived_count=result.archived_count,
+            created_ids=result.created_ids,
+            archived_ids=result.archived_ids,
+            circuit_breaker_tripped=result.circuit_breaker_tripped,
+            warning=result.warning,
+        )
+
+
+class _RoleHistoryReaderAdapter(HistoryReader):
+    """按当前角色隔离的历史对话 FTS5 只读检索适配器。"""
+
+    def __init__(self, conversations: Conversations, role_id: str) -> None:
+        """绑定会话仓储与目标角色标识。"""
+        self._conversations = conversations
+        self._role_id = role_id
+
+    def search_history(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        context_window: int = 1,
+    ) -> tuple[HistorySearchItem, ...]:
+        """检索当前角色完整历史消息及邻近上下文片段。"""
+        hits = self._conversations.search_history_for_role(
+            self._role_id,
+            query,
+            limit=limit,
+            context_window=context_window,
+        )
+        return tuple(
+            HistorySearchItem(
+                entry_id=hit.entry_id,
+                position=hit.position,
+                created_at=hit.created_at,
+                role=hit.role,
+                excerpt=hit.excerpt,
+                matched=hit.matched,
+            )
+            for hit in hits
+        )
+
+
 def recovery_for(message: Message | None) -> Recovery | None:
     """从历史末尾判断重试原输入，还是使用已有助手内容或工具结果继续。"""
     if isinstance(message, UserMessage):
@@ -328,6 +588,7 @@ class Chat:
         self.compaction_policy = compaction_policy
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
+        self.external_runs: dict[str, str] = {}
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
 
@@ -344,12 +605,30 @@ class Chat:
         return tuple(built)
 
     def has_active_run(self, role_id: str) -> bool:
-        """判断指定角色当前是否存在尚未释放的活动运行。"""
-        return role_id in self.active
+        """判断指定角色当前是否存在尚未释放的聊天或外部整理运行。"""
+        return role_id in self.active or role_id in self.external_runs
+
+    def register_external_run(self, role_id: str, run_id: str) -> None:
+        """为外部受控任务（如记忆整理）登记角色级互斥运行锁。"""
+        if self.has_active_run(role_id):
+            raise ValueError("当前角色正在处理任务，请等待结束。")
+        self.external_runs[role_id] = run_id
+
+    def unregister_external_run(self, role_id: str, run_id: str | None = None) -> None:
+        """释放外部受控任务持有的角色级互斥运行锁。"""
+        if run_id is None or self.external_runs.get(role_id) == run_id:
+            self.external_runs.pop(role_id, None)
+
+    def emit_memory_update(
+        self, role_id: str, *, memories_changed: bool = True
+    ) -> None:
+        """向订阅方广播指定角色的记忆变更增量通知。"""
+        self.notify(role_id, None, memories_changed=memories_changed)
 
     def clear_role_state(self, role_id: str) -> None:
-        """清理已删除角色在当前进程内缓存的恢复状态。"""
+        """清理已删除角色在当前进程内缓存的恢复状态与外部运行标记。"""
         self.recovery.pop(role_id, None)
+        self.external_runs.pop(role_id, None)
 
     def history(self, role_id: str) -> ChatHistory:
         """校验角色并读取有序历史，优先使用当前进程记下的恢复状态。"""
@@ -363,16 +642,24 @@ class Chat:
     def start(
         self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
     ) -> str:
-        """为角色启动一次运行，新输入先入库并向订阅者报告持久化事实。"""
+        """为角色启动一次运行：惰性过期便签、投影双层记忆、入库输入并注入四枚记忆工具。"""
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
+        if role_id in self.external_runs:
+            raise ValueError("当前角色正在整理记忆，请等待结束。")
         role = self.roles.get(role_id)
+        expired_ids = self.memories.expire_stale_notes(role_id)
+        if expired_ids:
+            self.emit_memory_update(role_id, memories_changed=True)
         timeline = self.conversations.timeline_for_role(role_id)
         projection = _project_runtime_timeline(timeline)
         history = projection.active_history
-        memories = tuple(
-            Memory(memory.id, memory.text)
-            for memory in self.memories.list_for_role(role_id)
+        all_active_role_memories = self.memories.list_for_role(role_id, status="active")
+        all_agent_memories = tuple(
+            _to_agent_memory(memory) for memory in all_active_role_memories
+        )
+        core_memories, overflow_memories = select_core_memories(
+            all_agent_memories, CoreMemoryPolicy()
         )
         available = self.recovery.get(
             role_id,
@@ -461,6 +748,52 @@ class Chat:
                 ),
             )
 
+        recalled_memories: tuple[Memory, ...] = ()
+        if overflow_memories:
+            latest_user = text if text is not None else _latest_user_text(history)
+            if latest_user and latest_user.strip():
+                recalled_rows = self.memories.recall_overflow(
+                    role_id,
+                    latest_user,
+                    exclude_ids=tuple(memory.id for memory in core_memories),
+                    limit=5,
+                )
+                recalled_memories = tuple(
+                    _to_agent_memory(row) for row in recalled_rows
+                )
+
+        entry_ids_by_message_id: dict[str, str] = {
+            entry.message.message_id: entry.entry_id
+            for entry in timeline
+            if isinstance(entry, MessageEntry)
+        }
+        if user_entry is not None:
+            entry_ids_by_message_id[user_entry.message.message_id] = user_entry.entry_id
+
+        default_source_entry_id: str | None = (
+            user_entry.entry_id if user_entry is not None else None
+        )
+        if default_source_entry_id is None:
+            for entry in reversed(timeline):
+                if isinstance(entry, MessageEntry) and isinstance(
+                    entry.message, UserMessage
+                ):
+                    default_source_entry_id = entry.entry_id
+                    break
+
+        today_local = datetime.now().date().isoformat()
+        memory_store = _RoleMemoryStoreAdapter(
+            self.memories,
+            role_id,
+            default_source_entry_id=default_source_entry_id,
+            today_local=today_local,
+            on_mutated=lambda: self.emit_memory_update(role_id, memories_changed=True),
+        )
+        history_reader = _RoleHistoryReaderAdapter(self.conversations, role_id)
+        turn_tools = _merge_turn_tools(
+            self.tools, memory_tools(memory_store, history_reader)
+        )
+
         profile = RoleProfile(
             name=role.name,
             soul=role.soul,
@@ -476,7 +809,15 @@ class Chat:
                 projection.already_pruned_ids,
                 projection.allow_usage_anchor,
                 projection.initial_compaction,
-                memories,
+                core_memories,
+                overflow_memories,
+                recalled_memories,
+                len(all_agent_memories),
+                len(expired_ids),
+                memory_store,
+                today_local,
+                entry_ids_by_message_id,
+                turn_tools,
                 conversation.id,
                 user_entry,
                 observer,
@@ -511,6 +852,14 @@ class Chat:
         allow_usage_anchor: bool,
         initial_compaction: CompactionState | None,
         memories: tuple[Memory, ...],
+        overflow_memories: tuple[Memory, ...],
+        recalled_memories: tuple[Memory, ...],
+        active_memory_total: int,
+        expired_note_count: int,
+        memory_store: MemoryStore,
+        today_local: str,
+        entry_ids_by_message_id: Mapping[str, str],
+        turn_tools: tuple[Tool, ...],
         conversation_id: str,
         user_entry: MessageEntry | None,
         observer: TraceObserver,
@@ -667,6 +1016,10 @@ class Chat:
                 )
                 pending_compaction_persistence = None
 
+        def handle_memory_flush(fact: MemoryFlushRecorded) -> None:
+            """向主观察者与额外订阅者扇出零正文记忆冲刷边界事实。"""
+            _fan_out_memory_flush(observer, extra_observers, fact)
+
         try:
             try:
                 async with aclosing(
@@ -675,9 +1028,16 @@ class Chat:
                         history,
                         model=self.model,
                         memories=memories,
+                        overflow_memories=overflow_memories,
+                        recalled_memories=recalled_memories,
+                        active_memory_total=active_memory_total,
+                        expired_note_count=expired_note_count,
+                        memory_store=memory_store,
+                        today_local=today_local,
+                        entry_ids_by_message_id=entry_ids_by_message_id,
                         run_id=run_id,
                         stop=stop,
-                        tools=self.tools,
+                        tools=turn_tools,
                         already_pruned_ids=already_pruned_ids,
                         pruning_policy=self.pruning_policy,
                         compaction_policy=self.compaction_policy,
@@ -687,6 +1047,7 @@ class Chat:
                         on_pruned=handle_inter_round_pruned,
                         on_persist_compaction=persist_compaction,
                         on_compaction=handle_compaction,
+                        on_memory_flush=handle_memory_flush,
                         on_context_budget_updated=observer.rebase_context_budget,
                     )
                 ) as stream:
@@ -859,6 +1220,7 @@ class Chat:
         *,
         entry: MessageEntry | None = None,
         outcome: ChatOutcome | None = None,
+        memories_changed: bool = False,
     ) -> None:
         """为事件分配全局递增序号，隔离通知消费方的异常。"""
         self.sequence += 1
@@ -870,6 +1232,7 @@ class Chat:
                     event=event,
                     entry=entry,
                     outcome=outcome,
+                    memories_changed=memories_changed,
                 )
             )
         except Exception:

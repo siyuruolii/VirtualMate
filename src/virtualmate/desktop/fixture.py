@@ -43,6 +43,7 @@ class FixtureModel(StreamingProvider):
                         message.model_dump(mode="json") for message in request.messages
                     ],
                     "compaction_summary": request.compaction_summary,
+                    "recalled_memories": request.recalled_memories,
                     "max_output_tokens": request.max_output_tokens,
                 }
                 writer.write(json.dumps(payload, ensure_ascii=True).encode() + b"\n")

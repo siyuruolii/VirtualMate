@@ -80,23 +80,54 @@ def _classify_provider_error(exc: Exception) -> ProviderErrorKind:
 
 
 def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageParam]:
-    """组装协议层消息列表，保持 system 指令纯净并在首条用户消息前合入摘要。"""
+    """组装协议层消息列表，保持 system 纯净，摘要前置首条 user，按需召回前置末条 user。"""
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": request.instructions}
     ]
-    summary = request.compaction_summary
-    if not summary or not summary.strip():
-        messages.extend(to_provider_message(message) for message in request.messages)
-        return messages
-    if request.messages and isinstance(request.messages[0], UserMessage):
-        first_user_text = message_text(request.messages[0])
-        messages.append({"role": "user", "content": f"{summary}\n\n{first_user_text}"})
-        messages.extend(
-            to_provider_message(message) for message in request.messages[1:]
-        )
-        return messages
-    messages.append({"role": "user", "content": summary})
-    messages.extend(to_provider_message(message) for message in request.messages)
+    summary = (
+        request.compaction_summary
+        if request.compaction_summary and request.compaction_summary.strip()
+        else None
+    )
+    recalled = (
+        request.recalled_memories
+        if request.recalled_memories and request.recalled_memories.strip()
+        else None
+    )
+
+    last_user_idx = next(
+        (
+            index
+            for index in range(len(request.messages) - 1, -1, -1)
+            if isinstance(request.messages[index], UserMessage)
+        ),
+        None,
+    )
+    first_is_user = bool(request.messages) and isinstance(
+        request.messages[0], UserMessage
+    )
+    summary_on_first_user = summary is not None and first_is_user
+
+    leading_parts: list[str] = []
+    if summary is not None and not summary_on_first_user:
+        leading_parts.append(summary)
+    if recalled is not None and last_user_idx is None:
+        leading_parts.append(recalled)
+    if leading_parts:
+        messages.append({"role": "user", "content": "\n\n".join(leading_parts)})
+
+    for index, message in enumerate(request.messages):
+        if isinstance(message, UserMessage):
+            prefixes: list[str] = []
+            if index == 0 and summary_on_first_user and summary is not None:
+                prefixes.append(summary)
+            if index == last_user_idx and recalled is not None:
+                prefixes.append(recalled)
+            if prefixes:
+                combined = "\n\n".join((*prefixes, message_text(message)))
+                messages.append({"role": "user", "content": combined})
+                continue
+        messages.append(to_provider_message(message))
     return messages
 
 

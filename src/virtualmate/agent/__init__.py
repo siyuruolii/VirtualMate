@@ -41,10 +41,38 @@ from .harness import run_observed_turn as run_observed_turn
 from .harness import run_turn as run_turn
 from .instructions import RoleProfile as RoleProfile
 from .instructions import build_instructions as build_instructions
+from .memory import (
+    MEMORY_CATEGORY_ORDER as MEMORY_CATEGORY_ORDER,
+)
+from .memory import ConsolidationApplyResult as ConsolidationApplyResult
+from .memory import ConsolidationArchiveRequest as ConsolidationArchiveRequest
+from .memory import ConsolidationMergeRequest as ConsolidationMergeRequest
+from .memory import CoreMemoryPolicy as CoreMemoryPolicy
+from .memory import FlushOperation as FlushOperation
+from .memory import FlushPlan as FlushPlan
+from .memory import HistoryReader as HistoryReader
+from .memory import HistorySearchItem as HistorySearchItem
 from .memory import Memory as Memory
+from .memory import MemoryCategory as MemoryCategory
+from .memory import MemoryFlushResult as MemoryFlushResult
+from .memory import MemorySaveResult as MemorySaveResult
+from .memory import MemorySearchItem as MemorySearchItem
+from .memory import MemoryStore as MemoryStore
+from .memory import format_memories_section as format_memories_section
+from .memory import format_overflow_directory as format_overflow_directory
+from .memory import (
+    format_recalled_memories_section as format_recalled_memories_section,
+)
+from .memory import run_pre_compaction_flush as run_pre_compaction_flush
+from .memory import select_core_memories as select_core_memories
 from .provider_events import ProviderErrorKind as ProviderErrorKind
 from .tool import Tool as Tool
+from .tools import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
+from .tools import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
+from .tools import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL
+from .tools import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .tools import local_time_tool as local_time_tool
+from .tools import memory_tools as memory_tools
 from .tools import workspace_tools as workspace_tools
 from .trace import ChatPayload as ChatPayload
 from .trace import CompactionPayload as CompactionPayload
@@ -55,6 +83,8 @@ from .trace import ContextPrepared as ContextPrepared
 from .trace import ErrorType as ErrorType
 from .trace import ExecuteToolPayload as ExecuteToolPayload
 from .trace import InvokeAgentPayload as InvokeAgentPayload
+from .trace import MemoryConsolidationRecorded as MemoryConsolidationRecorded
+from .trace import MemoryFlushRecorded as MemoryFlushRecorded
 from .trace import PersistenceRecorded as PersistenceRecorded
 from .trace import RunObserver as RunObserver
 from .trace import RunTrace as RunTrace

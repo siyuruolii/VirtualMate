@@ -23,9 +23,10 @@ def build_instructions(
     role: RoleProfile,
     *,
     memories: Sequence[Memory] = (),
+    overflow_memories: Sequence[Memory] = (),
     has_tools: bool = False,
 ) -> str:
-    """按固定段落顺序组装系统指令，按需注入工具引导、关系、示例和记忆。"""
+    """按固定段落顺序组装系统指令，按需注入工具引导、关系、示例和记忆（含静态溢出目录）。"""
     opening = (
         f"你是「{role.name}」。请始终以该角色的身份、性格、口吻和视角自然对话，"
         "不要跳出角色，也不要以“作为 AI 语言模型”等机械身份自称。"
@@ -55,7 +56,9 @@ def build_instructions(
             f"<example_dialogue>\n{escaped_example_dialogue}\n</example_dialogue>"
         )
 
-    memory_section = format_memories_section(memories)
+    memory_section = format_memories_section(
+        memories, overflow_memories=overflow_memories
+    )
     if memory_section is not None:
         sections.append(memory_section)
 

@@ -38,6 +38,7 @@ ignore_imports = [
     "virtualmate.agent.compaction -> virtualmate.adapters.provider",
     "virtualmate.agent.harness -> virtualmate.adapters.provider",
     "virtualmate.agent.loop -> virtualmate.adapters.provider",
+    "virtualmate.agent.memory.* -> virtualmate.adapters.provider",
     "virtualmate.agent.tool -> virtualmate.adapters.provider",
     "virtualmate.agent.tools.* -> virtualmate.adapters.provider",
 ]
@@ -94,6 +95,7 @@ ignore_imports = [
     "virtualmate.agent.compaction -> virtualmate.adapters.provider",
     "virtualmate.agent.harness -> virtualmate.adapters.provider",
     "virtualmate.agent.loop -> virtualmate.adapters.provider",
+    "virtualmate.agent.memory.* -> virtualmate.adapters.provider",
     "virtualmate.agent.tool -> virtualmate.adapters.provider",
     "virtualmate.agent.tools.* -> virtualmate.adapters.provider",
 ]
