@@ -141,6 +141,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 - 历史 v4 体系真实模型基线：[2026-11-26-trace-eval-real-v1](evaluations/results/2026-11-26-trace-eval-real-v1/summary.md)（`deepseek-chat` / `deepseek-flash`，旧 `memory` 5/5、`role` 4/4、`tool-loop` 2/2 通过、`tool-cancellation-and-cap` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-26-trace-eval-real-v1/report.html)；同期 `smoke.py` `role-chat/v3` 默认零正文与 `--capture-content` 双模式实测通过）。
 - 历史 `context/v2` 真实模型基线：[2026-11-28-compaction-real-v1](evaluations/results/2026-11-28-compaction-real-v1/summary.md)（`deepseek-chat`，4/4 可执行真实模型用例通过、`compaction-overflow-recovery` 与 `compaction-failure-fallback-and-cancel` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-compaction-real-v1/report.html)）。
 - 当前 `memory/v5` + `context/v2` 全套离线基线（`--suite all --mode fixture`，2026-11-28）：默认正文捕获与 `--metadata-only` 双模式均 **25/25 全部通过**（`memory/v5` 12/12、`role-interaction/v2` 4/4、`tool-loop/v1` 3/3、`context/v2` 6/6，0 失败、0 跳过，`trace_records = 104`）。
+- 当前 `memory/v5` 真实模型基线：[2026-11-28-memory-v5-real-v1](evaluations/results/2026-11-28-memory-v5-real-v1/summary.md)（`deepseek-chat`，5/5 可运行真实模型用例全部通过，7 个 `fixture`-only 治理深度用例按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-memory-v5-real-v1/report.html)；同期在 `memory/v5` 运行时下对 `context/v2` `compaction-after-pruning-escalation` 做真实模型抽检通过，`Pre-Compaction Flush` + 滚动压缩触发正常且零密钥泄露）。
 
 ## 历史评估归档与参考
 

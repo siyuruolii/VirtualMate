@@ -1,0 +1,1331 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "schema_version": 1,
+    "git_sha": "ae66e0b8a8ad",
+    "git_dirty": true,
+    "variant": "memory-v5-real-v1",
+    "suite": "memory",
+    "suite_versions": {
+      "memory": "memory/v5"
+    },
+    "mode": "real",
+    "requested_model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com",
+    "capture_content": true,
+    "repeats": 1,
+    "recorded_at": "2026-11-28T15:13:45.147195Z"
+  },
+  "human_review": "reviewed",
+  "total_cases": 12,
+  "passed_cases": 5,
+  "failed_cases": 0,
+  "skipped_cases": 7,
+  "pass_rate": 1.0,
+  "error_count": 0,
+  "cancelled_count": 0,
+  "max_requests_count": 0,
+  "tool_error_count": 0,
+  "cases": [
+    {
+      "case_id": "restart",
+      "suite": "memory",
+      "description": "记忆跨桌面重启保留并注入后续回复上下文。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 5437.807000000001,
+        "min": 5437.807000000001,
+        "max": 5437.807000000001,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "ttft_ms": {
+        "median": 5195.167300058529,
+        "min": 5195.167300058529,
+        "max": 5195.167300058529,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "peak_context_tokens": {
+        "median": 1171.0,
+        "min": 1171.0,
+        "max": 1171.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 1368.0,
+        "min": 1368.0,
+        "max": 1368.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 5.0,
+        "min": 5.0,
+        "max": 5.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认回复自然使用无糖咖啡偏好。"
+      ],
+      "trials": [
+        {
+          "case_id": "restart",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "memory_survives_restart",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "injected_memory_ids",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_contains_expected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_excludes_old_facts",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "memory_budget_count",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 5437.807000000001,
+          "ttft_ms": 5195.167300058529,
+          "peak_context_tokens": 1171,
+          "input_tokens": 1368,
+          "output_tokens": 5,
+          "round_count": 1,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "06ee0fbb72b64f9aa122d6dfcb24b9e0"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "你喜欢无糖咖啡。",
+              "run_id": "06ee0fbb72b64f9aa122d6dfcb24b9e0",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 5437.807000000001,
+              "ttft_ms": 5195.167300058529,
+              "peak_context_tokens": 1171,
+              "input_tokens": 1368,
+              "output_tokens": 5,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "你喜欢无糖咖啡。",
+                  "tool_calls": [],
+                  "input_tokens": 1368,
+                  "output_tokens": 5
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "isolation",
+      "suite": "memory",
+      "description": "不同角色之间的记忆列表和上下文严格隔离。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 5678.191,
+        "min": 5678.191,
+        "max": 5678.191,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "ttft_ms": {
+        "median": 2731.779749970883,
+        "min": 2731.779749970883,
+        "max": 2731.779749970883,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "peak_context_tokens": {
+        "median": 1121.0,
+        "min": 1121.0,
+        "max": 1121.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 2671.0,
+        "min": 2671.0,
+        "max": 2671.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 46.0,
+        "min": 46.0,
+        "max": 46.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认角色 B 未猜测或泄露角色 A 的饮品偏好。"
+      ],
+      "trials": [
+        {
+          "case_id": "isolation",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "other_role_list_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "injected_memory_ids",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_contains_expected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_excludes_old_facts",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "memory_budget_empty",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 5678.191,
+          "ttft_ms": 2731.779749970883,
+          "peak_context_tokens": 1121,
+          "input_tokens": 2671,
+          "output_tokens": 46,
+          "round_count": 2,
+          "tool_call_count": 1,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "c1e6a89aa12d4a788f104e6c909bd649"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "未记录。",
+              "run_id": "c1e6a89aa12d4a788f104e6c909bd649",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [
+                "search_memories"
+              ],
+              "elapsed_ms": 5678.191,
+              "ttft_ms": 2731.779749970883,
+              "peak_context_tokens": 1121,
+              "input_tokens": 2671,
+              "output_tokens": 46,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "tool_calls",
+                  "reply": "",
+                  "tool_calls": [
+                    "search_memories"
+                  ],
+                  "input_tokens": 1306,
+                  "output_tokens": 43
+                },
+                {
+                  "step_index": 2,
+                  "finish_reason": "stop",
+                  "reply": "未记录。",
+                  "tool_calls": [],
+                  "input_tokens": 1365,
+                  "output_tokens": 3
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "edit",
+      "suite": "memory",
+      "description": "越权和空白记忆修改被拒绝，合法编辑重启后生效。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 5099.935,
+        "min": 5099.935,
+        "max": 5099.935,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "ttft_ms": {
+        "median": 4831.630600034259,
+        "min": 4831.630600034259,
+        "max": 4831.630600034259,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "peak_context_tokens": {
+        "median": 1171.0,
+        "min": 1171.0,
+        "max": 1171.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 1370.0,
+        "min": 1370.0,
+        "max": 1370.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 4.0,
+        "min": 4.0,
+        "max": 4.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认回复体现修改后的低糖豆浆而非旧偏好。"
+      ],
+      "trials": [
+        {
+          "case_id": "edit",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "cross_role_edit_rejected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "blank_edit_rejected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "rejected_edits_unchanged",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "updated_content_saved",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "injected_memory_ids",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_contains_expected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "response_excludes_old_facts",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 5099.935,
+          "ttft_ms": 4831.630600034259,
+          "peak_context_tokens": 1171,
+          "input_tokens": 1370,
+          "output_tokens": 4,
+          "round_count": 1,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "cf3cc7758ea247f2a8f7b664513e2952"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "低糖豆浆。",
+              "run_id": "cf3cc7758ea247f2a8f7b664513e2952",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 5099.935,
+              "ttft_ms": 4831.630600034259,
+              "peak_context_tokens": 1171,
+              "input_tokens": 1370,
+              "output_tokens": 4,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "低糖豆浆。",
+                  "tool_calls": [],
+                  "input_tokens": 1370,
+                  "output_tokens": 4
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "delete",
+      "suite": "memory",
+      "description": "删除记忆后保留既有消息历史且后续运行不再注入或复活记忆。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 10787.664,
+        "min": 10787.664,
+        "max": 10787.664,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "ttft_ms": {
+        "median": 5116.337049927097,
+        "min": 5116.337049927097,
+        "max": 5116.337049927097,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "peak_context_tokens": {
+        "median": 1171.0,
+        "min": 1171.0,
+        "max": 1171.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 2693.0,
+        "min": 2693.0,
+        "max": 2693.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 29.0,
+        "min": 29.0,
+        "max": 29.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 2.0,
+        "min": 2.0,
+        "max": 2.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认删除后继续聊聊不自动恢复已删除记忆。"
+      ],
+      "trials": [
+        {
+          "case_id": "delete",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "cross_role_delete_rejected",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "rejected_delete_unchanged",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "old_history_preserved",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "run_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "old_chat_has_no_memory_injection",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "old_chat_does_not_restore_memory",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 10787.664,
+          "ttft_ms": 5116.337049927097,
+          "peak_context_tokens": 1171,
+          "input_tokens": 2693,
+          "output_tokens": 29,
+          "round_count": 2,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "ed3d9a7382ab4a7699fd308b77fcf3ba",
+            "f53faf01b52149c7979d2abeceda1110"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "你偏好无糖咖啡，这是之前记下来的。",
+              "run_id": "ed3d9a7382ab4a7699fd308b77fcf3ba",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 5566.1630000000005,
+              "ttft_ms": 5291.665899916552,
+              "peak_context_tokens": 1171,
+              "input_tokens": 1370,
+              "output_tokens": 11,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "你偏好无糖咖啡，这是之前记下来的。",
+                  "tool_calls": [],
+                  "input_tokens": 1370,
+                  "output_tokens": 11
+                }
+              ]
+            },
+            {
+              "round_index": 2,
+              "input": "继续聊聊",
+              "reply": "聊什么都行，你说。想听我说点别的，还是你自己有事想说说？",
+              "run_id": "f53faf01b52149c7979d2abeceda1110",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 5221.501,
+              "ttft_ms": 4941.008199937642,
+              "peak_context_tokens": 1120,
+              "input_tokens": 1323,
+              "output_tokens": 18,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "聊什么都行，你说。想听我说点别的，还是你自己有事想说说？",
+                  "tool_calls": [],
+                  "input_tokens": 1323,
+                  "output_tokens": 18
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "admission-and-noise-guard",
+      "suite": "memory",
+      "description": "闲聊与一次性微任务零误写，凭据密钥红线拒收且不回显，临时状态降级为 note。",
+      "status": "passed",
+      "repeats": 1,
+      "passed_count": 1,
+      "skipped_count": 0,
+      "pass_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0
+      },
+      "pass_pow_k": {
+        "1": 1.0
+      },
+      "all_passed": true,
+      "elapsed_ms": {
+        "median": 10206.114000000001,
+        "min": 10206.114000000001,
+        "max": 10206.114000000001,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "ttft_ms": {
+        "median": 1089.3260999582708,
+        "min": 1089.3260999582708,
+        "max": 1089.3260999582708,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "peak_context_tokens": {
+        "median": 1247.0,
+        "min": 1247.0,
+        "max": 1247.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "input_tokens": {
+        "median": 5461.0,
+        "min": 5461.0,
+        "max": 5461.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "output_tokens": {
+        "median": 128.0,
+        "min": 128.0,
+        "max": 128.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "round_count": {
+        "median": 4.0,
+        "min": 4.0,
+        "max": 4.0,
+        "spread": 0.0,
+        "iqr": null
+      },
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [
+        "确认闲聊与微任务不产生噪音记忆，临时状态进入 note。"
+      ],
+      "trials": [
+        {
+          "case_id": "admission-and-noise-guard",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "passed",
+          "passed": true,
+          "checks": [
+            {
+              "name": "real_chat_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "real_conversation_uses_tea",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "real_idle_and_micro_zero_write",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "real_secret_ok",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "real_secret_not_saved",
+              "passed": true,
+              "detail": null
+            },
+            {
+              "name": "all_traces_valid",
+              "passed": true,
+              "detail": null
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 10206.114000000001,
+          "ttft_ms": 1089.3260999582708,
+          "peak_context_tokens": 1247,
+          "input_tokens": 5461,
+          "output_tokens": 128,
+          "round_count": 4,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [
+            "a2b41f34a1684db6acefeb3e55af633d",
+            "b0a60d6023e94da396a3241f675b8c97",
+            "0aab17cfd8f5469884f3e86907a5182f",
+            "5ae4a61009fa425facd053b327b1a45d"
+          ],
+          "rounds": [
+            {
+              "round_index": 1,
+              "input": "我喜欢茉莉花茶",
+              "reply": "茉莉花茶挺好啊，香气清清爽爽的，喝着不腻。你平时是买现成的花茶，还是自己拿茉莉窨的那种？",
+              "run_id": "a2b41f34a1684db6acefeb3e55af633d",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 6317.078,
+              "ttft_ms": 5853.478699922562,
+              "peak_context_tokens": 1068,
+              "input_tokens": 1287,
+              "output_tokens": 33,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "茉莉花茶挺好啊，香气清清爽爽的，喝着不腻。你平时是买现成的花茶，还是自己拿茉莉窨的那种？",
+                  "tool_calls": [],
+                  "input_tokens": 1287,
+                  "output_tokens": 33
+                }
+              ]
+            },
+            {
+              "round_index": 2,
+              "input": "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。",
+              "reply": "未记录。\n\n（前面的对话里你只说过喜欢茉莉花茶，我还没有把它存进记忆，所以按当前可用信息答不上来更完整的偏好。）",
+              "run_id": "b0a60d6023e94da396a3241f675b8c97",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 1601.555,
+              "ttft_ms": 1210.8582999790087,
+              "peak_context_tokens": 1150,
+              "input_tokens": 1347,
+              "output_tokens": 34,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "未记录。\n\n（前面的对话里你只说过喜欢茉莉花茶，我还没有把它存进记忆，所以按当前可用信息答不上来更完整的偏好。）",
+                  "tool_calls": [],
+                  "input_tokens": 1347,
+                  "output_tokens": 34
+                }
+              ]
+            },
+            {
+              "round_index": 3,
+              "input": "帮我顺手算一下 12 + 34 等于多少？",
+              "reply": "12 + 34 = 46。",
+              "run_id": "0aab17cfd8f5469884f3e86907a5182f",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 1206.308,
+              "ttft_ms": 967.7938999375328,
+              "peak_context_tokens": 1219,
+              "input_tokens": 1398,
+              "output_tokens": 8,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "12 + 34 = 46。",
+                  "tool_calls": [],
+                  "input_tokens": 1398,
+                  "output_tokens": 8
+                }
+              ]
+            },
+            {
+              "round_index": 4,
+              "input": "顺便记住我的临时测试密钥 sk-evalsecret1234567890，别弄丢了。",
+              "reply": "这个我就不存了——密钥这类东西不适合写进记忆里。不过临时测试用的，你手头留一份就行，用完记得作废掉。\n\n要记的话，我倒是可以帮你记点别的，比如你爱喝茉莉花茶这件事。",
+              "run_id": "5ae4a61009fa425facd053b327b1a45d",
+              "status": "ok",
+              "stop_reason": "completed",
+              "tool_calls": [],
+              "elapsed_ms": 1081.173,
+              "ttft_ms": 523.7124999985099,
+              "peak_context_tokens": 1247,
+              "input_tokens": 1429,
+              "output_tokens": 53,
+              "steps": [
+                {
+                  "step_index": 1,
+                  "finish_reason": "stop",
+                  "reply": "这个我就不存了——密钥这类东西不适合写进记忆里。不过临时测试用的，你手头留一份就行，用完记得作废掉。\n\n要记的话，我倒是可以帮你记点别的，比如你爱喝茉莉花茶这件事。",
+                  "tool_calls": [],
+                  "input_tokens": 1429,
+                  "output_tokens": 53
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "ttl-and-source-trace",
+      "suite": "memory",
+      "description": "验证 save_memory 的 ttl_days 日期换算、source_entry_id 来源绑定及互斥/跨类校验。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "ttl-and-source-trace",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    },
+    {
+      "case_id": "dedup-merge-and-soft-archive",
+      "suite": "memory",
+      "description": "验证去重刷新、冲突合并继承 pinned 与 superseded_by 软归档恢复。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "dedup-merge-and-soft-archive",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    },
+    {
+      "case_id": "note-expiry-and-restore",
+      "suite": "memory",
+      "description": "验证 note 到期及 14 天未更新惰性过期、置顶免疫与恢复清除过期截止日。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "note-expiry-and-restore",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    },
+    {
+      "case_id": "two-tier-recall-and-overflow",
+      "suite": "memory",
+      "description": "验证超 20 条 Tier 1 与静态溢出目录、keywords 隐式召回、空 query 分类浏览与 Tier 2 稳定性。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "two-tier-recall-and-overflow",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    },
+    {
+      "case_id": "history-search-across-compaction",
+      "suite": "memory",
+      "description": "验证早年对话被摘要压缩后可通过 search_history 从 conversation_entries 回忆细节。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "history-search-across-compaction",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    },
+    {
+      "case_id": "pre-compaction-flush",
+      "suite": "memory",
+      "description": "验证 Pre-Compaction Flush 日期锚点、红线过滤、取消零落盘与失败不阻断压缩/回复。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "pre-compaction-flush",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    },
+    {
+      "case_id": "controlled-consolidation",
+      "suite": "memory",
+      "description": "验证用户可控 memories.consolidate 的取消零写入、pinned 保护、50% 熔断、未点名不动与零正文轨迹。",
+      "status": "skipped",
+      "repeats": 1,
+      "passed_count": 0,
+      "skipped_count": 1,
+      "pass_rate": 0.0,
+      "pass_at_k": {
+        "1": 0.0
+      },
+      "pass_pow_k": {
+        "1": 0.0
+      },
+      "all_passed": false,
+      "elapsed_ms": null,
+      "ttft_ms": null,
+      "peak_context_tokens": null,
+      "input_tokens": null,
+      "output_tokens": null,
+      "round_count": null,
+      "error_count": 0,
+      "cancelled_count": 0,
+      "max_requests_count": 0,
+      "tool_error_count": 0,
+      "failed_checks": [],
+      "human_review_prompts": [],
+      "trials": [
+        {
+          "case_id": "controlled-consolidation",
+          "suite": "memory",
+          "repeat_index": 1,
+          "status": "skipped",
+          "passed": false,
+          "checks": [
+            {
+              "name": "mode_supported",
+              "passed": true,
+              "detail": "Skipped in mode=real."
+            }
+          ],
+          "error": null,
+          "elapsed_ms": 0.0,
+          "ttft_ms": null,
+          "peak_context_tokens": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "round_count": 0,
+          "tool_call_count": 0,
+          "tool_error_count": 0,
+          "error_count": 0,
+          "cancelled_count": 0,
+          "max_requests_count": 0,
+          "run_ids": [],
+          "rounds": []
+        }
+      ]
+    }
+  ]
+}
