@@ -687,6 +687,7 @@ class Chat:
                         on_pruned=handle_inter_round_pruned,
                         on_persist_compaction=persist_compaction,
                         on_compaction=handle_compaction,
+                        on_context_budget_updated=observer.rebase_context_budget,
                     )
                 ) as stream:
                     async for event in stream:

@@ -152,6 +152,19 @@ class CompactionStepResult:
 
 
 @dataclass(frozen=True)
+class BudgetRebaseSnapshot:
+    """轮间历史裁剪后向轨迹层同步重算上下文预算所需的消息与统计快照。"""
+
+    updated_messages: tuple[Message, ...]
+    base_token_units: int
+    total_dropped_message_count: int = 0
+    total_compacted_message_count: int = 0
+    pruned_tool_result_count: int = 0
+    pruned_chars: int = 0
+    summary_chars: int = 0
+
+
+@dataclass(frozen=True)
 class InitialContextResult:
     """首轮上下文初始化结果，包含初始模型请求、裁剪详情与摘要预算统计。"""
 
@@ -217,6 +230,7 @@ class ContextGovernor:
         on_pruned: Callable[[tuple[str, ...], int], None] | None = None,
         on_compaction: Callable[[CompactionAttempt], str | None] | None = None,
         on_compaction_recorded: Callable[[CompactionAttempt], None] | None = None,
+        on_budget_updated: Callable[[BudgetRebaseSnapshot], None] | None = None,
     ) -> None:
         """初始化基线摘要状态、已裁剪集合、双层策略与持久化/轨迹回调。"""
         self._already_pruned_ids = already_pruned_ids
@@ -228,6 +242,7 @@ class ContextGovernor:
         self._on_pruned = on_pruned
         self._on_compaction = on_compaction
         self._on_compaction_recorded = on_compaction_recorded
+        self._on_budget_updated = on_budget_updated
 
         self._summary_section: str | None = None
         self._summary_token_units = 0
@@ -316,6 +331,94 @@ class ContextGovernor:
         """向上层观察回调发送单次摘要压缩尝试事实。"""
         if self._on_compaction_recorded is not None:
             self._on_compaction_recorded(attempt)
+
+    def _total_token_units(self, messages: Sequence[Message]) -> int:
+        """计算包含指令、工具声明、当前摘要段与给定消息列表的总 token 单位数。"""
+        return self._effective_base_token_units() + sum(
+            estimate_message_token_units(msg) for msg in messages
+        )
+
+    def _emit_budget_rebased(self, messages: tuple[Message, ...]) -> None:
+        """在未发出完整 compaction 跨度的轮间裁剪后同步重算预算基准。"""
+        if self._on_budget_updated is None:
+            return
+        self._on_budget_updated(
+            BudgetRebaseSnapshot(
+                updated_messages=messages,
+                base_token_units=self._total_token_units(messages),
+                total_dropped_message_count=self._dropped_message_count,
+                total_compacted_message_count=self._current_compacted_count(),
+                pruned_tool_result_count=self._pruned_tool_result_count,
+                pruned_chars=self._pruned_chars,
+                summary_chars=len(self._summary_section or ""),
+            )
+        )
+
+    def _apply_pruned_result(
+        self,
+        before_messages: Sequence[Message],
+        pruned: ToolResultPruningResult,
+        *,
+        round_number: int,
+    ) -> tuple[Message, ...]:
+        """应用增量工具结果裁剪并更新节省字符缓存、已裁剪集合及落盘回调。"""
+        self._capture_newly_pruned_chars(
+            before_messages, pruned.messages, pruned.newly_pruned_ids
+        )
+        self._already_pruned_ids = self._already_pruned_ids | frozenset(
+            pruned.newly_pruned_ids
+        )
+        self._usage_anchor_min_index = len(pruned.messages)
+        self._refresh_pruned_stats(pruned.messages)
+        if self._on_pruned is not None:
+            self._on_pruned(pruned.newly_pruned_ids, round_number)
+        return pruned.messages
+
+    def _build_cancelled_attempt(
+        self,
+        *,
+        trigger: CompactionTrigger,
+        started_at: str,
+        ended_at: str,
+        elapsed_ms: float,
+        round_number: int | None,
+        kept_message_count: int,
+        tracks: WorkspaceFileTracks,
+        first_kept_message_id: str | None,
+        previous_entry_id: str | None,
+        before_tokens: int,
+        rolling: bool,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        resolved_model: str | None,
+    ) -> CompactionAttempt:
+        """构造中断取消场景下的标准化 CompactionAttempt 事实。"""
+        return CompactionAttempt(
+            trigger=trigger,
+            outcome="cancelled",
+            started_at=started_at,
+            ended_at=ended_at,
+            elapsed_ms=elapsed_ms,
+            round_number=round_number,
+            total_compacted_message_count=self._current_compacted_count(),
+            kept_message_count=kept_message_count,
+            total_dropped_message_count=self._dropped_message_count,
+            read_files=tracks.read_files,
+            modified_files=tracks.modified_files,
+            first_kept_message_id=first_kept_message_id,
+            previous_compaction_entry_id=previous_entry_id,
+            summary_chars=len(self._summary_section or ""),
+            before_estimated_tokens=before_tokens,
+            after_estimated_tokens=before_tokens,
+            rolling=rolling,
+            rejected_reason="cancelled",
+            error_type="interrupted",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            model=resolved_model,
+            pruned_tool_result_count=self._pruned_tool_result_count,
+            pruned_chars=self._pruned_chars,
+        )
 
     def prepare_initial_context(
         self, instructions: str, normalized_messages: Sequence[Message]
@@ -419,17 +522,11 @@ class ContextGovernor:
             allow_intra_turn_earlier_batches=True,
         )
         if pruned.newly_pruned_ids:
-            self._capture_newly_pruned_chars(
-                request.messages, pruned.messages, pruned.newly_pruned_ids
+            updated_messages = self._apply_pruned_result(
+                request.messages, pruned, round_number=round_number
             )
-            request = replace(request, messages=pruned.messages)
-            self._already_pruned_ids = self._already_pruned_ids | frozenset(
-                pruned.newly_pruned_ids
-            )
-            self._usage_anchor_min_index = len(pruned.messages)
-            self._refresh_pruned_stats(pruned.messages)
-            if self._on_pruned is not None:
-                self._on_pruned(pruned.newly_pruned_ids, round_number)
+            request = replace(request, messages=updated_messages)
+            self._emit_budget_rebased(updated_messages)
             effective_tokens = pruned.after_estimated_tokens
         else:
             effective_tokens = pruned.effective_trigger_tokens
@@ -483,6 +580,11 @@ class ContextGovernor:
         """先执行强制 Layer 1 放宽裁剪，再按需以放宽尾部约束发起应急摘要压缩。"""
         self._overflow_recovery_count += 1
         self._overflow_pending_success = True
+        started_at = _utc_now_iso()
+        started_perf = perf_counter()
+        before_tokens = self._estimate_request_tokens(
+            request.messages, summary_units=self._summary_token_units
+        )
 
         forced_policy = ToolResultPruningPolicy(
             high_watermark_tokens=1,
@@ -499,17 +601,10 @@ class ContextGovernor:
             allow_intra_turn_earlier_batches=True,
         )
         if pruned.newly_pruned_ids:
-            self._capture_newly_pruned_chars(
-                request.messages, pruned.messages, pruned.newly_pruned_ids
+            updated_messages = self._apply_pruned_result(
+                request.messages, pruned, round_number=round_number
             )
-            request = replace(request, messages=pruned.messages)
-            self._already_pruned_ids = self._already_pruned_ids | frozenset(
-                pruned.newly_pruned_ids
-            )
-            self._usage_anchor_min_index = len(pruned.messages)
-            self._refresh_pruned_stats(pruned.messages)
-            if self._on_pruned is not None:
-                self._on_pruned(pruned.newly_pruned_ids, round_number)
+            request = replace(request, messages=updated_messages)
 
         split = select_compaction_split(
             request.messages, policy=self._compaction_policy, relax_tail=True
@@ -524,29 +619,62 @@ class ContextGovernor:
                 split=split,
             )
 
-        if pruned.newly_pruned_ids:
-            return CompactionStepResult(request=request, event_status="ok")
-
-        started_at = _utc_now_iso()
-        before_tokens = self._estimate_request_tokens(
-            request.messages, summary_units=self._summary_token_units
-        )
+        elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+        ended_at = _advance_utc_iso(started_at, elapsed_ms)
         tracks = self._current_file_tracks()
+        previous_entry_id = (
+            self._active_state.entry_id if self._active_state is not None else None
+        )
+
+        if pruned.newly_pruned_ids:
+            after_tokens = self._estimate_request_tokens(
+                request.messages, summary_units=self._summary_token_units
+            )
+            attempt = CompactionAttempt(
+                trigger="overflow",
+                outcome="compacted",
+                started_at=started_at,
+                ended_at=ended_at,
+                elapsed_ms=elapsed_ms,
+                round_number=round_number,
+                newly_compacted_message_count=0,
+                total_compacted_message_count=self._current_compacted_count(),
+                kept_message_count=len(request.messages),
+                dropped_message_count=0,
+                total_dropped_message_count=self._dropped_message_count,
+                read_files=tracks.read_files,
+                modified_files=tracks.modified_files,
+                first_kept_message_id=(
+                    request.messages[0].message_id if request.messages else None
+                ),
+                previous_compaction_entry_id=previous_entry_id,
+                summary_chars=len(self._summary_section or ""),
+                before_estimated_tokens=before_tokens,
+                after_estimated_tokens=after_tokens,
+                rolling=self._active_state is not None,
+                updated_messages=request.messages,
+                base_token_units=self._total_token_units(request.messages),
+                pruned_tool_result_count=self._pruned_tool_result_count,
+                pruned_chars=self._pruned_chars,
+            )
+            self._record_attempt(attempt)
+            return CompactionStepResult(
+                request=request, event_status="ok", attempt=attempt
+            )
+
         attempt = CompactionAttempt(
             trigger="overflow",
             outcome="error",
             started_at=started_at,
-            ended_at=started_at,
-            elapsed_ms=0.0,
+            ended_at=ended_at,
+            elapsed_ms=elapsed_ms,
             round_number=round_number,
             total_compacted_message_count=self._current_compacted_count(),
             kept_message_count=len(request.messages),
             total_dropped_message_count=self._dropped_message_count,
             read_files=tracks.read_files,
             modified_files=tracks.modified_files,
-            previous_compaction_entry_id=(
-                self._active_state.entry_id if self._active_state is not None else None
-            ),
+            previous_compaction_entry_id=previous_entry_id,
             summary_chars=len(self._summary_section or ""),
             before_estimated_tokens=before_tokens,
             after_estimated_tokens=before_tokens,
@@ -656,31 +784,21 @@ class ContextGovernor:
         if stop.is_set() or (
             terminal is not None and terminal.finish_reason == "interrupted"
         ):
-            attempt = CompactionAttempt(
+            attempt = self._build_cancelled_attempt(
                 trigger=trigger,
-                outcome="cancelled",
                 started_at=started_at,
                 ended_at=ended_at,
                 elapsed_ms=elapsed_ms,
                 round_number=round_number,
-                total_compacted_message_count=self._current_compacted_count(),
                 kept_message_count=len(request.messages),
-                total_dropped_message_count=self._dropped_message_count,
-                read_files=tracks.read_files,
-                modified_files=tracks.modified_files,
+                tracks=tracks,
                 first_kept_message_id=split.first_kept_message_id,
-                previous_compaction_entry_id=previous_entry_id,
-                summary_chars=len(self._summary_section or ""),
-                before_estimated_tokens=before_tokens,
-                after_estimated_tokens=before_tokens,
+                previous_entry_id=previous_entry_id,
+                before_tokens=before_tokens,
                 rolling=rolling,
-                rejected_reason="cancelled",
-                error_type="interrupted",
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                model=resolved_model,
-                pruned_tool_result_count=self._pruned_tool_result_count,
-                pruned_chars=self._pruned_chars,
+                resolved_model=resolved_model,
             )
             self._record_attempt(attempt)
             return CompactionStepResult(
@@ -839,34 +957,23 @@ class ContextGovernor:
             + new_summary_units
             + sum(estimate_message_token_units(msg) for msg in kept)
         )
-        self._refresh_pruned_stats(kept)
 
         if stop.is_set():
-            attempt = CompactionAttempt(
+            attempt = self._build_cancelled_attempt(
                 trigger=trigger,
-                outcome="cancelled",
                 started_at=started_at,
                 ended_at=ended_at,
                 elapsed_ms=elapsed_ms,
                 round_number=round_number,
-                total_compacted_message_count=self._current_compacted_count(),
                 kept_message_count=len(request.messages),
-                total_dropped_message_count=self._dropped_message_count,
-                read_files=tracks.read_files,
-                modified_files=tracks.modified_files,
+                tracks=tracks,
                 first_kept_message_id=split.first_kept_message_id,
-                previous_compaction_entry_id=previous_entry_id,
-                summary_chars=len(self._summary_section or ""),
-                before_estimated_tokens=before_tokens,
-                after_estimated_tokens=before_tokens,
+                previous_entry_id=previous_entry_id,
+                before_tokens=before_tokens,
                 rolling=rolling,
-                rejected_reason="cancelled",
-                error_type="interrupted",
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                model=resolved_model,
-                pruned_tool_result_count=self._pruned_tool_result_count,
-                pruned_chars=self._pruned_chars,
+                resolved_model=resolved_model,
             )
             self._record_attempt(attempt)
             return CompactionStepResult(
@@ -874,6 +981,8 @@ class ContextGovernor:
                 event_status="cancelled",
                 attempt=attempt,
             )
+
+        self._refresh_pruned_stats(kept)
 
         base_attempt = CompactionAttempt(
             trigger=trigger,

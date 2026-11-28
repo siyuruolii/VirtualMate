@@ -938,6 +938,26 @@ class TraceObserver:
             )
         )
 
+    def rebase_context_budget(
+        self, budget: ContextBudget, base_token_units: int = 0
+    ) -> None:
+        """在轮间裁剪或压缩后重置基线上下文预算并清零累计历史增量。"""
+        if self._base_context is not None:
+            self._base_context = replace(
+                self._base_context,
+                context_budget=budget,
+                base_token_units=base_token_units,
+            )
+        self._last_round_budget = budget
+        self._base_total_token_units = (
+            base_token_units
+            if base_token_units > 0
+            else budget.estimated_input_tokens * 4
+        )
+        self._extra_message_count = 0
+        self._extra_history_chars = 0
+        self._extra_token_units = 0
+
     def on_compaction(self, fact: CompactionRecorded) -> None:
         """记录 compaction 跨度，累计摘要用量并在上下文收缩时重置预算基准。"""
         self._expand_root_start(fact.started_at)
@@ -992,21 +1012,10 @@ class TraceObserver:
             )
 
         if fact.updated_context_budget is not None:
-            if self._base_context is not None:
-                self._base_context = replace(
-                    self._base_context,
-                    context_budget=fact.updated_context_budget,
-                    base_token_units=fact.updated_base_token_units,
-                )
-            self._last_round_budget = fact.updated_context_budget
-            self._base_total_token_units = (
-                fact.updated_base_token_units
-                if fact.updated_base_token_units > 0
-                else fact.updated_context_budget.estimated_input_tokens * 4
+            self.rebase_context_budget(
+                fact.updated_context_budget,
+                base_token_units=fact.updated_base_token_units,
             )
-            self._extra_message_count = 0
-            self._extra_history_chars = 0
-            self._extra_token_units = 0
 
         self._spans.append(
             TraceSpan(

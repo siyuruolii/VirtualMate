@@ -18,7 +18,7 @@ from virtualmate.messages import (
     message_text,
 )
 
-from .compaction import CompactionAttempt, ContextGovernor
+from .compaction import BudgetRebaseSnapshot, CompactionAttempt, ContextGovernor
 from .context import (
     CompactionPolicy,
     CompactionState,
@@ -109,6 +109,7 @@ async def run_turn(
     on_pruned: Callable[[tuple[str, ...], int], None] | None = None,
     on_persist_compaction: Callable[[CompactionAttempt], str | None] | None = None,
     on_compaction: Callable[[CompactionRecorded], None] | None = None,
+    on_context_budget_updated: Callable[[ContextBudget, int], None] | None = None,
 ) -> AsyncGenerator[AgentEvent]:
     """组装模型请求并托管两层上下文治理，可选发出边界事实并透传运行循环事件。"""
     run_id = run_id or uuid4().hex
@@ -134,34 +135,69 @@ async def run_turn(
     )
     memory_chars = sum(len(memory.text) for memory in memories)
 
+    def build_updated_budget(
+        updated_messages: Sequence[Message],
+        *,
+        base_token_units: int,
+        total_dropped_message_count: int,
+        total_compacted_message_count: int,
+        pruned_tool_result_count: int,
+        pruned_chars: int,
+        summary_chars: int,
+    ) -> ContextBudget:
+        """基于最新上下文消息列表与累计裁剪/摘要统计重算 ContextBudget。"""
+        messages_units = sum(
+            estimate_message_token_units(message) for message in updated_messages
+        )
+        effective_base_units = max(0, base_token_units - messages_units)
+        return build_context_budget(
+            instructions_chars=len(instructions),
+            memory_count=len(memories),
+            memory_chars=memory_chars,
+            messages=updated_messages,
+            tool_definition_count=len(permitted_definitions),
+            tool_definitions_chars=tool_definitions_chars,
+            base_token_units=effective_base_units,
+            compaction_applied=(
+                pruned_tool_result_count > 0
+                or total_compacted_message_count > 0
+                or total_dropped_message_count > 0
+            ),
+            dropped_message_count=total_dropped_message_count,
+            pruned_tool_result_count=pruned_tool_result_count,
+            pruned_chars=pruned_chars,
+            compacted_message_count=total_compacted_message_count,
+            summary_chars=summary_chars,
+        )
+
+    def handle_budget_rebased(snapshot: BudgetRebaseSnapshot) -> None:
+        """在轮间仅执行 Layer 1 裁剪时同步重算并下发最新上下文预算。"""
+        if on_context_budget_updated is None:
+            return
+        updated_budget = build_updated_budget(
+            snapshot.updated_messages,
+            base_token_units=snapshot.base_token_units,
+            total_dropped_message_count=snapshot.total_dropped_message_count,
+            total_compacted_message_count=snapshot.total_compacted_message_count,
+            pruned_tool_result_count=snapshot.pruned_tool_result_count,
+            pruned_chars=snapshot.pruned_chars,
+            summary_chars=snapshot.summary_chars,
+        )
+        on_context_budget_updated(updated_budget, snapshot.base_token_units)
+
     def handle_compaction_attempt(attempt: CompactionAttempt) -> None:
         """将压缩治理器产生的尝试事实翻译为只读 CompactionRecorded 边界事实。"""
         if on_compaction is None:
             return
         updated_budget: ContextBudget | None = None
         if attempt.updated_messages is not None:
-            messages_units = sum(
-                estimate_message_token_units(message)
-                for message in attempt.updated_messages
-            )
-            effective_base_units = max(0, attempt.base_token_units - messages_units)
-            updated_budget = build_context_budget(
-                instructions_chars=len(instructions),
-                memory_count=len(memories),
-                memory_chars=memory_chars,
-                messages=attempt.updated_messages,
-                tool_definition_count=len(permitted_definitions),
-                tool_definitions_chars=tool_definitions_chars,
-                base_token_units=effective_base_units,
-                compaction_applied=(
-                    attempt.pruned_tool_result_count > 0
-                    or attempt.total_compacted_message_count > 0
-                    or attempt.total_dropped_message_count > 0
-                ),
-                dropped_message_count=attempt.total_dropped_message_count,
+            updated_budget = build_updated_budget(
+                attempt.updated_messages,
+                base_token_units=attempt.base_token_units,
+                total_dropped_message_count=attempt.total_dropped_message_count,
+                total_compacted_message_count=attempt.total_compacted_message_count,
                 pruned_tool_result_count=attempt.pruned_tool_result_count,
                 pruned_chars=attempt.pruned_chars,
-                compacted_message_count=attempt.total_compacted_message_count,
                 summary_chars=attempt.summary_chars,
             )
         on_compaction(
@@ -207,6 +243,7 @@ async def run_turn(
         on_pruned=on_pruned,
         on_compaction=on_persist_compaction,
         on_compaction_recorded=handle_compaction_attempt,
+        on_budget_updated=handle_budget_rebased,
     )
     normalized = model_history(messages)
     initial = governor.prepare_initial_context(instructions, normalized)
@@ -321,6 +358,7 @@ async def run_observed_turn(
             initial_compaction=initial_compaction,
             on_context=observer.on_context,
             on_compaction=observer.on_compaction,
+            on_context_budget_updated=observer.rebase_context_budget,
         )
     ) as events:
         async for event in events:

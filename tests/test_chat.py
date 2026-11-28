@@ -1145,7 +1145,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     async with asyncio.timeout(5):
                         await ended.wait()
 
-                    # Turn 3 crosses high watermark (1400), pruning only tool A down below low watermark (850)
+                    # Turn 3 crosses high watermark (1400), pruning only tool A down below low watermark (1000)
                     ended.clear()
                     chat.start(
                         role.id,

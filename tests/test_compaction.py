@@ -33,6 +33,7 @@ from virtualmate.agent import (
     Tool,
     ToolResultPruningPolicy,
     TurnEndEvent,
+    run_observed_turn,
     run_turn,
 )
 from virtualmate.agent.provider_events import AssistantSnapshot
@@ -800,6 +801,182 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
         )
         assert isinstance(events_b[-1], AgentEndEvent)
         self.assertEqual(events_b[-1].status, "error")
+
+    async def test_overflow_l1_only_recovery_emits_compaction_span_and_rebases_budget(
+        self,
+    ) -> None:
+        class OverflowThenOkModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                if self.calls == 1:
+                    yield ProviderErrorEvent(error_kind="context_overflow")
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="已通过轮内 L1 裁剪恢复。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        # Single active turn with two tool batches: earlier batch (tr-1) can be pruned
+        # by forced L1 recovery, while relax_tail=True cannot drop the only active turn.
+        messages = (
+            _user("u-cur", "请连续核查两份文件"),
+            AssistantMessage(
+                message_id="a-c1",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="c-1", name="read", arguments={"path": "a.py"}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="tr-1",
+                tool_call_id="c-1",
+                name="read",
+                content=(TextContent(text="A" * 1600),),
+                is_error=False,
+            ),
+            AssistantMessage(
+                message_id="a-c2",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="c-2", name="read", arguments={"path": "b.py"}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="tr-2",
+                tool_call_id="c-2",
+                name="read",
+                content=(TextContent(text="B" * 1600),),
+                is_error=False,
+            ),
+        )
+        model = OverflowThenOkModel()
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            messages,
+            model=model,
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=50_000,
+                low_watermark_tokens=20_000,
+                min_result_chars=500,
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+        )
+
+        self.assertEqual(trace.status, "ok")
+        self.assertEqual(model.calls, 2)
+        compaction_spans = [s for s in trace.spans if s.operation == "compaction"]
+        self.assertEqual(len(compaction_spans), 1)
+        span = compaction_spans[0]
+        self.assertEqual(span.status, "ok")
+        self.assertEqual(span.attributes["trigger"], "overflow")
+        self.assertEqual(span.attributes["outcome"], "compacted")
+        self.assertEqual(span.attributes["newly_compacted_message_count"], 0)
+        after_tokens = span.attributes["after_estimated_tokens"]
+        before_tokens = span.attributes["before_estimated_tokens"]
+        assert isinstance(after_tokens, int)
+        assert isinstance(before_tokens, int)
+        self.assertLess(after_tokens, before_tokens)
+        assert trace.context_budget is not None
+        self.assertTrue(trace.context_budget.compaction_applied)
+        self.assertEqual(trace.context_budget.pruned_tool_result_count, 1)
+        self.assertGreater(trace.context_budget.pruned_chars, 0)
+        chat_spans = [s for s in trace.spans if s.operation == "chat"]
+        self.assertEqual(len(chat_spans), 2)
+        self.assertEqual(chat_spans[1].context_budget, trace.context_budget)
+
+    async def test_inter_round_l1_only_pruning_rebases_chat_and_root_trace_budget(
+        self,
+    ) -> None:
+        async def large_tool(
+            args: dict[str, JsonValue], _p: object, _s: object
+        ) -> ToolResult:
+            return ToolResult.from_text("L" * 4000, metadata={"path": "big.log"})
+
+        tool = Tool(
+            definition=ToolDefinition(
+                name="read",
+                description="读日志",
+                parameters={"type": "object", "properties": {}},
+            ),
+            execute=large_tool,
+        )
+
+        class TwoRoundModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                if self.calls == 1:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="c-round1",
+                            name="read",
+                            arguments={},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="完成汇总。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        t1_user, t1_call, t1_result, t1_reply = _tool_turn("1", tool_text="H" * 1600)
+        trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (t1_user, t1_call, t1_result, t1_reply, _user("u-cur", "再读一份日志")),
+            model=TwoRoundModel(),
+            tools=(tool,),
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=1_200,
+                low_watermark_tokens=1_000,
+                min_result_chars=500,
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=2,
+                min_prefix_tokens=5_000,
+            ),
+        )
+
+        self.assertEqual(trace.status, "ok")
+        self.assertEqual([s for s in trace.spans if s.operation == "compaction"], [])
+        chat_spans = [s for s in trace.spans if s.operation == "chat"]
+        self.assertEqual(len(chat_spans), 2)
+        assert chat_spans[0].context_budget is not None
+        assert chat_spans[1].context_budget is not None
+        self.assertFalse(chat_spans[0].context_budget.compaction_applied)
+        self.assertEqual(chat_spans[0].context_budget.pruned_tool_result_count, 0)
+        self.assertTrue(chat_spans[1].context_budget.compaction_applied)
+        self.assertEqual(chat_spans[1].context_budget.pruned_tool_result_count, 1)
+        self.assertGreater(chat_spans[1].context_budget.pruned_chars, 0)
+        self.assertEqual(trace.context_budget, chat_spans[1].context_budget)
+        root_span = trace.spans[0]
+        self.assertEqual(root_span.operation, "invoke_agent")
+        self.assertEqual(root_span.context_budget, chat_spans[1].context_budget)
 
 
 if __name__ == "__main__":
