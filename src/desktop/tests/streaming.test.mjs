@@ -168,7 +168,13 @@ test(
       const first = await model.accept();
       assert.deepEqual(
         first.request.tools.map((tool) => tool.name),
-        ["get_local_time"],
+        [
+          "get_local_time",
+          "save_memory",
+          "archive_memory",
+          "search_memories",
+          "search_history",
+        ],
       );
       first.start();
       first.tool("clock");

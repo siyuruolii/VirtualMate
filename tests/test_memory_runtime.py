@@ -55,7 +55,12 @@ from virtualmate.agent.memory import HistoryReader, MemoryStore
 from virtualmate.agent.permission import permits_tool
 from virtualmate.agent.provider_events import AssistantSnapshot
 from virtualmate.agent.tool_execution import execute_tool
-from virtualmate.application import Chat, ChatUpdate
+from virtualmate.application import (
+    Chat,
+    ChatUpdate,
+    MemoryConsolidationOutcome,
+    RoleMemoryLifecycle,
+)
 from virtualmate.conversations import Conversations
 from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.messages import (
@@ -1208,3 +1213,283 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(c_span.payload)
         self.assertEqual(c_span.attributes["merged_source_count"], 3)
         self.assertEqual(c_span.attributes["written_memory_ids"], ["m_new00001"])
+
+    async def test_chat_close_hooks_consolidation_trace_and_overflow_compaction_consolidation(
+        self,
+    ) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "v5.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            memories_repo = RoleMemories(connection)
+            role = roles.create("小岚", "温和")
+
+            # Seed 31 active memories so Pre-Compaction Flush triggers overflow consolidation (> 30)
+            seeded = []
+            for idx in range(31):
+                seeded.append(
+                    memories_repo.add(
+                        role.id,
+                        f"测试偏好条目{idx:02d}",
+                        category="preference",
+                        keywords=["日常", f"标签{idx}"],
+                    )
+                )
+            pinned_mem = memories_repo.set_pinned(role.id, seeded[0].id, True)
+            untouched_mem = seeded[30]
+
+            conv = conversations.for_role(role.id)
+            for idx in range(3):
+                conversations.append(
+                    conv.id,
+                    UserMessage(
+                        message_id=f"u-ov-{idx}",
+                        content=(TextContent(text=f"第{idx}轮长文本 " + ("甲" * 180)),),
+                    ),
+                )
+                conversations.append(
+                    conv.id,
+                    AssistantMessage(
+                        message_id=f"a-ov-{idx}",
+                        content=(TextContent(text=f"第{idx}轮长回复 " + ("乙" * 180)),),
+                        finish_reason="stop",
+                    ),
+                )
+
+            consolidation_started = asyncio.Event()
+            consolidation_phase = "ok"
+
+            class OverflowConsolidationModel(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    yield ProviderResponseStartEvent(model="fixture-overflow-cons")
+                    if "长期记忆提取器" in request.instructions:
+                        yield ProviderTextDeltaEvent(delta='{"operations": []}')
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=20, output_tokens=5)
+                            ),
+                        )
+                        return
+                    if "记忆整理助手" in request.instructions:
+                        consolidation_started.set()
+                        if consolidation_phase == "error":
+                            yield ProviderErrorEvent(
+                                message="consolidation upstream error"
+                            )
+                            return
+                        if consolidation_phase == "breaker":
+                            # Attempt to archive >50% -> tripped with zero writes
+                            archive_ids = [m.id for m in seeded[1:20]]
+                            yield ProviderTextDeltaEvent(
+                                delta=json.dumps(
+                                    {
+                                        "merges": [],
+                                        "archives": [
+                                            {"memory_id": mid} for mid in archive_ids
+                                        ],
+                                    }
+                                )
+                            )
+                            yield ProviderResponseEndEvent(
+                                finish_reason="stop",
+                                message=AssistantSnapshot(
+                                    usage=Usage(input_tokens=30, output_tokens=10)
+                                ),
+                            )
+                            return
+                        user_prompt = message_text(request.messages[0])
+                        if pinned_mem.id not in user_prompt:
+                            yield ProviderTextDeltaEvent(
+                                delta='{"merges": [], "archives": []}'
+                            )
+                            yield ProviderResponseEndEvent(
+                                finish_reason="stop",
+                                message=AssistantSnapshot(
+                                    usage=Usage(input_tokens=15, output_tokens=5)
+                                ),
+                            )
+                            return
+                        yield ProviderTextDeltaEvent(
+                            delta=json.dumps(
+                                {
+                                    "merges": [
+                                        {
+                                            "replaces_ids": [
+                                                pinned_mem.id,
+                                                seeded[1].id,
+                                            ],
+                                            "text": "合并后的置顶偏好条目",
+                                            "category": "preference",
+                                            "keywords": ["合并", "日常"],
+                                            "pinned": False,
+                                        }
+                                    ],
+                                    "archives": [{"memory_id": seeded[2].id}],
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=35, output_tokens=12)
+                            ),
+                        )
+                        return
+                    if "纪要整理者" in request.instructions:
+                        yield ProviderTextDeltaEvent(
+                            delta="### 关键事实与用户决策\n- 压缩摘要完成"
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=40, output_tokens=15)
+                            ),
+                        )
+                        return
+                    yield ProviderTextDeltaEvent(delta="主回复完成。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=50, output_tokens=10)
+                        ),
+                    )
+
+            sink = RecordingTraceSink()
+            updates: list[ChatUpdate] = []
+            run_done = asyncio.Event()
+
+            def on_update(update: ChatUpdate) -> None:
+                updates.append(update)
+                if update.outcome is not None:
+                    run_done.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories_repo,
+                OverflowConsolidationModel(),
+                sink,
+                on_update,
+                compaction_policy=CompactionPolicy(
+                    trigger_tokens=450,
+                    keep_recent_tokens=40,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=120,
+                    min_gain_ratio=0.10,
+                ),
+            )
+
+            # 1) Compaction overflow consolidation (>30) runs with 4 guardrails & zero-content trace
+            chat.start(role.id, text="继续讨论")
+            async with asyncio.timeout(5):
+                await run_done.wait()
+            self.assertEqual(len(sink.traces), 1)
+            t1 = sink.traces[0]
+            self.assertEqual(t1.status, "ok")
+            cons_spans = [s for s in t1.spans if s.operation == "memory_consolidation"]
+            self.assertEqual(len(cons_spans), 1)
+            self.assertEqual(cons_spans[0].status, "ok")
+            self.assertEqual(cons_spans[0].attributes["trigger"], "compaction")
+            self.assertEqual(cons_spans[0].attributes["merged_source_count"], 2)
+            self.assertIsNone(cons_spans[0].payload)
+            active_now = memories_repo.list_for_role(role.id, status="active")
+            self.assertEqual(len(active_now), 29)
+            self.assertIn(untouched_mem, active_now)
+            merged_row = next(
+                item for item in active_now if item.text == "合并后的置顶偏好条目"
+            )
+            self.assertTrue(merged_row.pinned)
+            self.assertNotIn("合并后的置顶偏好条目", t1.model_dump_json())
+
+            # 2) Failed consolidation during compaction never blocks compaction or reply
+            role_err = roles.create("阿衡", "冷静")
+            for idx in range(31):
+                memories_repo.add(role_err.id, f"阿衡记忆{idx:02d}")
+            conv_err = conversations.for_role(role_err.id)
+            for idx in range(3):
+                conversations.append(
+                    conv_err.id,
+                    UserMessage(
+                        message_id=f"ue-{idx}",
+                        content=(TextContent(text=f"长问{idx} " + ("丙" * 180)),),
+                    ),
+                )
+                conversations.append(
+                    conv_err.id,
+                    AssistantMessage(
+                        message_id=f"ae-{idx}",
+                        content=(TextContent(text=f"长答{idx} " + ("丁" * 180)),),
+                        finish_reason="stop",
+                    ),
+                )
+            consolidation_phase = "error"
+            run_done.clear()
+            chat.start(role_err.id, text="继续")
+            async with asyncio.timeout(5):
+                await run_done.wait()
+            t_err = sink.traces[-1]
+            self.assertEqual(t_err.status, "ok")
+            err_cons_span = next(
+                s for s in t_err.spans if s.operation == "memory_consolidation"
+            )
+            self.assertEqual(err_cons_span.status, "error")
+            self.assertEqual(len(memories_repo.list_for_role(role_err.id)), 31)
+
+            # 3) Chat.close() stops and awaits registered RoleMemoryLifecycle.close()
+            slow_entered = asyncio.Event()
+
+            class HangingConsolidationModel(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    yield ProviderResponseStartEvent(model="fixture")
+                    slow_entered.set()
+                    while True:
+                        await asyncio.sleep(0.05)
+
+            lifecycle_updates: list[tuple[MemoryConsolidationOutcome, bool]] = []
+
+            def on_lifecycle_consolidation(
+                out: MemoryConsolidationOutcome, chg: bool
+            ) -> None:
+                lifecycle_updates.append((out, chg))
+                chat.emit_memory_update(
+                    out.role_id, memories_changed=chg, consolidation=out
+                )
+
+            lifecycle = RoleMemoryLifecycle(
+                roles,
+                memories_repo,
+                chat,
+                model=HangingConsolidationModel(),
+                on_run_started=chat.register_external_run,
+                on_run_finished=chat.unregister_external_run,
+                on_consolidation=on_lifecycle_consolidation,
+                on_consolidation_trace=chat.record_consolidation_trace,
+            )
+            chat.register_close_hook(lifecycle.close)
+            run_id_manual = lifecycle.start_consolidation(role.id)
+            async with asyncio.timeout(5):
+                await slow_entered.wait()
+            self.assertTrue(chat.has_active_run(role.id))
+            await chat.close()
+            self.assertFalse(chat.has_active_run(role.id))
+            self.assertEqual(len(lifecycle_updates), 1)
+            self.assertEqual(lifecycle_updates[0][0].status, "cancelled")
+            self.assertTrue(
+                any(
+                    u.consolidation is not None
+                    and u.consolidation.run_id == run_id_manual
+                    for u in updates
+                )
+            )
+            cons_trace = next(tr for tr in sink.traces if tr.run_id == run_id_manual)
+            self.assertEqual(cons_trace.trigger, "consolidate")
+            self.assertEqual(cons_trace.status, "cancelled")
+            self.assertFalse(cons_trace.content_captured)

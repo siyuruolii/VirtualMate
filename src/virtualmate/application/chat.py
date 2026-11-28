@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -23,7 +23,11 @@ from virtualmate.agent import (
     CompactionState,
     ConsolidationApplyResult,
     ConsolidationArchiveRequest,
+    ConsolidationMemoryItem,
+    ConsolidationMemoryStore,
     ConsolidationMergeRequest,
+    ConsolidationPlanPayload,
+    ConsolidationStepOutcome,
     ContextPrepared,
     CoreMemoryPolicy,
     ErrorType,
@@ -31,6 +35,7 @@ from virtualmate.agent import (
     HistorySearchItem,
     Memory,
     MemoryCategory,
+    MemoryConsolidationRecorded,
     MemoryFlushRecorded,
     MemorySaveResult,
     MemorySearchItem,
@@ -53,6 +58,7 @@ from virtualmate.agent import (
     TurnEndEvent,
     TurnStartEvent,
     memory_tools,
+    run_memory_consolidation,
     run_turn,
     select_core_memories,
 )
@@ -81,6 +87,8 @@ from virtualmate.role_memory import (
 )
 from virtualmate.roles import Roles
 
+from .memories import MemoryConsolidationOutcome
+
 type Recovery = Literal["continue", "retry"]
 
 
@@ -97,7 +105,7 @@ class ChatOutcome(BaseModel):
 
 
 class ChatUpdate(BaseModel):
-    """封装单次增量推送给桌面端或订阅方的事件、消息、终态或记忆变更通知。"""
+    """封装单次增量推送给桌面端或订阅方的事件、消息、终态或记忆与整理变更通知。"""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
@@ -107,6 +115,7 @@ class ChatUpdate(BaseModel):
     entry: MessageEntry | None = None
     outcome: ChatOutcome | None = None
     memories_changed: bool = False
+    consolidation: MemoryConsolidationOutcome | None = None
 
 
 class ChatHistory(BaseModel):
@@ -317,6 +326,20 @@ def _fan_out_memory_flush(
             pass
 
 
+def _fan_out_memory_consolidation(
+    primary: TraceObserver,
+    extras: tuple[RunObserver, ...],
+    fact: MemoryConsolidationRecorded,
+) -> None:
+    """将记忆整理边界事实先交付主轨迹观察者，再隔离转发给额外订阅者。"""
+    primary.on_memory_consolidation(fact)
+    for observer in extras:
+        try:
+            observer.on_memory_consolidation(fact)
+        except Exception:
+            pass
+
+
 def _to_agent_memory(memory: RoleMemory) -> Memory:
     """将角色记忆领域模型投影为与持久化无关的 Agent 只读记忆结构。"""
     return Memory(
@@ -505,6 +528,65 @@ class _RoleMemoryStoreAdapter(MemoryStore):
         )
 
 
+class _OverflowConsolidationAdapter(ConsolidationMemoryStore):
+    """将 MemoryStore 适配为主动压缩超阈值低频联动整理使用的 ConsolidationMemoryStore。"""
+
+    def __init__(self, store: MemoryStore) -> None:
+        """绑定当前角色封闭的 MemoryStore。"""
+        self._store = store
+
+    def list_active(self) -> Sequence[ConsolidationMemoryItem]:
+        """读取全部活跃记忆并转换为整理快照。"""
+        return tuple(
+            ConsolidationMemoryItem(
+                id=item.id,
+                category=item.category,
+                text=item.text,
+                keywords=item.keywords,
+                pinned=item.pinned,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+                expires_at=item.expires_at,
+            )
+            for item in self._store.list_active()
+        )
+
+    def apply_consolidation(
+        self, plan: ConsolidationPlanPayload, *, today_local: str
+    ) -> ConsolidationStepOutcome:
+        """委托底层 MemoryStore 在单事务内校验 4 条硬护栏并提交增量整理计划。"""
+        del today_local
+        applied = self._store.apply_consolidation(
+            merges=tuple(
+                ConsolidationMergeRequest(
+                    replaces_ids=op.replaces_ids,
+                    text=op.text,
+                    category=op.category,
+                    keywords=op.keywords,
+                    pinned=op.pinned,
+                    expires_at=op.expires_at,
+                    ttl_days=op.ttl_days,
+                )
+                for op in plan.merges
+            ),
+            archives=tuple(
+                ConsolidationArchiveRequest(memory_id=op.memory_id)
+                for op in plan.archives
+            ),
+        )
+        return ConsolidationStepOutcome(
+            status="error" if applied.circuit_breaker_tripped else "ok",
+            merged_source_count=applied.merged_source_count,
+            created_count=applied.created_count,
+            archived_count=applied.archived_count,
+            created_ids=applied.created_ids,
+            archived_ids=applied.archived_ids,
+            circuit_breaker_tripped=applied.circuit_breaker_tripped,
+            message=applied.warning,
+            error_type="validation_error" if applied.circuit_breaker_tripped else None,
+        )
+
+
 class _RoleHistoryReaderAdapter(HistoryReader):
     """按当前角色隔离的历史对话 FTS5 只读检索适配器。"""
 
@@ -589,6 +671,7 @@ class Chat:
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
+        self._close_hooks: list[Callable[[], Awaitable[None]]] = []
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
 
@@ -620,10 +703,40 @@ class Chat:
             self.external_runs.pop(role_id, None)
 
     def emit_memory_update(
-        self, role_id: str, *, memories_changed: bool = True
+        self,
+        role_id: str,
+        *,
+        memories_changed: bool = True,
+        consolidation: MemoryConsolidationOutcome | None = None,
     ) -> None:
-        """向订阅方广播指定角色的记忆变更增量通知。"""
-        self.notify(role_id, None, memories_changed=memories_changed)
+        """向订阅方广播指定角色的记忆变更或整理结果增量通知。"""
+        self.notify(
+            role_id,
+            None,
+            memories_changed=memories_changed,
+            consolidation=consolidation,
+        )
+
+    def register_close_hook(self, hook: Callable[[], Awaitable[None]]) -> None:
+        """注册在 Chat.close() 退出阶段需一并停止并等待收敛的外部异步清理回调。"""
+        self._close_hooks.append(hook)
+
+    def record_consolidation_trace(
+        self, role_id: str, fact: MemoryConsolidationRecorded
+    ) -> str | None:
+        """将独立记忆整理运行组装为 trigger='consolidate' 的零正文 RunTrace 并写入 TraceSink。"""
+        observer = TraceObserver(
+            fact.run_id,
+            role_id=role_id,
+            trigger="consolidate",
+            capture=self.capture,
+        )
+        extra_observers = self._build_extra_observers(
+            fact.run_id, role_id, "consolidate"
+        )
+        _fan_out_memory_consolidation(observer, extra_observers, fact)
+        trace = observer.finalize(fact.outcome, error_type=fact.error_type)
+        return self.record(trace)
 
     def clear_role_state(self, role_id: str) -> None:
         """清理已删除角色在当前进程内缓存的恢复状态与外部运行标记。"""
@@ -837,11 +950,14 @@ class Chat:
                 return
 
     async def close(self) -> None:
-        """通知所有活动运行停止，并等待任务处理完已接收内容。"""
+        """通知所有活动聊天运行与已注册外部任务停止，并等待任务处理完已接收内容。"""
         runs = tuple(self.active.values())
         for run in runs:
             run.stop.set()
         await asyncio.gather(*(run.task for run in runs))
+        hooks = tuple(self._close_hooks)
+        if hooks:
+            await asyncio.gather(*(hook() for hook in hooks), return_exceptions=True)
 
     async def drive(
         self,
@@ -1020,6 +1136,68 @@ class Chat:
             """向主观察者与额外订阅者扇出零正文记忆冲刷边界事实。"""
             _fan_out_memory_flush(observer, extra_observers, fact)
 
+        async def handle_overflow_consolidation(
+            mem_store: MemoryStore,
+            consolidation_model: Model,
+            turn_stop: asyncio.Event,
+            resolved_today: str,
+        ) -> None:
+            """在主动压缩冲刷后活跃记忆严重超标时执行低频增量整理并记录零正文轨迹。"""
+            cons_started_at = _utc_now_iso()
+            cons_started_perf = perf_counter()
+            try:
+                step = await run_memory_consolidation(
+                    consolidation_model,
+                    turn_stop,
+                    store=_OverflowConsolidationAdapter(mem_store),
+                    today_local=resolved_today,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                cons_elapsed_ms = max(
+                    0.0, (perf_counter() - cons_started_perf) * 1000.0
+                )
+                _fan_out_memory_consolidation(
+                    observer,
+                    extra_observers,
+                    MemoryConsolidationRecorded(
+                        run_id=run_id,
+                        trigger="compaction",
+                        outcome="error",
+                        started_at=cons_started_at,
+                        ended_at=_advance_utc_iso(cons_started_at, cons_elapsed_ms),
+                        elapsed_ms=cons_elapsed_ms,
+                        round_number=current_round,
+                        error_type="unexpected_error",
+                    ),
+                )
+                return
+            cons_elapsed_ms = max(0.0, (perf_counter() - cons_started_perf) * 1000.0)
+            written_ids = tuple(dict.fromkeys((*step.created_ids, *step.archived_ids)))
+            _fan_out_memory_consolidation(
+                observer,
+                extra_observers,
+                MemoryConsolidationRecorded(
+                    run_id=run_id,
+                    trigger="compaction",
+                    outcome=step.status,
+                    started_at=cons_started_at,
+                    ended_at=_advance_utc_iso(cons_started_at, cons_elapsed_ms),
+                    elapsed_ms=cons_elapsed_ms,
+                    round_number=current_round,
+                    merged_source_count=step.merged_source_count,
+                    created_count=step.created_count,
+                    archived_count=step.archived_count,
+                    circuit_breaker_tripped=step.circuit_breaker_tripped,
+                    written_memory_ids=written_ids,
+                    error_type=step.error_type,
+                    model=step.model,
+                    input_tokens=step.input_tokens,
+                    output_tokens=step.output_tokens,
+                ),
+            )
+
         try:
             try:
                 async with aclosing(
@@ -1048,6 +1226,7 @@ class Chat:
                         on_persist_compaction=persist_compaction,
                         on_compaction=handle_compaction,
                         on_memory_flush=handle_memory_flush,
+                        on_overflow_consolidation=handle_overflow_consolidation,
                         on_context_budget_updated=observer.rebase_context_budget,
                     )
                 ) as stream:
@@ -1221,6 +1400,7 @@ class Chat:
         entry: MessageEntry | None = None,
         outcome: ChatOutcome | None = None,
         memories_changed: bool = False,
+        consolidation: MemoryConsolidationOutcome | None = None,
     ) -> None:
         """为事件分配全局递增序号，隔离通知消费方的异常。"""
         self.sequence += 1
@@ -1233,6 +1413,7 @@ class Chat:
                     entry=entry,
                     outcome=outcome,
                     memories_changed=memories_changed,
+                    consolidation=consolidation,
                 )
             )
         except Exception:

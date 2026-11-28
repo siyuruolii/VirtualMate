@@ -40,7 +40,6 @@ from .protocol import (
     AddMemory,
     CreateRole,
     DeleteMemory,
-    DesktopChatUpdate,
     Failure,
     ForRole,
     KeepAvatar,
@@ -202,17 +201,11 @@ async def serve(
             def emit_consolidation(
                 outcome: MemoryConsolidationOutcome, memories_changed: bool
             ) -> None:
-                """分配全局递增通知序号并向桌面端推送记忆整理结果与刷新标记。"""
-                chat.sequence += 1
-                write(
-                    Notification(
-                        update=DesktopChatUpdate(
-                            role_id=outcome.role_id,
-                            sequence=chat.sequence,
-                            memories_changed=memories_changed,
-                            consolidation=outcome,
-                        )
-                    )
+                """复用 Chat 通知通道向桌面端推送记忆整理结果与刷新标记。"""
+                chat.emit_memory_update(
+                    outcome.role_id,
+                    memories_changed=memories_changed,
+                    consolidation=outcome,
                 )
 
             memory_lifecycle = RoleMemoryLifecycle(
@@ -220,8 +213,12 @@ async def serve(
                 memories,
                 chat,
                 model=model,
+                on_run_started=chat.register_external_run,
+                on_run_finished=chat.unregister_external_run,
                 on_consolidation=emit_consolidation,
+                on_consolidation_trace=chat.record_consolidation_trace,
             )
+            chat.register_close_hook(memory_lifecycle.close)
             role_lifecycle = RoleLifecycle(
                 roles,
                 _CombinedRoleRunGuard(chat, memory_lifecycle),
@@ -385,7 +382,6 @@ async def serve(
                         )
                     write(response)
             finally:
-                await memory_lifecycle.close()
                 await chat.close()
         finally:
             if trace_conn is not None:

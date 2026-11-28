@@ -4,12 +4,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from virtualmate.agent import AgentEvent
 from virtualmate.application import (
     ChatHistory,
-    ChatOutcome,
     ChatUpdate,
-    MemoryConsolidationOutcome,
 )
 from virtualmate.conversations import MessageEntry
 from virtualmate.messages import UserText
@@ -207,19 +204,7 @@ class Failure(Params):
     error: str
 
 
-class DesktopChatUpdate(Params):
-    """承载聊天流事件或记忆整理终态与自动刷新标志的桌面推送载荷。"""
-
-    role_id: str
-    sequence: int
-    event: AgentEvent | None = None
-    entry: MessageEntry | None = None
-    outcome: ChatOutcome | None = None
-    memories_changed: bool = False
-    consolidation: MemoryConsolidationOutcome | None = None
-
-
 class Notification(Params):
     """桌面后端主动向渲染器推送的异步通知包络。"""
 
-    update: ChatUpdate | DesktopChatUpdate
+    update: ChatUpdate

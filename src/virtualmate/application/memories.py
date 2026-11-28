@@ -3,7 +3,8 @@
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from typing import Annotated, Final, Literal
 from uuid import uuid4
 
@@ -14,6 +15,8 @@ from virtualmate.agent import (
     ConsolidationMemoryStore,
     ConsolidationPlanPayload,
     ConsolidationStepOutcome,
+    ErrorType,
+    MemoryConsolidationRecorded,
     Model,
     run_memory_consolidation,
 )
@@ -32,6 +35,20 @@ from virtualmate.roles import Roles
 from .roles import RoleRunGuard
 
 _UNSET: Final[object] = object()
+_UTC_TIMESTAMP_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def _utc_now_iso() -> str:
+    """返回当前 UTC 时间的固定宽度 ISO-8601 字符串。"""
+    return datetime.now(UTC).strftime(_UTC_TIMESTAMP_FORMAT)
+
+
+def _advance_utc_iso(started_at: str, elapsed_ms: float) -> str:
+    """按起点时间与非负耗时推算结束时间戳，保证结束时间不早于起点。"""
+    start_dt = datetime.strptime(started_at, _UTC_TIMESTAMP_FORMAT).replace(tzinfo=UTC)
+    return (start_dt + timedelta(milliseconds=max(0.0, elapsed_ms))).strftime(
+        _UTC_TIMESTAMP_FORMAT
+    )
 
 
 class MemoryConsolidationOutcome(BaseModel):
@@ -142,8 +159,10 @@ class RoleMemoryLifecycle:
         on_run_finished: Callable[[str, str], None] | None = None,
         on_consolidation: Callable[[MemoryConsolidationOutcome, bool], None]
         | None = None,
+        on_consolidation_trace: Callable[[str, MemoryConsolidationRecorded], object]
+        | None = None,
     ) -> None:
-        """接收仓储、运行守卫以及可选模型、外部运行登记与整理完成通知回调。"""
+        """接收仓储、运行守卫以及可选模型、外部运行登记、轨迹与整理完成通知回调。"""
         self.roles = roles
         self.memories = memories
         self.runs = runs
@@ -151,6 +170,7 @@ class RoleMemoryLifecycle:
         self._on_run_started = on_run_started
         self._on_run_finished = on_run_finished
         self._on_consolidation = on_consolidation
+        self._on_consolidation_trace = on_consolidation_trace
         self._active_by_role: dict[str, _ActiveConsolidation] = {}
         self._active_by_run_id: dict[str, _ActiveConsolidation] = {}
 
@@ -337,9 +357,12 @@ class RoleMemoryLifecycle:
     async def _drive_consolidation(
         self, role_id: str, run_id: str, stop: asyncio.Event, model: Model
     ) -> None:
-        """执行单角色异步整理并在释放运行锁后向外推送整理终态与刷新标记。"""
+        """执行单角色异步整理，释放运行锁后记录零正文轨迹并推送终态与刷新标记。"""
         store = _RoleConsolidationStore(self.memories, role_id)
+        started_at = _utc_now_iso()
+        started_perf = perf_counter()
         outcome: MemoryConsolidationOutcome
+        trace_fact: MemoryConsolidationRecorded
         memories_changed = False
         try:
             step = await run_memory_consolidation(
@@ -348,6 +371,8 @@ class RoleMemoryLifecycle:
                 store=store,
                 today_local=datetime.now().date().isoformat(),
             )
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            ended_at = _advance_utc_iso(started_at, elapsed_ms)
             memories_changed = (
                 step.status == "ok"
                 and not step.circuit_breaker_tripped
@@ -363,19 +388,60 @@ class RoleMemoryLifecycle:
                 circuit_breaker_tripped=step.circuit_breaker_tripped,
                 message=step.message,
             )
+            written_ids = tuple(dict.fromkeys((*step.created_ids, *step.archived_ids)))
+            trace_error: ErrorType | None = step.error_type
+            trace_fact = MemoryConsolidationRecorded(
+                run_id=run_id,
+                trigger="manual",
+                outcome=step.status,
+                started_at=started_at,
+                ended_at=ended_at,
+                elapsed_ms=elapsed_ms,
+                merged_source_count=step.merged_source_count,
+                created_count=step.created_count,
+                archived_count=step.archived_count,
+                circuit_breaker_tripped=step.circuit_breaker_tripped,
+                written_memory_ids=written_ids,
+                error_type=trace_error,
+                model=step.model,
+                input_tokens=step.input_tokens,
+                output_tokens=step.output_tokens,
+            )
         except asyncio.CancelledError:
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            ended_at = _advance_utc_iso(started_at, elapsed_ms)
             outcome = MemoryConsolidationOutcome(
                 run_id=run_id,
                 role_id=role_id,
                 status="cancelled",
                 message="记忆整理已取消，未写入任何变更。",
             )
+            trace_fact = MemoryConsolidationRecorded(
+                run_id=run_id,
+                trigger="manual",
+                outcome="cancelled",
+                started_at=started_at,
+                ended_at=ended_at,
+                elapsed_ms=elapsed_ms,
+                error_type="interrupted",
+            )
         except Exception:
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            ended_at = _advance_utc_iso(started_at, elapsed_ms)
             outcome = MemoryConsolidationOutcome(
                 run_id=run_id,
                 role_id=role_id,
                 status="error",
                 message="记忆整理执行失败，未写入任何变更。",
+            )
+            trace_fact = MemoryConsolidationRecorded(
+                run_id=run_id,
+                trigger="manual",
+                outcome="error",
+                started_at=started_at,
+                ended_at=ended_at,
+                elapsed_ms=elapsed_ms,
+                error_type="unexpected_error",
             )
         finally:
             self._active_by_role.pop(role_id, None)
@@ -385,6 +451,12 @@ class RoleMemoryLifecycle:
                     self._on_run_finished(role_id, run_id)
                 except Exception:
                     pass
+
+        if self._on_consolidation_trace is not None:
+            try:
+                self._on_consolidation_trace(role_id, trace_fact)
+            except Exception:
+                pass
 
         if self._on_consolidation is not None:
             try:

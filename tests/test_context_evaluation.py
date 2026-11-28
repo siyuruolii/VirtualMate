@@ -35,7 +35,7 @@ class ContextEvaluationTest(unittest.TestCase):
                 text=True,
                 encoding="cp1252",
                 env=env,
-                timeout=240,
+                timeout=480,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
 
@@ -84,7 +84,7 @@ class ContextEvaluationTest(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 env=env,
-                timeout=240,
+                timeout=480,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
 

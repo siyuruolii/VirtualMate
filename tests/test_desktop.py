@@ -870,7 +870,7 @@ class DesktopTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             # 1) Compaction flow over desktop subprocess with VIRTUALMATE_MODEL_CONTEXT_WINDOW=4000
             # (L1 high=2000, L2 trigger=3000, keep_recent=1000, min_prefix=1000)
-            turns = (
+            turns = [
                 ScriptedTurn(model="fixture", text_deltas=("答1 " + ("甲" * 500),)),
                 ScriptedTurn(model="fixture", text_deltas=("答2 " + ("乙" * 500),)),
                 ScriptedTurn(model="fixture", text_deltas=("答3 " + ("丙" * 300),)),
@@ -881,8 +881,21 @@ class DesktopTest(unittest.TestCase):
                 ),
                 ScriptedTurn(model="fixture", text_deltas=("压缩后答5",)),
                 ScriptedTurn(model="fixture", text_deltas=("重启后答6",)),
-            )
-            with ControlledFixtureServer(turns) as server:
+            ]
+
+            def on_compaction_flow_request(
+                _index: int, payload: dict[str, Any]
+            ) -> ScriptedTurn:
+                instructions = str(payload.get("instructions", ""))
+                if "长期记忆提取器" in instructions:
+                    return ScriptedTurn(
+                        model="fixture", text_deltas=('{"operations": []}',)
+                    )
+                return turns.pop(0)
+
+            with ControlledFixtureServer(
+                on_request=on_compaction_flow_request
+            ) as server:
                 env_overrides = {
                     "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
                     "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "4000",
@@ -1029,6 +1042,25 @@ class DesktopTest(unittest.TestCase):
 
             def serve_cancel_compaction() -> None:
                 try:
+                    # First handle Pre-Compaction Flush request before compaction summary
+                    flush_conn, _ = cancel_server.accept()
+                    with flush_conn:
+                        fr = flush_conn.makefile("r", encoding="utf-8")
+                        fw = flush_conn.makefile("w", encoding="utf-8")
+                        flush_req = json.loads(fr.readline())
+                        assert "长期记忆提取器" in flush_req["instructions"]
+                        for ev in (
+                            {"type": "response_start", "model": "fixture"},
+                            {"type": "text_delta", "delta": '{"operations": []}'},
+                            {
+                                "type": "response_end",
+                                "message": {},
+                                "finish_reason": "stop",
+                            },
+                        ):
+                            fw.write(json.dumps(ev) + "\n")
+                        fw.flush()
+
                     conn, _ = cancel_server.accept()
                     with conn:
                         reader = conn.makefile("r", encoding="utf-8")
@@ -1639,3 +1671,31 @@ class DesktopTest(unittest.TestCase):
                 server.close()
                 thread.join(timeout=5)
             self.assertEqual(server_errors, [])
+
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                runs = TraceStore(trace_conn).list_runs(role_id=role_id)
+                by_run = {run.run_id: run for run in runs}
+                self.assertEqual(
+                    {run_1, run_2, run_3},
+                    {run.run_id for run in runs if run.trigger == "consolidate"},
+                )
+                self.assertEqual(by_run[run_1].status, "cancelled")
+                self.assertEqual(by_run[run_2].status, "ok")
+                self.assertEqual(
+                    (by_run[run_2].input_tokens, by_run[run_2].output_tokens), (15, 8)
+                )
+                self.assertEqual(by_run[run_3].status, "error")
+                for rid in (run_1, run_2, run_3):
+                    trace = by_run[rid]
+                    self.assertFalse(trace.content_captured)
+                    self.assertEqual(
+                        [s.operation for s in trace.spans],
+                        ["invoke_agent", "memory_consolidation"],
+                    )
+                    self.assertTrue(all(s.payload is None for s in trace.spans))
+                    dumped = trace.model_dump_json()
+                    for secret in ("黑咖啡", "不加糖", "海淀", "饮品"):
+                        self.assertNotIn(secret, dumped)
+            finally:
+                close_traces(trace_conn)

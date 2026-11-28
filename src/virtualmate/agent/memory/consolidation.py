@@ -27,6 +27,9 @@ type ConsolidationCategory = Literal[
     "preference", "profile", "relationship", "project", "note"
 ]
 type ConsolidationStatus = Literal["ok", "cancelled", "error"]
+type ConsolidationErrorType = Literal[
+    "interrupted", "model_error", "validation_error", "unexpected_error"
+]
 
 _CATEGORY_ORDER: tuple[ConsolidationCategory, ...] = (
     "profile",
@@ -137,6 +140,7 @@ class ConsolidationStepOutcome:
     archived_ids: tuple[str, ...] = ()
     circuit_breaker_tripped: bool = False
     message: str | None = None
+    error_type: ConsolidationErrorType | None = None
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -258,6 +262,7 @@ async def run_memory_consolidation(
         return ConsolidationStepOutcome(
             status="cancelled",
             message="记忆整理已取消，未写入任何变更。",
+            error_type="interrupted",
         )
 
     active_memories = list(store.list_active())
@@ -281,6 +286,7 @@ async def run_memory_consolidation(
             return ConsolidationStepOutcome(
                 status="cancelled",
                 message="记忆整理已取消，未写入任何变更。",
+                error_type="interrupted",
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
@@ -334,6 +340,7 @@ async def run_memory_consolidation(
             return ConsolidationStepOutcome(
                 status="cancelled",
                 message="记忆整理已取消，未写入任何变更。",
+                error_type="interrupted",
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
@@ -348,6 +355,7 @@ async def run_memory_consolidation(
             return ConsolidationStepOutcome(
                 status="error",
                 message="记忆整理模型调用失败，未写入任何变更。",
+                error_type="model_error",
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
@@ -359,6 +367,7 @@ async def run_memory_consolidation(
             return ConsolidationStepOutcome(
                 status="error",
                 message="记忆整理返回的计划格式无效，未写入任何变更。",
+                error_type="validation_error",
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
@@ -371,6 +380,7 @@ async def run_memory_consolidation(
         return ConsolidationStepOutcome(
             status="cancelled",
             message="记忆整理已取消，未写入任何变更。",
+            error_type="interrupted",
             model=last_model,
             input_tokens=total_input_tokens if has_usage else None,
             output_tokens=total_output_tokens if has_usage else None,
@@ -386,6 +396,7 @@ async def run_memory_consolidation(
         return ConsolidationStepOutcome(
             status="error",
             message=str(exc),
+            error_type="validation_error",
             model=last_model,
             input_tokens=total_input_tokens if has_usage else None,
             output_tokens=total_output_tokens if has_usage else None,
@@ -405,6 +416,7 @@ async def run_memory_consolidation(
             archived_ids=(),
             circuit_breaker_tripped=applied.circuit_breaker_tripped,
             message=applied.message or "记忆整理触发保护限制，未写入任何变更。",
+            error_type=applied.error_type or "validation_error",
             model=resolved_model,
             input_tokens=resolved_input,
             output_tokens=resolved_output,

@@ -39,7 +39,7 @@ def connect_traces(path: Path) -> sqlite3.Connection:
             schema_version INTEGER NOT NULL DEFAULT 1,
             role_id TEXT,
             conversation_id TEXT,
-            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct')),
+            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate')),
             status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
             stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
             started_at TEXT NOT NULL,
