@@ -91,10 +91,12 @@ export function ChatPanel({
           <p className="thinking" role="status">
             {run.stopping
               ? "正在停止…"
-              : run.toolCallId
-                ? run.toolProgress?.map((block) => block.text).join("") ||
-                  "正在调用工具…"
-                : "正在回复…"}
+              : run.compacting
+                ? "正在整理早期对话…"
+                : run.toolCallId
+                  ? run.toolProgress?.map((block) => block.text).join("") ||
+                    "正在调用工具…"
+                  : "正在回复…"}
           </p>
         )}
         <div ref={end} />

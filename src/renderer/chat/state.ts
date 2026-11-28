@@ -11,6 +11,7 @@ export interface ActiveRun {
   messageId: string | null;
   content: Content[];
   stopping: boolean;
+  compacting?: boolean;
   toolCallId?: string;
   toolProgress?: TextContent[];
 }
@@ -78,6 +79,10 @@ export function applyUpdate(
     case "turn_start":
     case "turn_end":
       return state;
+    case "compaction_start":
+      return { ...state, run: { ...run, compacting: true } };
+    case "compaction_end":
+      return { ...state, run: { ...run, compacting: false } };
     case "message_start":
       if (event.message.role === "tool") return state;
       return { ...state, run: { ...run, messageId: event.message_id } };

@@ -215,3 +215,97 @@ test("chat outcome surfaces application error, warning, and recovery even withou
   assert.equal(chat.notice, "本次运行失败");
   assert.equal(chat.recovery, "retry");
 });
+
+test("compaction events toggle compacting for the active run without altering entries", () => {
+  const existingEntry = {
+    entry_id: "entry-1",
+    conversation_id: "conversation",
+    position: 1,
+    created_at: "2026-11-28T00:00:00Z",
+    message: {
+      message_id: "user-1",
+      role: "user",
+      content: [{ type: "text", text: "你好" }],
+    },
+  };
+  const baseChat = { ...emptyChat, entries: [existingEntry] };
+
+  let chat = update(baseChat, 1, "run-1", "agent_start");
+  assert.equal(chat.run.compacting, undefined);
+
+  chat = update(chat, 2, "run-1", "compaction_start", {
+    trigger: "watermark",
+    round_number: null,
+  });
+  assert.equal(chat.run.compacting, true);
+  assert.deepEqual(chat.entries, [existingEntry]);
+
+  // Stale sequence or mismatched run_id must be ignored.
+  assert.equal(
+    update(chat, 2, "run-1", "compaction_end", {
+      trigger: "watermark",
+      round_number: null,
+      status: "ok",
+    }),
+    chat,
+  );
+  assert.equal(
+    update(chat, 3, "other-run", "compaction_end", {
+      trigger: "watermark",
+      round_number: null,
+      status: "ok",
+    }),
+    chat,
+  );
+  assert.equal(chat.run.compacting, true);
+
+  chat = update(chat, 3, "run-1", "compaction_end", {
+    trigger: "watermark",
+    round_number: null,
+    status: "ok",
+    warning: null,
+  });
+  assert.equal(chat.run.compacting, false);
+  assert.deepEqual(chat.entries, [existingEntry]);
+
+  // agent_end clears run while keeping entries intact.
+  chat = update(chat, 4, "run-1", "compaction_start", {
+    trigger: "inter_round",
+    round_number: 2,
+  });
+  assert.equal(chat.run.compacting, true);
+  chat = update(chat, 5, "run-1", "agent_end", {
+    status: "cancelled",
+    error: null,
+  });
+  assert.equal(chat.run, undefined);
+  assert.deepEqual(chat.entries, [existingEntry]);
+
+  // outcome also clears run (including while compacting) without altering entries.
+  chat = update(chat, 6, "run-2", "agent_start");
+  chat = update(chat, 7, "run-2", "compaction_start", {
+    trigger: "overflow",
+    round_number: 1,
+  });
+  assert.equal(chat.run.compacting, true);
+  assert.equal(
+    update(chat, 8, "other-run", null, {}, null, {
+      run_id: "other-run",
+      status: "error",
+      error: "不匹配",
+      warning: null,
+      recovery: null,
+    }),
+    chat,
+  );
+  chat = update(chat, 8, "run-2", null, {}, null, {
+    run_id: "run-2",
+    status: "ok",
+    error: null,
+    warning: "摘要压缩失败，已临时截断较早对话继续回复",
+    recovery: null,
+  });
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.notice, "摘要压缩失败，已临时截断较早对话继续回复");
+  assert.deepEqual(chat.entries, [existingEntry]);
+});
