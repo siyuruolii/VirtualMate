@@ -200,4 +200,7 @@ class StreamingProvider:
                     if isinstance(terminal, ProviderResponseEndEvent)
                     else None,
                 ),
+                error_kind=terminal.error_kind
+                if isinstance(terminal, ProviderErrorEvent)
+                else "provider_error",
             )
