@@ -4,6 +4,7 @@ from .conversation import Conversation as Conversation
 from .entry import CompactionEntry as CompactionEntry
 from .entry import CompactionEntryTrigger as CompactionEntryTrigger
 from .entry import ConversationEntry as ConversationEntry
+from .entry import HistorySearchHit as HistorySearchHit
 from .entry import MessageEntry as MessageEntry
 from .entry import ToolResultPrunedEntry as ToolResultPrunedEntry
 from .repository import Conversations as Conversations

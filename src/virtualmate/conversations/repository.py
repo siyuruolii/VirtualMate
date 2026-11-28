@@ -9,13 +9,15 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
-from virtualmate.messages import Message
+from virtualmate.messages import AssistantMessage, Message, UserMessage, message_text
+from virtualmate.storage import build_fts_query, tokenize_for_fts
 
 from .conversation import Conversation
 from .entry import (
     CompactionEntry,
     CompactionEntryTrigger,
     ConversationEntry,
+    HistorySearchHit,
     MessageEntry,
     ToolResultPrunedEntry,
 )
@@ -117,6 +119,22 @@ def _deserialize_compaction_entry(row: sqlite3.Row) -> CompactionEntry:
     )
 
 
+def _message_search_text(message: Message) -> str:
+    """仅提取用户和助手消息的文本内容并转为 CJK 友好 FTS5 索引文本，工具结果返回空串。"""
+    if isinstance(message, (UserMessage, AssistantMessage)):
+        text = message_text(message).strip()
+        return tokenize_for_fts(text) if text else ""
+    return ""
+
+
+def _truncate_excerpt(text: str, *, max_chars: int = 400) -> str:
+    """将单条历史消息摘录截断至指定字符上限。"""
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return f"{cleaned[: max_chars - 3]}..."
+
+
 def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
     """按记录种类将数据库行反序列化为对应的会话记录项模型。"""
     kind = row["kind"]
@@ -211,16 +229,17 @@ class Conversations:
     def append_batch(
         self, conversation_id: str, messages: tuple[Message, ...]
     ) -> list[MessageEntry]:
-        """按顺序在同一事务写入消息记录项，任一条失败时整批回滚。"""
+        """按顺序在同一事务写入消息记录项与 FTS5 索引文本，任一条失败时整批回滚。"""
         entries: list[MessageEntry] = []
         with self.connection:
             for message in messages:
                 entry_id = uuid4().hex
                 created_at = datetime.now(UTC).isoformat()
+                search_text = _message_search_text(message)
                 row = self.connection.execute(
                     """INSERT INTO conversation_entries
-                       (entry_id, conversation_id, position, kind, created_at, message_id, payload)
-                       SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'message', ?, ?, ?
+                       (entry_id, conversation_id, position, kind, created_at, message_id, payload, search_text)
+                       SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'message', ?, ?, ?, ?
                        FROM conversation_entries WHERE conversation_id = ?
                        RETURNING position""",
                     (
@@ -229,6 +248,7 @@ class Conversations:
                         created_at,
                         message.message_id,
                         message.model_dump_json(),
+                        search_text,
                         conversation_id,
                     ),
                 ).fetchone()
@@ -242,6 +262,93 @@ class Conversations:
                     )
                 )
         return entries
+
+    def search_history_for_role(
+        self,
+        role_id: str,
+        query: str,
+        *,
+        limit: int = 5,
+        context_window: int = 1,
+    ) -> list[HistorySearchHit]:
+        """基于 FTS5 检索角色完整历史对话（含已压缩前缀），合并邻近上下文窗口并截断单条摘录。"""
+        if limit <= 0 or not query.strip():
+            return []
+        conv_row = self.connection.execute(
+            "SELECT id FROM conversations WHERE role_id = ?", (role_id,)
+        ).fetchone()
+        if conv_row is None:
+            return []
+        conversation_id = str(conv_row["id"])
+
+        strict_q, relaxed_q = build_fts_query(query, mode="search")
+        if strict_q is None:
+            return []
+
+        match_sql = """
+            SELECT ce.position
+            FROM conversation_entries AS ce
+            JOIN conversation_entries_fts ON conversation_entries_fts.rowid = ce.seq
+            WHERE ce.conversation_id = ?
+              AND ce.kind = 'message'
+              AND ce.search_text != ''
+              AND conversation_entries_fts MATCH ?
+            ORDER BY bm25(conversation_entries_fts), ce.position DESC
+            LIMIT ?
+        """
+        matched_rows = self.connection.execute(
+            match_sql, (conversation_id, strict_q, limit)
+        ).fetchall()
+        if not matched_rows and relaxed_q is not None:
+            matched_rows = self.connection.execute(
+                match_sql, (conversation_id, relaxed_q, limit)
+            ).fetchall()
+        if not matched_rows:
+            return []
+
+        matched_positions = {int(row["position"]) for row in matched_rows}
+        dialogue_rows = self.connection.execute(
+            """SELECT entry_id, position, created_at, payload
+               FROM conversation_entries
+               WHERE conversation_id = ? AND kind = 'message'
+               ORDER BY position ASC""",
+            (conversation_id,),
+        ).fetchall()
+
+        dialogue_items: list[
+            tuple[str, int, str, UserMessage | AssistantMessage, str]
+        ] = []
+        for row in dialogue_rows:
+            message = message_adapter.validate_json(row["payload"])
+            if not isinstance(message, (UserMessage, AssistantMessage)):
+                continue
+            text = message_text(message).strip()
+            pos = int(row["position"])
+            if not text and pos not in matched_positions:
+                continue
+            dialogue_items.append(
+                (str(row["entry_id"]), pos, str(row["created_at"]), message, text)
+            )
+
+        window = max(0, context_window)
+        included_indices: set[int] = set()
+        for index, (_, pos, _, _, _) in enumerate(dialogue_items):
+            if pos in matched_positions:
+                start = max(0, index - window)
+                end = min(len(dialogue_items), index + window + 1)
+                included_indices.update(range(start, end))
+
+        return [
+            HistorySearchHit(
+                entry_id=dialogue_items[index][0],
+                position=dialogue_items[index][1],
+                created_at=dialogue_items[index][2],
+                role=dialogue_items[index][3].role,
+                excerpt=_truncate_excerpt(dialogue_items[index][4]),
+                matched=dialogue_items[index][1] in matched_positions,
+            )
+            for index in sorted(included_indices)
+        ]
 
     def append_tool_result_pruned(
         self, conversation_id: str, target_message_ids: Sequence[str]

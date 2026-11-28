@@ -100,7 +100,7 @@ async def serve(
     tools: tuple[Tool, ...] = (local_time_tool(),)
     if project_root is not None:
         tools += workspace_tools(project_root)
-    with closing(connect(data_dir / "virtualmate-v4.sqlite3")) as connection:
+    with closing(connect(data_dir / "virtualmate-v5.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):

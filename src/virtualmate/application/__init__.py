@@ -4,5 +4,6 @@ from .chat import Chat as Chat
 from .chat import ChatHistory as ChatHistory
 from .chat import ChatOutcome as ChatOutcome
 from .chat import ChatUpdate as ChatUpdate
+from .memories import RoleMemoryLifecycle as RoleMemoryLifecycle
 from .roles import RoleLifecycle as RoleLifecycle
 from .roles import RoleRunGuard as RoleRunGuard
