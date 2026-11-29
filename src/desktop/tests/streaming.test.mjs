@@ -35,7 +35,10 @@ async function controlledModel() {
         request: await read(),
         closed,
         read,
-        holdCancel: () => send({ hold_cancel: true }),
+        async holdCancel() {
+          send({ hold_cancel: true });
+          assert.deepEqual(await read(), { hold_cancel_ack: true });
+        },
         start: () => send({ type: "response_start", model: "controlled" }),
         text: (text) => send({ type: "text_delta", delta: text }),
         tool: (id, name = "get_local_time", args = {}) =>
@@ -286,7 +289,6 @@ test(
           .content[0].text,
         "小岚问题",
       );
-      a.holdCancel();
       a.start();
       a.text("第一段");
       await page
@@ -298,6 +300,7 @@ test(
         .locator("[data-streaming]")
         .getByText("第一段第二段", { exact: true })
         .waitFor();
+      await a.holdCancel();
 
       await selectRole(page, "阿衡");
       await send(page, "阿衡问题");
