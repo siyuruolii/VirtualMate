@@ -1,4 +1,3 @@
-
 (function () {
   "use strict";
 
@@ -75,22 +74,8 @@
       return "-";
     }
     var num = Number(val);
-    return (num > 0 ? "+" : "") + num.toFixed(digits === undefined ? 1 : digits);
-  }
-
-  function fmtDist(dist, digits) {
-    if (!dist) {
-      return "-";
-    }
     return (
-      fmtNum(dist.median, digits) +
-      " (" +
-      fmtNum(dist.min, digits) +
-      ".." +
-      fmtNum(dist.max, digits) +
-      ", spread=" +
-      fmtNum(dist.spread, digits) +
-      ")"
+      (num > 0 ? "+" : "") + num.toFixed(digits === undefined ? 1 : digits)
     );
   }
 
@@ -111,7 +96,9 @@
     if (keys.length > 0) {
       return mapObj[keys[keys.length - 1]];
     }
-    return Object.prototype.hasOwnProperty.call(mapObj, "1") ? mapObj["1"] : null;
+    return Object.prototype.hasOwnProperty.call(mapObj, "1")
+      ? mapObj["1"]
+      : null;
   }
 
   function createBadge(text, kind) {
@@ -119,27 +106,47 @@
   }
 
   function buildMetaPill(label, value) {
-    return el("span", "meta-pill", label + ": " + (value === null || value === undefined ? "-" : String(value)));
+    return el(
+      "span",
+      "meta-pill",
+      label +
+        ": " +
+        (value === null || value === undefined ? "-" : String(value)),
+    );
   }
 
   function renderHeader() {
     var header = el("header", "page-header");
     if (data.kind === "diff") {
       var diff = data.diff;
-      header.appendChild(el("h1", "", "Eval Comparison: " + diff.before.suite + " -> " + diff.after.suite));
+      header.appendChild(
+        el(
+          "h1",
+          "",
+          "Eval Comparison: " + diff.before.suite + " -> " + diff.after.suite,
+        ),
+      );
       var rowBefore = el("div", "meta-row");
-      rowBefore.appendChild(buildMetaPill("before.variant", diff.before.variant));
+      rowBefore.appendChild(
+        buildMetaPill("before.variant", diff.before.variant),
+      );
       rowBefore.appendChild(buildMetaPill("before.sha", diff.before.git_sha));
       rowBefore.appendChild(buildMetaPill("before.mode", diff.before.mode));
-      rowBefore.appendChild(buildMetaPill("before.model", diff.before.requested_model));
-      rowBefore.appendChild(buildMetaPill("before.repeats", diff.before.repeats));
+      rowBefore.appendChild(
+        buildMetaPill("before.model", diff.before.requested_model),
+      );
+      rowBefore.appendChild(
+        buildMetaPill("before.repeats", diff.before.repeats),
+      );
       header.appendChild(rowBefore);
       var rowAfter = el("div", "meta-row");
       rowAfter.style.marginTop = "6px";
       rowAfter.appendChild(buildMetaPill("after.variant", diff.after.variant));
       rowAfter.appendChild(buildMetaPill("after.sha", diff.after.git_sha));
       rowAfter.appendChild(buildMetaPill("after.mode", diff.after.mode));
-      rowAfter.appendChild(buildMetaPill("after.model", diff.after.requested_model));
+      rowAfter.appendChild(
+        buildMetaPill("after.model", diff.after.requested_model),
+      );
       rowAfter.appendChild(buildMetaPill("after.repeats", diff.after.repeats));
       rowAfter.appendChild(buildMetaPill("recorded_at", diff.recorded_at));
       header.appendChild(rowAfter);
@@ -147,11 +154,15 @@
     }
 
     var meta = data.report.meta;
-    header.appendChild(el("h1", "", "Evaluation Report: " + meta.suite + " (" + meta.mode + ")"));
+    header.appendChild(
+      el("h1", "", "Evaluation Report: " + meta.suite + " (" + meta.mode + ")"),
+    );
     var row = el("div", "meta-row");
     row.appendChild(buildMetaPill("model", meta.requested_model));
     row.appendChild(buildMetaPill("variant", meta.variant));
-    row.appendChild(buildMetaPill("git_sha", meta.git_sha + (meta.git_dirty ? "-dirty" : "")));
+    row.appendChild(
+      buildMetaPill("git_sha", meta.git_sha + (meta.git_dirty ? "-dirty" : "")),
+    );
     row.appendChild(buildMetaPill("repeats", meta.repeats));
     row.appendChild(buildMetaPill("capture_content", meta.capture_content));
     row.appendChild(buildMetaPill("human_review", data.report.human_review));
@@ -185,10 +196,18 @@
       var beforeToolErr = 0;
       var afterToolErr = 0;
       diff.cases.forEach(function (c) {
-        if (c.before_median_elapsed_ms !== null) { beforeLat.push(c.before_median_elapsed_ms); }
-        if (c.after_median_elapsed_ms !== null) { afterLat.push(c.after_median_elapsed_ms); }
-        if (c.before_median_input_tokens !== null) { beforeTok.push(c.before_median_input_tokens); }
-        if (c.after_median_input_tokens !== null) { afterTok.push(c.after_median_input_tokens); }
+        if (c.before_median_elapsed_ms !== null) {
+          beforeLat.push(c.before_median_elapsed_ms);
+        }
+        if (c.after_median_elapsed_ms !== null) {
+          afterLat.push(c.after_median_elapsed_ms);
+        }
+        if (c.before_median_input_tokens !== null) {
+          beforeTok.push(c.before_median_input_tokens);
+        }
+        if (c.after_median_input_tokens !== null) {
+          afterTok.push(c.after_median_input_tokens);
+        }
         beforeErr += c.before_error_count || 0;
         afterErr += c.after_error_count || 0;
         beforeMaxReq += c.before_max_requests_count || 0;
@@ -198,69 +217,131 @@
       });
       var medBeforeLat = median(beforeLat);
       var medAfterLat = median(afterLat);
-      var latDelta = medBeforeLat !== null && medAfterLat !== null ? medAfterLat - medBeforeLat : null;
+      var latDelta =
+        medBeforeLat !== null && medAfterLat !== null
+          ? medAfterLat - medBeforeLat
+          : null;
       var medBeforeTok = median(beforeTok);
       var medAfterTok = median(afterTok);
-      var tokDelta = medBeforeTok !== null && medAfterTok !== null ? medAfterTok - medBeforeTok : null;
+      var tokDelta =
+        medBeforeTok !== null && medAfterTok !== null
+          ? medAfterTok - medBeforeTok
+          : null;
 
       addKpiCard(
         grid,
         "Pass Rate",
-        fmtPct(diff.after_pass_rate) + " (" + fmtDeltaPct(diff.pass_rate_delta) + ")",
-        "before=" + fmtPct(diff.before_pass_rate) + " -> after=" + fmtPct(diff.after_pass_rate)
+        fmtPct(diff.after_pass_rate) +
+          " (" +
+          fmtDeltaPct(diff.pass_rate_delta) +
+          ")",
+        "before=" +
+          fmtPct(diff.before_pass_rate) +
+          " -> after=" +
+          fmtPct(diff.after_pass_rate),
       );
       addKpiCard(
         grid,
         "Case Diff Counts",
-        "+" + diff.improved_count + " / -" + diff.regressed_count + " / =" + diff.unchanged_count,
-        "added=" + diff.added_count + ", removed=" + diff.removed_count
+        "+" +
+          diff.improved_count +
+          " / -" +
+          diff.regressed_count +
+          " / =" +
+          diff.unchanged_count,
+        "added=" + diff.added_count + ", removed=" + diff.removed_count,
       );
       addKpiCard(
         grid,
         "Median Latency & Tokens",
         fmtNum(medAfterLat, 1) + " ms (" + fmtDeltaNum(latDelta, 1) + ")",
-        "in_tok=" + fmtNum(medAfterTok, 0) + " (" + fmtDeltaNum(tokDelta, 0) + ")"
+        "in_tok=" +
+          fmtNum(medAfterTok, 0) +
+          " (" +
+          fmtDeltaNum(tokDelta, 0) +
+          ")",
       );
       addKpiCard(
         grid,
         "Errors / Max Requests",
         afterErr + " / " + afterMaxReq,
-        "before=" + beforeErr + "/" + beforeMaxReq + ", tool_err=" + beforeToolErr + "->" + afterToolErr
+        "before=" +
+          beforeErr +
+          "/" +
+          beforeMaxReq +
+          ", tool_err=" +
+          beforeToolErr +
+          "->" +
+          afterToolErr,
       );
       return grid;
     }
 
     var report = data.report;
-    var activeCases = report.cases.filter(function (c) { return c.status !== "skipped"; });
-    var passAt1Vals = activeCases.map(function (c) { return c.pass_at_k["1"]; }).filter(isFiniteNum);
-    var passAtKVals = activeCases.map(function (c) { return lookupK(c.pass_at_k, c.repeats); }).filter(isFiniteNum);
-    var passPowKVals = activeCases.map(function (c) { return lookupK(c.pass_pow_k, c.repeats); }).filter(isFiniteNum);
-    var latVals = activeCases.map(function (c) { return c.elapsed_ms ? c.elapsed_ms.median : null; }).filter(isFiniteNum);
-    var tokVals = activeCases.map(function (c) { return c.input_tokens ? c.input_tokens.median : null; }).filter(isFiniteNum);
+    var activeCases = report.cases.filter(function (c) {
+      return c.status !== "skipped";
+    });
+    var passAt1Vals = activeCases
+      .map(function (c) {
+        return c.pass_at_k["1"];
+      })
+      .filter(isFiniteNum);
+    var passAtKVals = activeCases
+      .map(function (c) {
+        return lookupK(c.pass_at_k, c.repeats);
+      })
+      .filter(isFiniteNum);
+    var passPowKVals = activeCases
+      .map(function (c) {
+        return lookupK(c.pass_pow_k, c.repeats);
+      })
+      .filter(isFiniteNum);
+    var latVals = activeCases
+      .map(function (c) {
+        return c.elapsed_ms ? c.elapsed_ms.median : null;
+      })
+      .filter(isFiniteNum);
+    var tokVals = activeCases
+      .map(function (c) {
+        return c.input_tokens ? c.input_tokens.median : null;
+      })
+      .filter(isFiniteNum);
 
     addKpiCard(
       grid,
       "Pass Rate",
       fmtPct(report.pass_rate),
-      report.passed_cases + " passed, " + report.failed_cases + " failed, " + report.skipped_cases + " skipped"
+      report.passed_cases +
+        " passed, " +
+        report.failed_cases +
+        " failed, " +
+        report.skipped_cases +
+        " skipped",
     );
     addKpiCard(
       grid,
       "pass@k / pass^k",
       fmtNum(mean(passAtKVals), 3) + " / " + fmtNum(mean(passPowKVals), 3),
-      "mean pass@1=" + fmtNum(mean(passAt1Vals), 3) + " across " + activeCases.length + " cases"
+      "mean pass@1=" +
+        fmtNum(mean(passAt1Vals), 3) +
+        " across " +
+        activeCases.length +
+        " cases",
     );
     addKpiCard(
       grid,
       "Median Latency & Tokens",
       fmtNum(median(latVals), 1) + " ms",
-      "median input_tokens=" + fmtNum(median(tokVals), 0)
+      "median input_tokens=" + fmtNum(median(tokVals), 0),
     );
     addKpiCard(
       grid,
       "Errors & Limits",
       report.error_count + " err / " + report.max_requests_count + " max_req",
-      "cancelled=" + report.cancelled_count + ", tool_errors=" + report.tool_error_count
+      "cancelled=" +
+        report.cancelled_count +
+        ", tool_errors=" +
+        report.tool_error_count,
     );
     return grid;
   }
@@ -273,16 +354,22 @@
     if (!arr || arr.length === 0) {
       return null;
     }
-    var sorted = arr.slice().sort(function (a, b) { return a - b; });
+    var sorted = arr.slice().sort(function (a, b) {
+      return a - b;
+    });
     var mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    return sorted.length % 2 === 1
+      ? sorted[mid]
+      : (sorted[mid - 1] + sorted[mid]) / 2;
   }
 
   function mean(arr) {
     if (!arr || arr.length === 0) {
       return null;
     }
-    var sum = arr.reduce(function (acc, item) { return acc + item; }, 0);
+    var sum = arr.reduce(function (acc, item) {
+      return acc + item;
+    }, 0);
     return sum / arr.length;
   }
 
@@ -291,29 +378,56 @@
     if (span.operation === "context") {
       var beforeCtx = attrs.before_estimated_tokens;
       var afterCtx = attrs.after_estimated_tokens;
-      var newPruned = isFiniteNum(attrs.newly_pruned_count) ? attrs.newly_pruned_count : 0;
-      var replayed = isFiniteNum(attrs.replayed_pruned_count) ? attrs.replayed_pruned_count : 0;
+      var newPruned = isFiniteNum(attrs.newly_pruned_count)
+        ? attrs.newly_pruned_count
+        : 0;
+      var replayed = isFiniteNum(attrs.replayed_pruned_count)
+        ? attrs.replayed_pruned_count
+        : 0;
       if (isFiniteNum(beforeCtx) && isFiniteNum(afterCtx)) {
         if (afterCtx !== beforeCtx) {
-          var text = "ctx " + fmtTok(beforeCtx) + " -> " + fmtTok(afterCtx) +
-            " (" + fmtSignedTok(afterCtx - beforeCtx) + ")";
-          if (newPruned > 0) { text += " | pruned +" + newPruned; }
-          return { text: text, cls: afterCtx < beforeCtx ? "delta-down" : "delta-up" };
+          var text =
+            "ctx " +
+            fmtTok(beforeCtx) +
+            " -> " +
+            fmtTok(afterCtx) +
+            " (" +
+            fmtSignedTok(afterCtx - beforeCtx) +
+            ")";
+          if (newPruned > 0) {
+            text += " | pruned +" + newPruned;
+          }
+          return {
+            text: text,
+            cls: afterCtx < beforeCtx ? "delta-down" : "delta-up",
+          };
         }
         if (replayed > 0) {
-          return { text: "ctx " + fmtTok(afterCtx) + " | replayed " + replayed, cls: "delta-down" };
+          return {
+            text: "ctx " + fmtTok(afterCtx) + " | replayed " + replayed,
+            cls: "delta-down",
+          };
         }
         if (isFiniteNum(attrs.high_watermark_tokens)) {
-          return { text: "ctx " + fmtTok(afterCtx) + " / hw " + fmtTok(attrs.high_watermark_tokens), cls: "" };
+          return {
+            text:
+              "ctx " +
+              fmtTok(afterCtx) +
+              " / hw " +
+              fmtTok(attrs.high_watermark_tokens),
+            cls: "",
+          };
         }
         return { text: "ctx " + fmtTok(afterCtx), cls: "" };
       }
       if (span.context_budget) {
         var prunedCnt = span.context_budget.pruned_tool_result_count || 0;
         return {
-          text: "ctx " + fmtTok(span.context_budget.estimated_input_tokens) +
+          text:
+            "ctx " +
+            fmtTok(span.context_budget.estimated_input_tokens) +
             (prunedCnt > 0 ? " | pruned " + prunedCnt : ""),
-          cls: prunedCnt > 0 ? "delta-down" : ""
+          cls: prunedCnt > 0 ? "delta-down" : "",
         };
       }
       return null;
@@ -321,13 +435,27 @@
     if (span.operation === "chat") {
       var parts = [];
       if (isFiniteNum(span.input_tokens) || isFiniteNum(span.output_tokens)) {
-        parts.push("tok " + (isFiniteNum(span.input_tokens) ? span.input_tokens : "-") +
-          "/" + (isFiniteNum(span.output_tokens) ? span.output_tokens : "-"));
+        parts.push(
+          "tok " +
+            (isFiniteNum(span.input_tokens) ? span.input_tokens : "-") +
+            "/" +
+            (isFiniteNum(span.output_tokens) ? span.output_tokens : "-"),
+        );
       }
-      if (isFiniteNum(attrs.before_estimated_tokens) && isFiniteNum(attrs.after_estimated_tokens)) {
+      if (
+        isFiniteNum(attrs.before_estimated_tokens) &&
+        isFiniteNum(attrs.after_estimated_tokens)
+      ) {
         var dTok = attrs.after_estimated_tokens - attrs.before_estimated_tokens;
-        parts.push("ctx " + fmtTok(attrs.before_estimated_tokens) + " -> " +
-          fmtTok(attrs.after_estimated_tokens) + " (" + fmtSignedTok(dTok) + ")");
+        parts.push(
+          "ctx " +
+            fmtTok(attrs.before_estimated_tokens) +
+            " -> " +
+            fmtTok(attrs.after_estimated_tokens) +
+            " (" +
+            fmtSignedTok(dTok) +
+            ")",
+        );
       } else if (span.context_budget) {
         parts.push("est " + fmtTok(span.context_budget.estimated_input_tokens));
       }
@@ -337,13 +465,20 @@
       if (attrs.skipped) {
         return {
           text: "skipped (" + fmtTok(attrs.result_chars || 0) + " ch)",
-          cls: "delta-warn"
+          cls: "delta-warn",
         };
       }
-      if (isFiniteNum(attrs.delta_estimated_tokens) && isFiniteNum(attrs.result_chars)) {
+      if (
+        isFiniteNum(attrs.delta_estimated_tokens) &&
+        isFiniteNum(attrs.result_chars)
+      ) {
         return {
-          text: fmtSignedTok(attrs.delta_estimated_tokens) + " tok (+" + fmtTok(attrs.result_chars) + " ch)",
-          cls: attrs.delta_estimated_tokens > 0 ? "delta-up" : ""
+          text:
+            fmtSignedTok(attrs.delta_estimated_tokens) +
+            " tok (+" +
+            fmtTok(attrs.result_chars) +
+            " ch)",
+          cls: attrs.delta_estimated_tokens > 0 ? "delta-up" : "",
         };
       }
       if (span.tool_is_error) {
@@ -351,12 +486,15 @@
       }
       return null;
     }
-    if (span.operation === "persistence" || span.operation === "user_persistence") {
+    if (
+      span.operation === "persistence" ||
+      span.operation === "user_persistence"
+    ) {
       var kind = attrs.persistence_kind || span.operation;
       var cnt = isFiniteNum(attrs.saved_count) ? attrs.saved_count : 0;
       return {
         text: kind + (cnt > 0 ? " (" + cnt + ")" : ""),
-        cls: kind === "tool_result_pruned" ? "delta-down" : ""
+        cls: kind === "tool_result_pruned" ? "delta-down" : "",
       };
     }
     return null;
@@ -365,46 +503,118 @@
   function buildSpanStateBanner(span) {
     var attrs = span.attributes || {};
     var lines = [];
-    if (span.operation === "context" && isFiniteNum(attrs.before_estimated_tokens) && isFiniteNum(attrs.after_estimated_tokens)) {
-      var deltaCtx = attrs.after_estimated_tokens - attrs.before_estimated_tokens;
-      var line = "Context Transition: " + attrs.before_estimated_tokens + " -> " +
-        attrs.after_estimated_tokens + " tokens (" + (deltaCtx >= 0 ? "+" : "") + deltaCtx + ")";
-      if (isFiniteNum(attrs.raw_estimated_tokens) && attrs.raw_estimated_tokens !== attrs.before_estimated_tokens) {
+    if (
+      span.operation === "context" &&
+      isFiniteNum(attrs.before_estimated_tokens) &&
+      isFiniteNum(attrs.after_estimated_tokens)
+    ) {
+      var deltaCtx =
+        attrs.after_estimated_tokens - attrs.before_estimated_tokens;
+      var line =
+        "Context Transition: " +
+        attrs.before_estimated_tokens +
+        " -> " +
+        attrs.after_estimated_tokens +
+        " tokens (" +
+        (deltaCtx >= 0 ? "+" : "") +
+        deltaCtx +
+        ")";
+      if (
+        isFiniteNum(attrs.raw_estimated_tokens) &&
+        attrs.raw_estimated_tokens !== attrs.before_estimated_tokens
+      ) {
         line += " | raw=" + attrs.raw_estimated_tokens;
       }
       lines.push(line);
       var meta = [];
       if (isFiniteNum(attrs.effective_trigger_tokens)) {
-        meta.push("trigger=" + attrs.effective_trigger_tokens + (attrs.trigger_source ? " (" + attrs.trigger_source + ")" : ""));
+        meta.push(
+          "trigger=" +
+            attrs.effective_trigger_tokens +
+            (attrs.trigger_source ? " (" + attrs.trigger_source + ")" : ""),
+        );
       }
-      if (isFiniteNum(attrs.low_watermark_tokens) && isFiniteNum(attrs.high_watermark_tokens)) {
-        meta.push("watermark=" + attrs.low_watermark_tokens + ".." + attrs.high_watermark_tokens);
+      if (
+        isFiniteNum(attrs.low_watermark_tokens) &&
+        isFiniteNum(attrs.high_watermark_tokens)
+      ) {
+        meta.push(
+          "watermark=" +
+            attrs.low_watermark_tokens +
+            ".." +
+            attrs.high_watermark_tokens,
+        );
       }
-      if (isFiniteNum(attrs.replayed_pruned_count) || isFiniteNum(attrs.newly_pruned_count)) {
-        meta.push("pruned: replayed=" + (attrs.replayed_pruned_count || 0) +
-          ", new=" + (attrs.newly_pruned_count || 0) +
-          (isFiniteNum(attrs.newly_pruned_chars) && attrs.newly_pruned_chars > 0 ? " (-" + attrs.newly_pruned_chars + " chars)" : ""));
+      if (
+        isFiniteNum(attrs.replayed_pruned_count) ||
+        isFiniteNum(attrs.newly_pruned_count)
+      ) {
+        meta.push(
+          "pruned: replayed=" +
+            (attrs.replayed_pruned_count || 0) +
+            ", new=" +
+            (attrs.newly_pruned_count || 0) +
+            (isFiniteNum(attrs.newly_pruned_chars) &&
+            attrs.newly_pruned_chars > 0
+              ? " (-" + attrs.newly_pruned_chars + " chars)"
+              : ""),
+        );
       }
-      if (meta.length > 0) { lines.push(meta.join(" | ")); }
+      if (meta.length > 0) {
+        lines.push(meta.join(" | "));
+      }
     } else if (span.operation === "chat") {
       var chatParts = [];
       if (isFiniteNum(span.input_tokens) || isFiniteNum(span.output_tokens)) {
-        chatParts.push("Provider Usage: in=" + (isFiniteNum(span.input_tokens) ? span.input_tokens : "-") +
-          ", out=" + (isFiniteNum(span.output_tokens) ? span.output_tokens : "-"));
+        chatParts.push(
+          "Provider Usage: in=" +
+            (isFiniteNum(span.input_tokens) ? span.input_tokens : "-") +
+            ", out=" +
+            (isFiniteNum(span.output_tokens) ? span.output_tokens : "-"),
+        );
       }
-      if (isFiniteNum(attrs.before_estimated_tokens) && isFiniteNum(attrs.after_estimated_tokens)) {
-        var dChat = attrs.after_estimated_tokens - attrs.before_estimated_tokens;
-        chatParts.push("After Reply Ctx: " + attrs.before_estimated_tokens + " -> " +
-          attrs.after_estimated_tokens + " (" + (dChat >= 0 ? "+" : "") + dChat + " tok, +" +
-          (attrs.history_delta_chars || 0) + " ch)");
+      if (
+        isFiniteNum(attrs.before_estimated_tokens) &&
+        isFiniteNum(attrs.after_estimated_tokens)
+      ) {
+        var dChat =
+          attrs.after_estimated_tokens - attrs.before_estimated_tokens;
+        chatParts.push(
+          "After Reply Ctx: " +
+            attrs.before_estimated_tokens +
+            " -> " +
+            attrs.after_estimated_tokens +
+            " (" +
+            (dChat >= 0 ? "+" : "") +
+            dChat +
+            " tok, +" +
+            (attrs.history_delta_chars || 0) +
+            " ch)",
+        );
       }
-      if (chatParts.length > 0) { lines.push(chatParts.join(" | ")); }
-    } else if (span.operation === "execute_tool" && isFiniteNum(attrs.result_chars)) {
+      if (chatParts.length > 0) {
+        lines.push(chatParts.join(" | "));
+      }
+    } else if (
+      span.operation === "execute_tool" &&
+      isFiniteNum(attrs.result_chars)
+    ) {
       var toolLine = "Tool Output: " + attrs.result_chars + " chars";
-      if (isFiniteNum(attrs.before_estimated_tokens) && isFiniteNum(attrs.after_estimated_tokens)) {
-        var dTool = attrs.after_estimated_tokens - attrs.before_estimated_tokens;
-        toolLine += " | Ctx: " + attrs.before_estimated_tokens + " -> " +
-          attrs.after_estimated_tokens + " (" + (dTool >= 0 ? "+" : "") + dTool + " tok)";
+      if (
+        isFiniteNum(attrs.before_estimated_tokens) &&
+        isFiniteNum(attrs.after_estimated_tokens)
+      ) {
+        var dTool =
+          attrs.after_estimated_tokens - attrs.before_estimated_tokens;
+        toolLine +=
+          " | Ctx: " +
+          attrs.before_estimated_tokens +
+          " -> " +
+          attrs.after_estimated_tokens +
+          " (" +
+          (dTool >= 0 ? "+" : "") +
+          dTool +
+          " tok)";
       }
       lines.push(toolLine);
     }
@@ -447,12 +657,33 @@
       bar.appendChild(s3);
     }
     wrap.appendChild(bar);
-    var memNote = budget.memory_chars > 0 ? ", mem " + budget.memory_chars + " ch" : "";
-    wrap.appendChild(el("div", "comp-legend",
-      "Composition (" + total + " chars): Instructions " + instPct.toFixed(0) + "% (" + inst + " ch" + memNote + ")" +
-      " | Tools " + toolsPct.toFixed(0) + "% (" + tools + " ch)" +
-      " | History " + histPct.toFixed(0) + "% (" + hist + " ch)"
-    ));
+    var memNote =
+      budget.memory_chars > 0 ? ", mem " + budget.memory_chars + " ch" : "";
+    wrap.appendChild(
+      el(
+        "div",
+        "comp-legend",
+        "Composition (" +
+          total +
+          " chars): Instructions " +
+          instPct.toFixed(0) +
+          "% (" +
+          inst +
+          " ch" +
+          memNote +
+          ")" +
+          " | Tools " +
+          toolsPct.toFixed(0) +
+          "% (" +
+          tools +
+          " ch)" +
+          " | History " +
+          histPct.toFixed(0) +
+          "% (" +
+          hist +
+          " ch)",
+      ),
+    );
     return wrap;
   }
 
@@ -472,17 +703,24 @@
       spans.forEach(function (sp) {
         var attrs = sp.attributes || {};
         if (sp.operation === "context") {
-          if (isFiniteNum(attrs.high_watermark_tokens)) { highWm = attrs.high_watermark_tokens; }
-          if (isFiniteNum(attrs.low_watermark_tokens)) { lowWm = attrs.low_watermark_tokens; }
-          if (isFiniteNum(attrs.before_estimated_tokens) && isFiniteNum(attrs.after_estimated_tokens) &&
-              attrs.after_estimated_tokens !== attrs.before_estimated_tokens) {
+          if (isFiniteNum(attrs.high_watermark_tokens)) {
+            highWm = attrs.high_watermark_tokens;
+          }
+          if (isFiniteNum(attrs.low_watermark_tokens)) {
+            lowWm = attrs.low_watermark_tokens;
+          }
+          if (
+            isFiniteNum(attrs.before_estimated_tokens) &&
+            isFiniteNum(attrs.after_estimated_tokens) &&
+            attrs.after_estimated_tokens !== attrs.before_estimated_tokens
+          ) {
             points.push({
               label: "R" + rIdx + " pre-prune",
               est: attrs.before_estimated_tokens,
               real: null,
               kind: "pre_prune",
               prunedCount: 0,
-              delta: 0
+              delta: 0,
             });
             points.push({
               label: "R" + rIdx + " pruned",
@@ -490,7 +728,8 @@
               real: null,
               kind: "pruned",
               prunedCount: attrs.newly_pruned_count || 0,
-              delta: attrs.after_estimated_tokens - attrs.before_estimated_tokens
+              delta:
+                attrs.after_estimated_tokens - attrs.before_estimated_tokens,
             });
           } else if (sp.context_budget) {
             points.push({
@@ -499,12 +738,14 @@
               real: null,
               kind: "context",
               prunedCount: 0,
-              delta: 0
+              delta: 0,
             });
           }
         } else if (sp.operation === "chat") {
           lastChat = sp;
-          var estChat = sp.context_budget ? sp.context_budget.estimated_input_tokens : null;
+          var estChat = sp.context_budget
+            ? sp.context_budget.estimated_input_tokens
+            : null;
           if (isFiniteNum(estChat) || isFiniteNum(sp.input_tokens)) {
             points.push({
               label: "R" + rIdx + ".c" + (sp.round_number || 1),
@@ -513,7 +754,7 @@
               outTok: isFiniteNum(sp.output_tokens) ? sp.output_tokens : null,
               kind: "chat",
               prunedCount: 0,
-              delta: 0
+              delta: 0,
             });
           }
         } else if (sp.operation === "execute_tool") {
@@ -524,22 +765,27 @@
               real: null,
               kind: "tool",
               prunedCount: 0,
-              delta: isFiniteNum(attrs.delta_estimated_tokens) ? attrs.delta_estimated_tokens : 0
+              delta: isFiniteNum(attrs.delta_estimated_tokens)
+                ? attrs.delta_estimated_tokens
+                : 0,
             });
           }
         }
       });
-      if (lastChat && lastChat.attributes &&
-          isFiniteNum(lastChat.attributes.after_estimated_tokens) &&
-          isFiniteNum(lastChat.attributes.history_delta_tokens) &&
-          lastChat.attributes.history_delta_tokens !== 0) {
+      if (
+        lastChat &&
+        lastChat.attributes &&
+        isFiniteNum(lastChat.attributes.after_estimated_tokens) &&
+        isFiniteNum(lastChat.attributes.history_delta_tokens) &&
+        lastChat.attributes.history_delta_tokens !== 0
+      ) {
         points.push({
           label: "R" + rIdx + " end",
           est: lastChat.attributes.after_estimated_tokens,
           real: null,
           kind: "chat_end",
           prunedCount: 0,
-          delta: lastChat.attributes.history_delta_tokens
+          delta: lastChat.attributes.history_delta_tokens,
         });
       }
     });
@@ -554,10 +800,14 @@
     }
     var panel = el("div", "chart-panel");
     var hdr = el("div", "chart-header");
-    hdr.appendChild(el("span", "", titleLabel || "Context Window Trajectory (tokens)"));
+    hdr.appendChild(
+      el("span", "", titleLabel || "Context Window Trajectory (tokens)"),
+    );
     var statsParts = [points.length + " checkpoints"];
     if (isFiniteNum(traj.highWm) && isFiniteNum(traj.lowWm)) {
-      statsParts.push("watermark=" + fmtTok(traj.lowWm) + ".." + fmtTok(traj.highWm));
+      statsParts.push(
+        "watermark=" + fmtTok(traj.lowWm) + ".." + fmtTok(traj.highWm),
+      );
     }
     hdr.appendChild(el("span", "mono", statsParts.join(" | ")));
     panel.appendChild(hdr);
@@ -574,7 +824,7 @@
       ["#58a6ff", "Estimated ctx tokens"],
       ["#a371f7", "Provider input_tokens"],
       ["#2dd4bf", "Pruned drop"],
-      ["#d29922", "High/Low watermark"]
+      ["#d29922", "High/Low watermark"],
     ].forEach(function (spec) {
       var item = el("span", "legend-item");
       var sw = el("span", "legend-swatch");
@@ -594,7 +844,9 @@
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       var ctx = canvas.getContext("2d");
-      if (!ctx) { return; }
+      if (!ctx) {
+        return;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
@@ -615,14 +867,22 @@
 
       var maxY = 100;
       points.forEach(function (pt) {
-        if (isFiniteNum(pt.est)) { maxY = Math.max(maxY, pt.est); }
-        if (isFiniteNum(pt.real)) { maxY = Math.max(maxY, pt.real); }
+        if (isFiniteNum(pt.est)) {
+          maxY = Math.max(maxY, pt.est);
+        }
+        if (isFiniteNum(pt.real)) {
+          maxY = Math.max(maxY, pt.real);
+        }
       });
-      if (isFiniteNum(traj.highWm)) { maxY = Math.max(maxY, traj.highWm * 1.05); }
+      if (isFiniteNum(traj.highWm)) {
+        maxY = Math.max(maxY, traj.highWm * 1.05);
+      }
       maxY = Math.ceil(maxY * 1.1);
 
       function xFor(idx) {
-        if (points.length <= 1) { return padL + plotW / 2; }
+        if (points.length <= 1) {
+          return padL + plotW / 2;
+        }
         return padL + (idx / (points.length - 1)) * plotW;
       }
       function yFor(val) {
@@ -656,7 +916,11 @@
         ctx.stroke();
         ctx.fillStyle = warnColor;
         ctx.textAlign = "left";
-        ctx.fillText("HW " + fmtTok(traj.highWm), padL + 4, Math.max(padT + 8, hy - 8));
+        ctx.fillText(
+          "HW " + fmtTok(traj.highWm),
+          padL + 4,
+          Math.max(padT + 8, hy - 8),
+        );
         ctx.restore();
       }
       if (isFiniteNum(traj.lowWm)) {
@@ -670,7 +934,11 @@
         ctx.stroke();
         ctx.fillStyle = tealColor;
         ctx.textAlign = "left";
-        ctx.fillText("LW " + fmtTok(traj.lowWm), padL + 4, Math.min(padT + plotH - 8, ly + 9));
+        ctx.fillText(
+          "LW " + fmtTok(traj.lowWm),
+          padL + 4,
+          Math.min(padT + plotH - 8, ly + 9),
+        );
         ctx.restore();
       }
 
@@ -693,8 +961,13 @@
         }
         renderedCoords.push({
           x: px,
-          y: py !== null ? py : (isFiniteNum(pt.real) ? yFor(pt.real) : padT + plotH),
-          pt: pt
+          y:
+            py !== null
+              ? py
+              : isFiniteNum(pt.real)
+                ? yFor(pt.real)
+                : padT + plotH,
+          pt: pt,
         });
       });
       ctx.stroke();
@@ -713,7 +986,11 @@
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         realPts.forEach(function (rp, i) {
-          if (i === 0) { ctx.moveTo(rp.x, rp.y); } else { ctx.lineTo(rp.x, rp.y); }
+          if (i === 0) {
+            ctx.moveTo(rp.x, rp.y);
+          } else {
+            ctx.lineTo(rp.x, rp.y);
+          }
         });
         ctx.stroke();
         ctx.restore();
@@ -736,7 +1013,11 @@
           ctx.arc(rc.x, rc.y, pt.kind === "pruned" ? 5 : 3.5, 0, Math.PI * 2);
           ctx.fill();
         }
-        if (idx % labelStep === 0 || idx === points.length - 1 || pt.kind === "pruned") {
+        if (
+          idx % labelStep === 0 ||
+          idx === points.length - 1 ||
+          pt.kind === "pruned"
+        ) {
           var lw = ctx.measureText(pt.label).width;
           var cx = Math.max(padL + lw / 2, Math.min(w - padR - lw / 2, rc.x));
           var leftEdge = cx - lw / 2;
@@ -752,7 +1033,9 @@
     }
 
     canvas.addEventListener("mousemove", function (ev) {
-      if (renderedCoords.length === 0) { return; }
+      if (renderedCoords.length === 0) {
+        return;
+      }
       var rect = canvas.getBoundingClientRect();
       var mx = ev.clientX - rect.left;
       var best = null;
@@ -770,9 +1053,16 @@
       }
       var pt = best.pt;
       var lines = [pt.label];
-      if (isFiniteNum(pt.est)) { lines.push("estimated_ctx: " + pt.est + " tok"); }
+      if (isFiniteNum(pt.est)) {
+        lines.push("estimated_ctx: " + pt.est + " tok");
+      }
       if (isFiniteNum(pt.real)) {
-        lines.push("provider_in: " + pt.real + " tok" + (isFiniteNum(pt.outTok) ? " (out: " + pt.outTok + ")" : ""));
+        lines.push(
+          "provider_in: " +
+            pt.real +
+            " tok" +
+            (isFiniteNum(pt.outTok) ? " (out: " + pt.outTok + ")" : ""),
+        );
       }
       if (isFiniteNum(pt.delta) && pt.delta !== 0) {
         lines.push("delta: " + (pt.delta > 0 ? "+" : "") + pt.delta + " tok");
@@ -782,8 +1072,14 @@
       }
       tooltip.textContent = lines.join("\n");
       tooltip.classList.remove("hidden");
-      var leftPx = Math.min(Math.max(8, best.x + 10), Math.max(8, rect.width - 210));
-      var topPx = Math.max(6, Math.min(best.y - 12, Math.max(6, rect.height - 76)));
+      var leftPx = Math.min(
+        Math.max(8, best.x + 10),
+        Math.max(8, rect.width - 210),
+      );
+      var topPx = Math.max(
+        6,
+        Math.min(best.y - 12, Math.max(6, rect.height - 76)),
+      );
       tooltip.style.left = leftPx + "px";
       tooltip.style.top = topPx + "px";
     });
@@ -792,7 +1088,9 @@
     });
 
     if (typeof ResizeObserver === "function") {
-      var ro = new ResizeObserver(function () { draw(); });
+      var ro = new ResizeObserver(function () {
+        draw();
+      });
       ro.observe(wrap);
     } else {
       window.addEventListener("resize", draw);
@@ -806,15 +1104,20 @@
       return null;
     }
     var ordered = checks.slice().sort(function (a, b) {
-      if (Boolean(a.passed) === Boolean(b.passed)) { return 0; }
+      if (Boolean(a.passed) === Boolean(b.passed)) {
+        return 0;
+      }
       return a.passed ? 1 : -1;
     });
     var wrap = el("div", "");
     var row = el("div", "check-badges");
     var failedDetails = [];
     ordered.forEach(function (chk) {
-      var badge = el("span", "check-badge " + (chk.passed ? "ok" : "fail"),
-        (chk.passed ? "[OK] " : "[FAIL] ") + chk.name);
+      var badge = el(
+        "span",
+        "check-badge " + (chk.passed ? "ok" : "fail"),
+        (chk.passed ? "[OK] " : "[FAIL] ") + chk.name,
+      );
       if (chk.detail) {
         badge.title = chk.detail;
       }
@@ -825,7 +1128,9 @@
     });
     wrap.appendChild(row);
     if (failedDetails.length > 0) {
-      wrap.appendChild(el("div", "check-detail-list", failedDetails.join("\n")));
+      wrap.appendChild(
+        el("div", "check-detail-list", failedDetails.join("\n")),
+      );
     }
     return wrap;
   }
@@ -837,11 +1142,13 @@
     if (!matchedTrace || !matchedTrace.trace || !matchedTrace.trace.spans) {
       return [];
     }
-    var chatSpans = matchedTrace.trace.spans.filter(function (sp) {
-      return sp.operation === "chat";
-    }).sort(function (a, b) {
-      return a.sequence - b.sequence;
-    });
+    var chatSpans = matchedTrace.trace.spans
+      .filter(function (sp) {
+        return sp.operation === "chat";
+      })
+      .sort(function (a, b) {
+        return a.sequence - b.sequence;
+      });
     return chatSpans.map(function (sp, idx) {
       var pl = sp.payload || {};
       return {
@@ -850,13 +1157,15 @@
         reply: pl.reply_preview || "",
         tool_calls: pl.tool_calls_requested || [],
         input_tokens: sp.input_tokens,
-        output_tokens: sp.output_tokens
+        output_tokens: sp.output_tokens,
       };
     });
   }
 
   function buildWaterfallId(runId, labelPrefix) {
-    var safePrefix = labelPrefix ? labelPrefix.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" : "";
+    var safePrefix = labelPrefix
+      ? labelPrefix.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-"
+      : "";
     return "wf-" + safePrefix + runId;
   }
 
@@ -865,25 +1174,68 @@
     var hdr = el("div", "round-hdr");
     var left = el("div", "round-meta");
     left.appendChild(el("strong", "", "Round #" + rnd.round_index));
-    left.appendChild(createBadge(rnd.status + "/" + rnd.stop_reason, rnd.status === "ok" ? "ok" : (rnd.status === "cancelled" ? "cancelled" : "error")));
+    left.appendChild(
+      createBadge(
+        rnd.status + "/" + rnd.stop_reason,
+        rnd.status === "ok"
+          ? "ok"
+          : rnd.status === "cancelled"
+            ? "cancelled"
+            : "error",
+      ),
+    );
     if (rnd.tool_calls && rnd.tool_calls.length > 0) {
-      left.appendChild(el("span", "meta-pill", "tools=[" + rnd.tool_calls.join(", ") + "]"));
+      left.appendChild(
+        el("span", "meta-pill", "tools=[" + rnd.tool_calls.join(", ") + "]"),
+      );
     }
     hdr.appendChild(left);
 
     var right = el("div", "round-meta");
-    var inTok = isFiniteNum(rnd.input_tokens) ? rnd.input_tokens : (matchedTrace ? matchedTrace.trace.input_tokens : null);
-    var outTok = isFiniteNum(rnd.output_tokens) ? rnd.output_tokens : (matchedTrace ? matchedTrace.trace.output_tokens : null);
+    var inTok = isFiniteNum(rnd.input_tokens)
+      ? rnd.input_tokens
+      : matchedTrace
+        ? matchedTrace.trace.input_tokens
+        : null;
+    var outTok = isFiniteNum(rnd.output_tokens)
+      ? rnd.output_tokens
+      : matchedTrace
+        ? matchedTrace.trace.output_tokens
+        : null;
     if (isFiniteNum(inTok) || isFiniteNum(outTok)) {
-      right.appendChild(el("span", "meta-pill", "tok=" + (inTok !== null ? inTok : "-") + "/" + (outTok !== null ? outTok : "-")));
+      right.appendChild(
+        el(
+          "span",
+          "meta-pill",
+          "tok=" +
+            (inTok !== null ? inTok : "-") +
+            "/" +
+            (outTok !== null ? outTok : "-"),
+        ),
+      );
     }
     if (isFiniteNum(rnd.peak_context_tokens)) {
-      right.appendChild(el("span", "meta-pill", "peak_ctx=" + rnd.peak_context_tokens));
+      right.appendChild(
+        el("span", "meta-pill", "peak_ctx=" + rnd.peak_context_tokens),
+      );
     }
-    if (matchedTrace && matchedTrace.trace.context_budget && matchedTrace.trace.context_budget.pruned_tool_result_count > 0) {
-      right.appendChild(el("span", "meta-pill", "pruned=" + matchedTrace.trace.context_budget.pruned_tool_result_count));
+    if (
+      matchedTrace &&
+      matchedTrace.trace.context_budget &&
+      matchedTrace.trace.context_budget.pruned_tool_result_count > 0
+    ) {
+      right.appendChild(
+        el(
+          "span",
+          "meta-pill",
+          "pruned=" +
+            matchedTrace.trace.context_budget.pruned_tool_result_count,
+        ),
+      );
     }
-    right.appendChild(el("span", "meta-pill", fmtNum(rnd.elapsed_ms, 1) + " ms"));
+    right.appendChild(
+      el("span", "meta-pill", fmtNum(rnd.elapsed_ms, 1) + " ms"),
+    );
     if (matchedTrace) {
       var jumpBtn = el("button", "jump-btn", "Waterfall");
       jumpBtn.type = "button";
@@ -893,7 +1245,9 @@
         if (targetEl) {
           targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
           targetEl.classList.add("wf-highlight");
-          setTimeout(function () { targetEl.classList.remove("wf-highlight"); }, 1800);
+          setTimeout(function () {
+            targetEl.classList.remove("wf-highlight");
+          }, 1800);
         }
       });
       right.appendChild(jumpBtn);
@@ -906,20 +1260,36 @@
     if (steps.length > 1) {
       steps.forEach(function (st) {
         var stWrap = el("div", "round-step");
-        var stMeta = ["Step #" + st.step_index + (st.finish_reason ? " [" + st.finish_reason + "]" : "")];
+        var stMeta = [
+          "Step #" +
+            st.step_index +
+            (st.finish_reason ? " [" + st.finish_reason + "]" : ""),
+        ];
         if (st.tool_calls && st.tool_calls.length > 0) {
           stMeta.push("calls=[" + st.tool_calls.join(", ") + "]");
         }
         if (isFiniteNum(st.input_tokens) || isFiniteNum(st.output_tokens)) {
-          stMeta.push("tok=" + (st.input_tokens !== null && st.input_tokens !== undefined ? st.input_tokens : "-") +
-            "/" + (st.output_tokens !== null && st.output_tokens !== undefined ? st.output_tokens : "-"));
+          stMeta.push(
+            "tok=" +
+              (st.input_tokens !== null && st.input_tokens !== undefined
+                ? st.input_tokens
+                : "-") +
+              "/" +
+              (st.output_tokens !== null && st.output_tokens !== undefined
+                ? st.output_tokens
+                : "-"),
+          );
         }
         stWrap.appendChild(el("div", "round-step-hdr", stMeta.join(" | ")));
-        stWrap.appendChild(el("pre", "detail-pre", st.reply || "<no text output>"));
+        stWrap.appendChild(
+          el("pre", "detail-pre", st.reply || "<no text output>"),
+        );
         card.appendChild(stWrap);
       });
     } else {
-      card.appendChild(el("pre", "detail-pre", "Reply: " + (rnd.reply || "<empty>")));
+      card.appendChild(
+        el("pre", "detail-pre", "Reply: " + (rnd.reply || "<empty>")),
+      );
     }
     return card;
   }
@@ -929,17 +1299,36 @@
     var box = el("div", "waterfall-box");
     box.id = buildWaterfallId(trace.run_id, labelPrefix);
     var hdr = el("div", "waterfall-header");
-    var titleText = (labelPrefix ? labelPrefix + " | " : "") +
-      "trial #" + traceRecord.repeat_index + " round #" + traceRecord.round_index +
-      " | run_id=" + trace.run_id.slice(0, 12) +
-      " | status=" + trace.status + " (" + trace.stop_reason + ")";
+    var titleText =
+      (labelPrefix ? labelPrefix + " | " : "") +
+      "trial #" +
+      traceRecord.repeat_index +
+      " round #" +
+      traceRecord.round_index +
+      " | run_id=" +
+      trace.run_id.slice(0, 12) +
+      " | status=" +
+      trace.status +
+      " (" +
+      trace.stop_reason +
+      ")";
     hdr.appendChild(el("span", "", titleText));
-    var prunedMeta = trace.context_budget && trace.context_budget.pruned_tool_result_count > 0
-      ? " | pruned=" + trace.context_budget.pruned_tool_result_count
-      : "";
-    hdr.appendChild(el("span", "", fmtNum(trace.elapsed_ms, 1) + " ms | tok=" +
-      (trace.input_tokens === null ? "-" : trace.input_tokens) + "/" +
-      (trace.output_tokens === null ? "-" : trace.output_tokens) + prunedMeta));
+    var prunedMeta =
+      trace.context_budget && trace.context_budget.pruned_tool_result_count > 0
+        ? " | pruned=" + trace.context_budget.pruned_tool_result_count
+        : "";
+    hdr.appendChild(
+      el(
+        "span",
+        "",
+        fmtNum(trace.elapsed_ms, 1) +
+          " ms | tok=" +
+          (trace.input_tokens === null ? "-" : trace.input_tokens) +
+          "/" +
+          (trace.output_tokens === null ? "-" : trace.output_tokens) +
+          prunedMeta,
+      ),
+    );
     box.appendChild(hdr);
 
     var spans = (trace.spans || []).slice().sort(function (a, b) {
@@ -957,15 +1346,23 @@
 
     spans.forEach(function (span) {
       var row = el("div", "span-row");
-      var label = el("div", "span-label", "#" + span.sequence + " " + span.name);
+      var label = el(
+        "div",
+        "span-label",
+        "#" + span.sequence + " " + span.name,
+      );
       var track = el("div", "span-track");
       var spStartMs = Date.parse(span.started_at);
-      var offsetMs = (!Number.isNaN(rootStartMs) && !Number.isNaN(spStartMs))
-        ? Math.max(0, spStartMs - rootStartMs)
-        : 0;
+      var offsetMs =
+        !Number.isNaN(rootStartMs) && !Number.isNaN(spStartMs)
+          ? Math.max(0, spStartMs - rootStartMs)
+          : 0;
       var durMs = Math.max(0, span.elapsed_ms || 0);
       var leftPct = Math.min(98, (offsetMs / totalMs) * 100);
-      var widthPct = Math.max(1.5, Math.min(100 - leftPct, (durMs / totalMs) * 100));
+      var widthPct = Math.max(
+        1.5,
+        Math.min(100 - leftPct, (durMs / totalMs) * 100),
+      );
 
       var barClass = "span-bar op-" + span.operation;
       if (span.status === "error") {
@@ -977,7 +1374,12 @@
       bar.style.left = leftPct.toFixed(2) + "%";
       bar.style.width = widthPct.toFixed(2) + "%";
 
-      if (span.operation === "chat" && span.ttft_ms !== null && span.ttft_ms !== undefined && durMs > 0) {
+      if (
+        span.operation === "chat" &&
+        span.ttft_ms !== null &&
+        span.ttft_ms !== undefined &&
+        durMs > 0
+      ) {
         var ttftPct = Math.min(100, Math.max(0, (span.ttft_ms / durMs) * 100));
         var marker = el("div", "ttft-marker");
         marker.style.left = ttftPct.toFixed(2) + "%";
@@ -987,9 +1389,14 @@
       track.appendChild(bar);
 
       var deltaInfo = getSpanDeltaSummary(span);
-      var deltaEl = el("div", "span-delta" + (deltaInfo && deltaInfo.cls ? " " + deltaInfo.cls : ""),
-        deltaInfo ? deltaInfo.text : "");
-      if (deltaInfo) { deltaEl.title = deltaInfo.text; }
+      var deltaEl = el(
+        "div",
+        "span-delta" + (deltaInfo && deltaInfo.cls ? " " + deltaInfo.cls : ""),
+        deltaInfo ? deltaInfo.text : "",
+      );
+      if (deltaInfo) {
+        deltaEl.title = deltaInfo.text;
+      }
 
       var timeEl = el("div", "span-time", fmtNum(durMs, 1) + " ms");
       row.appendChild(label);
@@ -1004,13 +1411,33 @@
         "round=" + (span.round_number === null ? "-" : span.round_number),
         "span_id=" + span.span_id,
       ];
-      if (span.error_type) { metaParts.push("error_type=" + span.error_type); }
-      if (span.ttft_ms !== null && span.ttft_ms !== undefined) { metaParts.push("ttft_ms=" + fmtNum(span.ttft_ms, 1)); }
-      if (span.model) { metaParts.push("model=" + span.model); }
-      if (span.finish_reason) { metaParts.push("finish_reason=" + span.finish_reason); }
-      if (span.input_tokens !== null && span.input_tokens !== undefined) { metaParts.push("input_tokens=" + span.input_tokens); }
-      if (span.output_tokens !== null && span.output_tokens !== undefined) { metaParts.push("output_tokens=" + span.output_tokens); }
-      if (span.tool_name) { metaParts.push("tool=" + span.tool_name + " (err=" + Boolean(span.tool_is_error) + ")"); }
+      if (span.error_type) {
+        metaParts.push("error_type=" + span.error_type);
+      }
+      if (span.ttft_ms !== null && span.ttft_ms !== undefined) {
+        metaParts.push("ttft_ms=" + fmtNum(span.ttft_ms, 1));
+      }
+      if (span.model) {
+        metaParts.push("model=" + span.model);
+      }
+      if (span.finish_reason) {
+        metaParts.push("finish_reason=" + span.finish_reason);
+      }
+      if (span.input_tokens !== null && span.input_tokens !== undefined) {
+        metaParts.push("input_tokens=" + span.input_tokens);
+      }
+      if (span.output_tokens !== null && span.output_tokens !== undefined) {
+        metaParts.push("output_tokens=" + span.output_tokens);
+      }
+      if (span.tool_name) {
+        metaParts.push(
+          "tool=" +
+            span.tool_name +
+            " (err=" +
+            Boolean(span.tool_is_error) +
+            ")",
+        );
+      }
       detail.appendChild(el("div", "mono", metaParts.join(" | ")));
 
       var stateBanner = buildSpanStateBanner(span);
@@ -1020,19 +1447,29 @@
 
       if (span.context_budget) {
         var compBar = renderCompositionBar(span.context_budget);
-        if (compBar) { detail.appendChild(compBar); }
+        if (compBar) {
+          detail.appendChild(compBar);
+        }
         detail.appendChild(el("div", "", "ContextBudget:"));
-        detail.appendChild(el("pre", "detail-pre", JSON.stringify(span.context_budget, null, 2)));
+        detail.appendChild(
+          el("pre", "detail-pre", JSON.stringify(span.context_budget, null, 2)),
+        );
       }
       if (span.payload) {
         detail.appendChild(el("div", "", "Redacted SpanPayload:"));
-        detail.appendChild(el("pre", "detail-pre", JSON.stringify(span.payload, null, 2)));
+        detail.appendChild(
+          el("pre", "detail-pre", JSON.stringify(span.payload, null, 2)),
+        );
       } else {
-        detail.appendChild(el("div", "mono", "SpanPayload: Not captured (metadata-only)"));
+        detail.appendChild(
+          el("div", "mono", "SpanPayload: Not captured (metadata-only)"),
+        );
       }
       if (span.attributes && Object.keys(span.attributes).length > 0) {
         detail.appendChild(el("div", "", "Attributes:"));
-        detail.appendChild(el("pre", "detail-pre", JSON.stringify(span.attributes, null, 2)));
+        detail.appendChild(
+          el("pre", "detail-pre", JSON.stringify(span.attributes, null, 2)),
+        );
       }
 
       row.addEventListener("click", function () {
@@ -1072,7 +1509,13 @@
         tr.appendChild(el("td", "mono", fmtNum(stats.min, digits)));
         tr.appendChild(el("td", "mono", fmtNum(stats.max, digits)));
         tr.appendChild(el("td", "mono", fmtNum(stats.spread, digits)));
-        tr.appendChild(el("td", "mono", stats.iqr === null ? "-" : fmtNum(stats.iqr, digits)));
+        tr.appendChild(
+          el(
+            "td",
+            "mono",
+            stats.iqr === null ? "-" : fmtNum(stats.iqr, digits),
+          ),
+        );
       } else {
         for (var i = 0; i < 5; i += 1) {
           tr.appendChild(el("td", "mono", "-"));
@@ -1103,25 +1546,48 @@
     });
 
     if (caseSummary) {
-      pane.appendChild(el("div", "mono",
-        "status=" + caseSummary.status +
-        " | pass_rate=" + fmtPct(caseSummary.pass_rate) +
-        " | tool_err=" + caseSummary.tool_error_count
-      ));
+      pane.appendChild(
+        el(
+          "div",
+          "mono",
+          "status=" +
+            caseSummary.status +
+            " | pass_rate=" +
+            fmtPct(caseSummary.pass_rate) +
+            " | tool_err=" +
+            caseSummary.tool_error_count,
+        ),
+      );
       (caseSummary.trials || []).forEach(function (trial) {
         var card = el("div", "round-card");
-        card.appendChild(el("div", "mono",
-          "Trial #" + trial.repeat_index + " [" + trial.status + "] elapsed=" + fmtNum(trial.elapsed_ms, 1) + "ms"
-        ));
+        card.appendChild(
+          el(
+            "div",
+            "mono",
+            "Trial #" +
+              trial.repeat_index +
+              " [" +
+              trial.status +
+              "] elapsed=" +
+              fmtNum(trial.elapsed_ms, 1) +
+              "ms",
+          ),
+        );
         var chkBadges = renderCheckBadges(trial.checks);
-        if (chkBadges) { card.appendChild(chkBadges); }
+        if (chkBadges) {
+          card.appendChild(chkBadges);
+        }
         var chart = renderContextChart(
           tracesByRepeat[String(trial.repeat_index)] || [],
-          title + " Trial #" + trial.repeat_index + " Context Trajectory"
+          title + " Trial #" + trial.repeat_index + " Context Trajectory",
         );
-        if (chart) { card.appendChild(chart); }
+        if (chart) {
+          card.appendChild(chart);
+        }
         (trial.rounds || []).forEach(function (rnd) {
-          card.appendChild(renderRoundCard(rnd, traceByRunId[rnd.run_id] || null, title));
+          card.appendChild(
+            renderRoundCard(rnd, traceByRunId[rnd.run_id] || null, title),
+          );
         });
         pane.appendChild(card);
       });
@@ -1153,7 +1619,13 @@
 
   function caseMatchesFilter(item) {
     if (searchQuery) {
-      var hay = (item.case_id + " " + item.suite + " " + (item.description || "")).toLowerCase();
+      var hay = (
+        item.case_id +
+        " " +
+        item.suite +
+        " " +
+        (item.description || "")
+      ).toLowerCase();
       if (hay.indexOf(searchQuery) === -1) {
         return false;
       }
@@ -1163,7 +1635,9 @@
     }
     if (data.kind === "diff") {
       if (activeFilter === "failed") {
-        return item.after_status === "failed" || item.before_status === "failed";
+        return (
+          item.after_status === "failed" || item.before_status === "failed"
+        );
       }
       return item.classification === activeFilter;
     }
@@ -1183,7 +1657,9 @@
       var afterCaseMap = groupCasesById(data.after_cases);
       var visible = diff.cases.filter(caseMatchesFilter);
       if (visible.length === 0) {
-        container.appendChild(el("div", "empty-state", "No cases match current filter."));
+        container.appendChild(
+          el("div", "empty-state", "No cases match current filter."),
+        );
         return;
       }
       visible.forEach(function (c) {
@@ -1196,33 +1672,61 @@
         left.appendChild(el("span", "case-id", c.case_id));
         left.appendChild(createBadge(c.suite, "suite"));
         left.appendChild(createBadge(c.classification, c.classification));
-        if (c.before_status) { left.appendChild(createBadge("before:" + c.before_status, c.before_status)); }
-        if (c.after_status) { left.appendChild(createBadge("after:" + c.after_status, c.after_status)); }
+        if (c.before_status) {
+          left.appendChild(
+            createBadge("before:" + c.before_status, c.before_status),
+          );
+        }
+        if (c.after_status) {
+          left.appendChild(
+            createBadge("after:" + c.after_status, c.after_status),
+          );
+        }
         summary.appendChild(left);
 
         var right = el("div", "case-metrics-inline");
-        right.appendChild(el("span", "", "pass=" + fmtDeltaPct(c.pass_rate_delta)));
-        right.appendChild(el("span", "", "lat=" + fmtDeltaNum(c.elapsed_ms_delta, 1) + "ms"));
-        right.appendChild(el("span", "", "in_tok=" + fmtDeltaNum(c.input_tokens_delta, 0)));
-        right.appendChild(el("span", "", "tool_err=" + (c.tool_error_delta > 0 ? "+" : "") + c.tool_error_delta));
+        right.appendChild(
+          el("span", "", "pass=" + fmtDeltaPct(c.pass_rate_delta)),
+        );
+        right.appendChild(
+          el("span", "", "lat=" + fmtDeltaNum(c.elapsed_ms_delta, 1) + "ms"),
+        );
+        right.appendChild(
+          el("span", "", "in_tok=" + fmtDeltaNum(c.input_tokens_delta, 0)),
+        );
+        right.appendChild(
+          el(
+            "span",
+            "",
+            "tool_err=" +
+              (c.tool_error_delta > 0 ? "+" : "") +
+              c.tool_error_delta,
+          ),
+        );
         summary.appendChild(right);
         details.appendChild(summary);
 
         var body = el("div", "case-body");
         if (c.reasons && c.reasons.length > 0) {
-          body.appendChild(el("div", "mono", "Reasons: " + c.reasons.join("; ")));
+          body.appendChild(
+            el("div", "mono", "Reasons: " + c.reasons.join("; ")),
+          );
         }
         var grid = el("div", "diff-grid");
-        grid.appendChild(renderSideBySidePane(
-          "Before",
-          beforeCaseMap[c.case_id] || null,
-          beforeMap[c.case_id] || []
-        ));
-        grid.appendChild(renderSideBySidePane(
-          "After",
-          afterCaseMap[c.case_id] || null,
-          afterMap[c.case_id] || []
-        ));
+        grid.appendChild(
+          renderSideBySidePane(
+            "Before",
+            beforeCaseMap[c.case_id] || null,
+            beforeMap[c.case_id] || [],
+          ),
+        );
+        grid.appendChild(
+          renderSideBySidePane(
+            "After",
+            afterCaseMap[c.case_id] || null,
+            afterMap[c.case_id] || [],
+          ),
+        );
         body.appendChild(grid);
         details.appendChild(body);
         container.appendChild(details);
@@ -1233,7 +1737,9 @@
     var traceMap = groupTracesByCase(data.traces);
     var visibleCases = data.report.cases.filter(caseMatchesFilter);
     if (visibleCases.length === 0) {
-      container.appendChild(el("div", "empty-state", "No cases match current filter."));
+      container.appendChild(
+        el("div", "empty-state", "No cases match current filter."),
+      );
       return;
     }
     visibleCases.forEach(function (c) {
@@ -1249,18 +1755,44 @@
       summary.appendChild(left);
 
       var right = el("div", "case-metrics-inline");
-      right.appendChild(el("span", "", "pass=" + fmtPct(c.pass_rate) + " (" + c.passed_count + "/" + c.repeats + ")"));
-      right.appendChild(el("span", "", "pass@1=" + fmtNum(c.pass_at_k["1"], 3)));
-      right.appendChild(el("span", "", "pass@k=" + fmtNum(lookupK(c.pass_at_k, c.repeats), 3)));
-      right.appendChild(el("span", "", "pass^k=" + fmtNum(lookupK(c.pass_pow_k, c.repeats), 3)));
-      right.appendChild(el("span", "", "med=" + (c.elapsed_ms ? fmtNum(c.elapsed_ms.median, 1) + "ms" : "-")));
+      right.appendChild(
+        el(
+          "span",
+          "",
+          "pass=" +
+            fmtPct(c.pass_rate) +
+            " (" +
+            c.passed_count +
+            "/" +
+            c.repeats +
+            ")",
+        ),
+      );
+      right.appendChild(
+        el("span", "", "pass@1=" + fmtNum(c.pass_at_k["1"], 3)),
+      );
+      right.appendChild(
+        el("span", "", "pass@k=" + fmtNum(lookupK(c.pass_at_k, c.repeats), 3)),
+      );
+      right.appendChild(
+        el("span", "", "pass^k=" + fmtNum(lookupK(c.pass_pow_k, c.repeats), 3)),
+      );
+      right.appendChild(
+        el(
+          "span",
+          "",
+          "med=" + (c.elapsed_ms ? fmtNum(c.elapsed_ms.median, 1) + "ms" : "-"),
+        ),
+      );
       summary.appendChild(right);
       details.appendChild(summary);
 
       var body = el("div", "case-body");
       body.appendChild(el("p", "case-desc", c.description));
       if (c.failed_checks && c.failed_checks.length > 0) {
-        body.appendChild(el("div", "mono", "Failed checks: " + c.failed_checks.join(", ")));
+        body.appendChild(
+          el("div", "mono", "Failed checks: " + c.failed_checks.join(", ")),
+        );
       }
       body.appendChild(renderDistributionTable(c));
 
@@ -1280,25 +1812,50 @@
         body.appendChild(el("h3", "", "Trials & Rounds"));
         c.trials.forEach(function (trial) {
           var tCard = el("div", "round-card");
-          tCard.appendChild(el("div", "mono",
-            "Trial #" + trial.repeat_index + " [" + trial.status + "]" +
-            " elapsed=" + fmtNum(trial.elapsed_ms, 1) + "ms" +
-            " rounds=" + trial.round_count +
-            " tool_calls=" + trial.tool_call_count +
-            " tool_errors=" + trial.tool_error_count +
-            (isFiniteNum(trial.peak_context_tokens) ? " peak_ctx=" + trial.peak_context_tokens : "") +
-            (isFiniteNum(trial.input_tokens) ? " in_tok=" + trial.input_tokens : "") +
-            (trial.error ? " error=" + trial.error : "")
-          ));
+          tCard.appendChild(
+            el(
+              "div",
+              "mono",
+              "Trial #" +
+                trial.repeat_index +
+                " [" +
+                trial.status +
+                "]" +
+                " elapsed=" +
+                fmtNum(trial.elapsed_ms, 1) +
+                "ms" +
+                " rounds=" +
+                trial.round_count +
+                " tool_calls=" +
+                trial.tool_call_count +
+                " tool_errors=" +
+                trial.tool_error_count +
+                (isFiniteNum(trial.peak_context_tokens)
+                  ? " peak_ctx=" + trial.peak_context_tokens
+                  : "") +
+                (isFiniteNum(trial.input_tokens)
+                  ? " in_tok=" + trial.input_tokens
+                  : "") +
+                (trial.error ? " error=" + trial.error : ""),
+            ),
+          );
           var chkBadges = renderCheckBadges(trial.checks);
-          if (chkBadges) { tCard.appendChild(chkBadges); }
+          if (chkBadges) {
+            tCard.appendChild(chkBadges);
+          }
           var chart = renderContextChart(
             caseTracesByRepeat[String(trial.repeat_index)] || [],
-            "Trial #" + trial.repeat_index + " Context Window Trajectory (tokens)"
+            "Trial #" +
+              trial.repeat_index +
+              " Context Window Trajectory (tokens)",
           );
-          if (chart) { tCard.appendChild(chart); }
+          if (chart) {
+            tCard.appendChild(chart);
+          }
           (trial.rounds || []).forEach(function (rnd) {
-            tCard.appendChild(renderRoundCard(rnd, caseTraceByRunId[rnd.run_id] || null, ""));
+            tCard.appendChild(
+              renderRoundCard(rnd, caseTraceByRunId[rnd.run_id] || null, ""),
+            );
           });
           body.appendChild(tCard);
         });
@@ -1349,17 +1906,32 @@
     panel.appendChild(listWrap);
 
     copyBtn.addEventListener("click", function () {
-      var md = rowRefs.map(function (ref) {
-        var mark = ref.cb.checked ? "x" : " ";
-        var extra = ref.note.value.trim() ? " -- " + ref.note.value.trim() : "";
-        return "- [" + mark + "] [" + ref.item.case_id + "] " + ref.item.prompt + extra;
-      }).join("\n");
+      var md = rowRefs
+        .map(function (ref) {
+          var mark = ref.cb.checked ? "x" : " ";
+          var extra = ref.note.value.trim()
+            ? " -- " + ref.note.value.trim()
+            : "";
+          return (
+            "- [" +
+            mark +
+            "] [" +
+            ref.item.case_id +
+            "] " +
+            ref.item.prompt +
+            extra
+          );
+        })
+        .join("\n");
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(md).then(function () {
-          statusSpan.textContent = "Copied Markdown!";
-        }, function () {
-          statusSpan.textContent = "Clipboard blocked; see preview below.";
-        });
+        navigator.clipboard.writeText(md).then(
+          function () {
+            statusSpan.textContent = "Copied Markdown!";
+          },
+          function () {
+            statusSpan.textContent = "Clipboard blocked; see preview below.";
+          },
+        );
       } else {
         var ta = document.createElement("textarea");
         ta.value = md;
@@ -1368,7 +1940,7 @@
         try {
           document.execCommand("copy");
           statusSpan.textContent = "Copied Markdown!";
-        } catch (_err) {
+        } catch {
           statusSpan.textContent = "Copy manually from box.";
         }
       }
@@ -1382,19 +1954,49 @@
     var grid = el("div", "glossary-grid");
     [
       ["tok", "token(s)，词元数；tok=in/out 表示真实输入/输出 token"],
-      ["in_tok / out_tok", "provider 返回的输入/输出 token 总量（Metric 表为整次 Trial 累加值）"],
+      [
+        "in_tok / out_tok",
+        "provider 返回的输入/输出 token 总量（Metric 表为整次 Trial 累加值）",
+      ],
       ["ctx", "context window，上下文窗口占用（单位 token）"],
       ["est", "estimated，本地估算 token（ASCII 1/4 tok，非 ASCII 1 tok）"],
-      ["peak_ctx", "single-req peak，单次请求发往模型的上下文估算 token 峰值（不跨轮累加）"],
-      ["ch / chars", "character(s)，字符数（如 +12.0k ch 表示新增约 12,000 字符）"],
+      [
+        "peak_ctx",
+        "single-req peak，单次请求发往模型的上下文估算 token 峰值（不跨轮累加）",
+      ],
+      [
+        "ch / chars",
+        "character(s)，字符数（如 +12.0k ch 表示新增约 12,000 字符）",
+      ],
       ["mem", "RoleMemory，注入系统指令的角色记忆字符数"],
-      ["HW / LW", "High Watermark / Low Watermark，历史裁剪触发高水位 / 回收目标低水位"],
-      ["TTFT", "Time To First Token，首字延迟（单位 ms，图中以白线标在 chat 条上）"],
-      ["med / Spread / IQR", "中位数 / 极差（Max - Min）/ 四分位距（重复试验 N >= 4 时计算）"],
-      ["pass@k / pass^k", "k 次试验至少成功 1 次的概率 / 连续 k 次全部成功的概率"],
-      ["R1 / R1.c2", "第 1 轮用户输入（Round #1）/ 第 1 轮内的第 2 次模型请求（chat round）"],
-      ["pruned / replayed", "已省略为占位符的历史工具结果条数 / 重启或续聊时从记录重放的已裁剪条数"],
-      ["err / max_req / lat", "错误次数 / 触达单轮最大请求上限次数 / 耗时延迟（ms）"]
+      [
+        "HW / LW",
+        "High Watermark / Low Watermark，历史裁剪触发高水位 / 回收目标低水位",
+      ],
+      [
+        "TTFT",
+        "Time To First Token，首字延迟（单位 ms，图中以白线标在 chat 条上）",
+      ],
+      [
+        "med / Spread / IQR",
+        "中位数 / 极差（Max - Min）/ 四分位距（重复试验 N >= 4 时计算）",
+      ],
+      [
+        "pass@k / pass^k",
+        "k 次试验至少成功 1 次的概率 / 连续 k 次全部成功的概率",
+      ],
+      [
+        "R1 / R1.c2",
+        "第 1 轮用户输入（Round #1）/ 第 1 轮内的第 2 次模型请求（chat round）",
+      ],
+      [
+        "pruned / replayed",
+        "已省略为占位符的历史工具结果条数 / 重启或续聊时从记录重放的已裁剪条数",
+      ],
+      [
+        "err / max_req / lat",
+        "错误次数 / 触达单轮最大请求上限次数 / 耗时延迟（ms）",
+      ],
     ].forEach(function (pair) {
       var item = el("div", "glossary-item");
       item.appendChild(el("span", "glossary-term", pair[0]));
@@ -1423,29 +2025,42 @@
 
     function countFor(key) {
       if (data.kind === "diff") {
-        if (key === "all") { return data.diff.cases.length; }
+        if (key === "all") {
+          return data.diff.cases.length;
+        }
         if (key === "failed") {
           return data.diff.cases.filter(function (c) {
             return c.after_status === "failed" || c.before_status === "failed";
           }).length;
         }
-        return data.diff.cases.filter(function (c) { return c.classification === key; }).length;
+        return data.diff.cases.filter(function (c) {
+          return c.classification === key;
+        }).length;
       }
-      if (key === "all") { return data.report.cases.length; }
+      if (key === "all") {
+        return data.report.cases.length;
+      }
       if (key === "failed") {
-        return data.report.cases.filter(function (c) { return c.status === "failed"; }).length;
+        return data.report.cases.filter(function (c) {
+          return c.status === "failed";
+        }).length;
       }
       return 0;
     }
 
     var tabButtons = [];
     filterDefs.forEach(function (pair) {
-      var btn = el("button", "tab-btn" + (pair[0] === activeFilter ? " active" : ""),
-        pair[1] + " (" + countFor(pair[0]) + ")");
+      var btn = el(
+        "button",
+        "tab-btn" + (pair[0] === activeFilter ? " active" : ""),
+        pair[1] + " (" + countFor(pair[0]) + ")",
+      );
       btn.type = "button";
       btn.addEventListener("click", function () {
         activeFilter = pair[0];
-        tabButtons.forEach(function (b) { b.classList.remove("active"); });
+        tabButtons.forEach(function (b) {
+          b.classList.remove("active");
+        });
         btn.classList.add("active");
         renderCaseCards(casesContainer);
       });
@@ -1466,12 +2081,20 @@
     var expandAll = el("button", "action-btn", "Expand All");
     expandAll.type = "button";
     expandAll.addEventListener("click", function () {
-      casesContainer.querySelectorAll("details.case-card").forEach(function (d) { d.open = true; });
+      casesContainer
+        .querySelectorAll("details.case-card")
+        .forEach(function (d) {
+          d.open = true;
+        });
     });
     var collapseAll = el("button", "action-btn", "Collapse All");
     collapseAll.type = "button";
     collapseAll.addEventListener("click", function () {
-      casesContainer.querySelectorAll("details.case-card").forEach(function (d) { d.open = false; });
+      casesContainer
+        .querySelectorAll("details.case-card")
+        .forEach(function (d) {
+          d.open = false;
+        });
     });
     rightTools.appendChild(search);
     rightTools.appendChild(expandAll);
@@ -1489,4 +2112,4 @@
   }
 
   renderApp();
-}());
+})();

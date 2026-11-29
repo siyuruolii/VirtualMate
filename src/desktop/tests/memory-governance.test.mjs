@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { _electron as electron } from "playwright";
+import { waitForCount } from "./ui-helpers.mjs";
 
 async function controlledModel() {
   const server = createServer();
@@ -60,15 +61,6 @@ function call(page, method, params = {}) {
     ({ method, params }) => globalThis.window.virtualmate.call(method, params),
     { method, params },
   );
-}
-
-async function waitForCount(locator, expected, timeoutMs = 10000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if ((await locator.count()) === expected) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.equal(await locator.count(), expected);
 }
 
 test(

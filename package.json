@@ -9,8 +9,8 @@
     "start": "npm run build && node src/desktop/start.cjs",
     "test:desktop": "node --test --test-concurrency=1 src/desktop/tests/*.test.mjs",
     "test:renderer": "node --test src/renderer/chat/state.test.mjs",
-    "format:check": "prettier --end-of-line auto --check src/renderer src/desktop package.json tsconfig.json vite.config.ts eslint.config.mjs",
-    "lint": "eslint src/renderer src/desktop vite.config.ts eslint.config.mjs",
+    "format:check": "prettier --end-of-line auto --check src/renderer src/desktop src/virtualmate/evaluation/assets/report.js src/virtualmate/evaluation/assets/report.css package.json tsconfig.json vite.config.ts eslint.config.mjs",
+    "lint": "eslint src/renderer src/desktop src/virtualmate/evaluation/assets/report.js vite.config.ts eslint.config.mjs",
     "check:fast": "npm run format:check && npm run lint && npm run build && npm run test:renderer",
     "check": "npm run check:fast && npm run test:desktop"
   },
