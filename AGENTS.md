@@ -18,6 +18,12 @@ Give every Python file under `src/virtualmate/` a module docstring and every fun
 
 When exploring the backend, use docstrings to navigate. Read the implementation and follow the relevant call paths before drawing conclusions about behavior.
 
+## Testing
+
+In async UI/IPC tests (e.g., Playwright / Electron E2E), await the post-action state transition (expected list count, updated item, or detachment of removed items) before asserting; never rely on `waitFor()` for an element already visible before the action or fixed sleeps.
+
+In cross-process or controlled-fixture tests (e.g., `chat.stop` / cancel flows over stdin + loopback TCP), synchronize on an explicit protocol handshake (`{"hold_cancel": true, "ack": true}` -> `{"hold_cancel_ack": true}`) or observable subprocess output before sending control signals, rather than signaling readiness immediately after socket `flush()`.
+
 ## Agent skills
 
 ### Issue tracker
