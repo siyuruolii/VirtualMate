@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from contextlib import suppress
 from dataclasses import asdict
 
 from pydantic import TypeAdapter
@@ -52,9 +53,8 @@ class FixtureModel(StreamingProvider):
                     parsed: object = json.loads(line)
                     if isinstance(parsed, dict) and parsed.get("hold_cancel") is True:
                         hold_cancel = True
-                        if parsed.get("ack") is True:
-                            writer.write(b'{"hold_cancel_ack":true}\n')
-                            await writer.drain()
+                        writer.write(b'{"hold_cancel_ack":true}\n')
+                        await writer.drain()
                         continue
                     yield event_adapter.validate_json(line)
             except asyncio.CancelledError:
@@ -64,6 +64,13 @@ class FixtureModel(StreamingProvider):
                 await writer.drain()
                 if line := await reader.readline():
                     yield event_adapter.validate_json(line)
+            except GeneratorExit:
+                if hold_cancel:
+                    with suppress(OSError):
+                        writer.write(b'{"cancelled":true}\n')
+                        await writer.drain()
+                        await reader.readline()
+                raise
             finally:
                 writer.close()
                 await writer.wait_closed()

@@ -1075,9 +1075,7 @@ class DesktopTest(unittest.TestCase):
                             json.dumps({"type": "text_delta", "delta": "半截摘要"})
                             + "\n"
                         )
-                        writer.write(
-                            json.dumps({"hold_cancel": True, "ack": True}) + "\n"
-                        )
+                        writer.write(json.dumps({"hold_cancel": True}) + "\n")
                         writer.flush()
                         self.assertEqual(
                             json.loads(reader.readline()),
@@ -1348,7 +1346,7 @@ class DesktopTest(unittest.TestCase):
                             json.dumps({"type": "response_start", "model": "fixture"})
                             + "\n"
                         )
-                        w1.write(json.dumps({"hold_cancel": True, "ack": True}) + "\n")
+                        w1.write(json.dumps({"hold_cancel": True}) + "\n")
                         w1.flush()
                         assert json.loads(r1.readline()) == {"hold_cancel_ack": True}
                         cons_started.set()

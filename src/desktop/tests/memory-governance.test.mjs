@@ -33,7 +33,10 @@ async function controlledModel() {
         request: await read(),
         closed,
         read,
-        holdCancel: () => send({ hold_cancel: true }),
+        async holdCancel() {
+          send({ hold_cancel: true });
+          assert.deepEqual(await read(), { hold_cancel_ack: true });
+        },
         start: () => send({ type: "response_start", model: "controlled" }),
         text: (text) => send({ type: "text_delta", delta: text }),
         finish: (reason = "stop") =>
@@ -197,8 +200,8 @@ test(
       // Cancellable consolidation: cancel mid-stream leaves active memories unchanged
       await page.getByRole("button", { name: "整理记忆", exact: true }).click();
       const firstRun = await model.accept();
-      firstRun.holdCancel();
       firstRun.start();
+      await firstRun.holdCancel();
       await page.getByRole("button", { name: "取消整理", exact: true }).click();
       assert.deepEqual(await firstRun.read(), { cancelled: true });
       firstRun.finish("interrupted");

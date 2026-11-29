@@ -151,9 +151,6 @@ class ControlledFixtureServer:
                 await writer.drain()
                 return
 
-            if turn.hold_cancel:
-                await send_obj({"hold_cancel": True})
-
             await send_obj({"type": "response_start", "model": turn.model})
             for delta in turn.text_deltas:
                 await send_obj({"type": "text_delta", "delta": delta})
@@ -171,6 +168,12 @@ class ControlledFixtureServer:
                 )
 
             if turn.hold_cancel:
+                await send_obj({"hold_cancel": True})
+                ack_line = await reader.readline()
+                if not ack_line:
+                    return
+                if json.loads(ack_line.decode("utf-8")) != {"hold_cancel_ack": True}:
+                    raise RuntimeError(f"Unexpected hold_cancel ack: {ack_line!r}")
                 cancelled_line = await reader.readline()
                 if cancelled_line:
                     for tail in turn.cancelled_tail:

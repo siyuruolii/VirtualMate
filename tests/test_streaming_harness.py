@@ -1,6 +1,8 @@
 import asyncio
+import json
 import unittest
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from virtualmate.adapters._provider_events import (
     ProviderErrorEvent,
@@ -25,6 +27,7 @@ from virtualmate.agent.provider_events import (
     AssistantSnapshot,
     TextDeltaEvent,
 )
+from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.messages import AssistantMessage, TextContent, message_text
 
 
@@ -287,3 +290,93 @@ class StreamingHarnessTest(unittest.IsolatedAsyncioTestCase):
         end = events[-1]
         assert isinstance(end, AgentEndEvent)
         self.assertEqual(end.status, "error")
+
+    async def test_fixture_model_hold_cancel_ack_and_generator_exit(self) -> None:
+        seen_cancelled: list[bool] = []
+        ack_events: list[dict[str, object]] = []
+        ack_seen = asyncio.Event()
+        turn_index = 0
+
+        async def handle_client(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            nonlocal turn_index
+            turn_index += 1
+            current_turn = turn_index
+            try:
+                _ = await reader.readline()
+                events_to_send: tuple[dict[str, object], ...] = (
+                    (
+                        {"type": "response_start", "model": "fixture"},
+                        {"type": "text_delta", "delta": "part"},
+                        {"hold_cancel": True},
+                    )
+                    if current_turn == 1
+                    else (
+                        {"type": "response_start", "model": "fixture"},
+                        {"hold_cancel": True},
+                        {"type": "text_delta", "delta": "part"},
+                    )
+                )
+                for obj in events_to_send:
+                    writer.write((json.dumps(obj) + "\n").encode("utf-8"))
+                await writer.drain()
+                ack_line = await reader.readline()
+                ack_events.append(json.loads(ack_line.decode("utf-8")))
+                ack_seen.set()
+                cancel_line = await reader.readline()
+                if cancel_line:
+                    seen_cancelled.append(
+                        bool(json.loads(cancel_line.decode("utf-8")).get("cancelled"))
+                    )
+                    writer.write(
+                        (
+                            json.dumps({"type": "text_delta", "delta": "late"}) + "\n"
+                        ).encode("utf-8")
+                    )
+                    await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
+        port = int(server.sockets[0].getsockname()[1])
+        try:
+            model = FixtureModel("fixture-controlled", port=port)
+            # 1) CancelledError while blocked on reader.readline() notifies server
+            stop = asyncio.Event()
+
+            async def trigger_stop_after_ack() -> None:
+                await ack_seen.wait()
+                stop.set()
+
+            stopper = asyncio.create_task(trigger_stop_after_ack())
+            stream = model.stream_response(
+                ModelInput(instructions="sys", messages=(), tools=()), stop
+            )
+            received: list[str] = []
+            async with aclosing(stream) as active:
+                async for event in active:
+                    if isinstance(event, TextDeltaEvent):
+                        received.append(event.delta)
+            await stopper
+            self.assertEqual(received, ["part"])
+            self.assertEqual(ack_events, [{"hold_cancel_ack": True}])
+            self.assertEqual(seen_cancelled, [True])
+
+            # 2) Explicit GeneratorExit while suspended at yield also notifies server
+            ack_seen.clear()
+            raw_gen = model._stream_provider_events(
+                ModelInput(instructions="sys", messages=(), tools=())
+            )
+            _start = await anext(raw_gen)
+            _delta = await anext(raw_gen)
+            await ack_seen.wait()
+            await raw_gen.aclose()
+            self.assertEqual(
+                ack_events, [{"hold_cancel_ack": True}, {"hold_cancel_ack": True}]
+            )
+            self.assertEqual(seen_cancelled, [True, True])
+        finally:
+            server.close()
+            await server.wait_closed()
