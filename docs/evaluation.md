@@ -2,7 +2,7 @@
 
 ## 最小 Harness 与 Smoke 验证命令
 
-本地与 CI 完整验证使用 `uv run --locked python scripts/verify.py`（日常快速迭代可用 `uv run --locked python scripts/verify.py --fast`）。真实模型单轮烟雾测试使用环境变量 `OPENAI_API_KEY` 配置凭据，再运行：
+本地与 CI 完整验证使用 `uv run --locked python scripts/verify.py`。日常快速迭代与中间切片交接使用 `uv run --locked python scripts/verify.py --fast`（覆盖静态检查、前端 `check:fast` 及全部非桌面子进程 Python 单测，跳过慢速子进程套件与 Electron E2E，全量全套回归交由 PR 的 GitHub Actions `verify` 作业统一执行）。注意 `tests/test_*_evaluation.py` 已在默认与 `--metadata-only` 双模式下跑完离线 `fixture` 套件，仅在需要留存 `.scratch/eval/` 产物做 `compare` 或 `promote` 时再单独执行 `virtualmate.evaluation run --mode fixture`（建议配合 `--suite` 限定范围）。真实模型单轮烟雾测试使用环境变量 `OPENAI_API_KEY` 配置凭据，再运行：
 
 ```powershell
 uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url https://api.deepseek.com

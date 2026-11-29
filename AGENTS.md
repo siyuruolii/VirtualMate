@@ -24,6 +24,8 @@ In async UI/IPC tests (e.g., Playwright / Electron E2E), await the post-action s
 
 In cross-process or controlled-fixture tests (e.g., `chat.stop` / cancel flows over stdin + loopback TCP), synchronize on an explicit protocol handshake (`{"hold_cancel": true, "ack": true}` -> `{"hold_cancel_ack": true}`) or observable subprocess output before sending control signals, rather than signaling readiness immediately after socket `flush()`.
 
+For local iteration and intermediate multi-agent slices, run targeted unit tests plus `uv run --locked python scripts/verify.py --fast` (which covers static checks, frontend fast checks, and all non-desktop-subprocess unit tests); avoid repeating slow desktop-subprocess suites (`tests.test_desktop`, `tests.test_*_evaluation`) across intermediate handoffs, and rely on Ubuntu CI (`scripts/verify.py`) for full Python + Electron E2E regression on PR branches. Because `tests/test_*_evaluation.py` already runs every fixture suite in both default-capture and `--metadata-only` modes, run `python -m virtualmate.evaluation run --mode fixture` only when generating `.scratch/eval/` artifacts for `compare` or `promote` (scoped with `--suite <changed>` when possible).
+
 ## Agent skills
 
 ### Issue tracker
