@@ -1,9 +1,20 @@
 import argparse
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
 from shutil import which
+
+PERSISTENCE_HELPER_PACKAGES: tuple[str, ...] = (
+    "roles",
+    "conversations",
+    "role_memory",
+    "storage",
+    "traces",
+)
+
+MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
 SLOW_SUBPROCESS_TEST_FILES: frozenset[str] = frozenset(
     {
@@ -25,7 +36,8 @@ def discover_fast_python_tests(tests_dir: Path = Path("tests")) -> tuple[str, ..
     )
 
 
-def verify_repository_classes() -> None:
+def verify_repository_classes(root: Path = Path("src/virtualmate")) -> None:
+    """Reject domain model definitions or imports inside persistence modules."""
     violations = []
     model_definitions = {
         "BaseModel",
@@ -37,8 +49,14 @@ def verify_repository_classes() -> None:
     }
     persistence_paths = sorted(
         {
-            *Path("src/virtualmate").rglob("repository.py"),
-            *Path("src/virtualmate/role_memory").glob("_*.py"),
+            *root.rglob("repository.py"),
+            *(
+                path
+                for pkg in PERSISTENCE_HELPER_PACKAGES
+                if (root / pkg).is_dir()
+                for path in (root / pkg).glob("_*.py")
+                if not path.name.startswith("__")
+            ),
         }
     )
     for path in persistence_paths:
@@ -182,7 +200,80 @@ def verify_agent_event_producers() -> None:
         raise SystemExit("\n".join(violations))
 
 
+def verify_python_docstrings(root: Path = Path("src/virtualmate")) -> None:
+    """Ensure every Python module and function under root defines a docstring."""
+    violations = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if not ast.get_docstring(tree):
+            violations.append(f"{path}:1: missing module docstring (see AGENTS.md)")
+        for node in ast.walk(tree):
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ) and not ast.get_docstring(node):
+                violations.append(
+                    f"{path}:{node.lineno}: missing docstring for {node.name} (see AGENTS.md)"
+                )
+    if violations:
+        raise SystemExit("\n".join(violations))
+
+
+def verify_doc_links(root: Path = Path(".")) -> None:
+    """Verify relative Markdown links in root docs and docs/ (excluding archived eval results)."""
+    md_paths: list[Path] = [
+        path
+        for path in (root / "AGENTS.md", root / "README.md", root / "GLOSSARY.md")
+        if path.is_file()
+    ]
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        for path in sorted(docs_dir.rglob("*.md")):
+            parts = path.parts
+            if any(
+                parts[i : i + 2] == ("evaluations", "results")
+                for i in range(len(parts) - 1)
+            ):
+                continue
+            md_paths.append(path)
+
+    violations = []
+    for md_path in md_paths:
+        in_fence = False
+        fence_char = ""
+        text = md_path.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                marker = stripped[0]
+                if not in_fence:
+                    in_fence = True
+                    fence_char = marker
+                elif marker == fence_char:
+                    in_fence = False
+                    fence_char = ""
+                continue
+            if in_fence:
+                continue
+            for raw_target in MARKDOWN_LINK_RE.findall(line):
+                target = raw_target.strip()
+                if not target or target.startswith(
+                    ("http://", "https://", "mailto:", "#")
+                ):
+                    continue
+                target_path = target.split("#", 1)[0].split("?", 1)[0].strip()
+                if not target_path:
+                    continue
+                resolved = (md_path.parent / target_path).resolve()
+                if not resolved.exists():
+                    violations.append(
+                        f"{md_path}:{lineno}: broken relative link '{target}'"
+                    )
+    if violations:
+        raise SystemExit("\n".join(violations))
+
+
 def main() -> None:
+    """Run static architecture checks, linters, type checks, and test suites."""
     parser = argparse.ArgumentParser(
         description="Run static checks, tests, and optional full E2E verification."
     )
@@ -196,13 +287,30 @@ def main() -> None:
     verify_repository_classes()
     verify_tool_modules(Path("src/virtualmate/agent/tools"))
     verify_agent_event_producers()
+    verify_python_docstrings()
+    verify_doc_links()
     python_paths = ("src/virtualmate", "tests", "scripts")
     npm = which("npm") or "npm"
 
     commands: list[tuple[str, ...]] = [
         ("ruff", "format", "--check", *python_paths),
         ("ruff", "check", *python_paths),
-        ("mypy", *python_paths),
+        (
+            "mypy",
+            "--platform",
+            "win32",
+            "--cache-dir",
+            ".mypy_cache/win32",
+            *python_paths,
+        ),
+        (
+            "mypy",
+            "--platform",
+            "linux",
+            "--cache-dir",
+            ".mypy_cache/linux",
+            *python_paths,
+        ),
         ("lint-imports",),
         (npm, "run", "check:fast"),
     ]
