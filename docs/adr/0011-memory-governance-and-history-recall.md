@@ -1,0 +1,9 @@
+# 角色记忆治理、归档安全网与基于会话记录流的历史回忆
+
+本决定承接并演进 [ADR 0002](0002-role-owned-memory.md)（角色记忆按角色归属、独立于聊天记录），同时修订 [长对话摘要压缩设计决策记录](../decisions-compaction.md) 中“压缩链路零触碰记忆”的前置红线，建立记忆治理与历史回忆的双轨体系：
+
+- **解除纯手动唯一写入限制，改为平等统一治理**：废弃早期仅允许用户手动增删改记忆的过渡限制，在维持**严格单角色隔离**的前提下，赋予模型与用户对同一套 `RoleMemory` 平等的新增、演进更新、冲突合并（如将旧偏好与新变化整合为连贯状态）和淘汰移除能力；不设人工/模型双权限分级或来源标签。
+- **采用 SQLite v5 统一存储、来源指针与归档安全网，而非独立 `.md` 活文档**：业务库升级为 `SCHEMA_VERSION = 5`（`virtualmate-v5.sqlite3`，沿用开发期[工程协作规则](../engineering-workflow.md#开发数据重置与证据保留)，不做 v4 旧库迁移）。相较于整文件改写本地 Markdown，SQLite 提供行级事务、Windows 锁安全性、`ON DELETE CASCADE` 删角级联清理以及精确到条目 ID 的更新与冲突合并；`source_entry_id`（`REFERENCES conversation_entries(entry_id) ON DELETE SET NULL`）为自动沉淀的记忆保留对话出处证据链；模型执行的更新、合并、淘汰或整理一律将旧条目转为 `archived`（立即退出活跃上下文但可在桌面端恢复，且继承 `pinned`），物理删除仅限用户在桌面界面手动确认执行。
+- **区分持久认知与近期便签（`note`），并将历史流水账剥离至 `conversation_entries`**：角色记忆收口为 `preference`、`profile`、`relationship`、`project` 四类长期认知与 `note` 一类带时效的近期动态/待办（通过 `ttl_days` 后端换算日期与独立请求日期锚点消除日期幻觉；到期或未置顶超 14 天温和归档），配合“临时/阶段性约束默认降级为 `note`”防过度泛化；回忆“过去具体说过什么”直接基于无损 `conversation_entries`（[ADR 0010](0010-unified-conversation-entries.md)）提供只读 `search_history` 检索工具，避免角色记忆膨胀，并在长对话摘要压缩后仍可回查原文细节。
+- **零外部依赖的 CJK 友好 FTS5 与两档零 Embedding 召回补强**：实测本机 SQLite 3.45.3 内置 `trigram` 分词对 1–2 字中文查询（如“咖啡”）返回空集；本方案采用纯 Python 对 CJK 字符按字插空并保留英文数字连续词，配合 SQLite 内置 `unicode61 remove_diacritics 2` 与精确短语查询，同时为 `conversation_entries` 补齐显式 `seq INTEGER PRIMARY KEY AUTOINCREMENT`（防止 `VACUUM` 导致外键内容表 `rowid` 漂移）与级联触发器。在此之上通过 `keywords` 上位/场景词索引、`search_memories` 空查询按分类浏览，以及 `system` 尾部小预算静态「溢出目录」，在不引入 Embedding 模型与外部向量库的前提下缓解长尾隐式语义漏召回。
+- **双路径写入、KV-Cache 保护与用户可控记忆整理**：日常对话通过受控记忆工具按需治理（闲聊零额外请求），主动摘要压缩（`watermark` / `inter_round`）前补跑一次可取消、失败不阻塞的 `Pre-Compaction Flush` 兜底；常驻核心记忆（上限 20 条 / 1,500 token）与静态溢出目录稳定注入 `system`，超预算按需召回经协议层临时前置附着到最后一条 `UserMessage`（不改 `system` 也不污染 `conversation_entries`）。全盘碎片合并与跨区冲突消解采用**用户可控触发的异步可取消整理**（不引入后台常驻守护线程），并以增量操作计划（未点名记忆 100% 不动）、`archived` 安全网、`pinned` 保护与 `>50%` 熔断上限四条硬护栏兜底。

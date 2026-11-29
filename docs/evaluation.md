@@ -16,9 +16,9 @@ uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url ht
 
 ## 每轮对话的运行轨迹
 
-每次对话运行在独立本地数据库 `<data_dir>/traces.sqlite3`（WAL 模式，`TRACE_SCHEMA_VERSION = 1`）中生成一条结构化 `RunTrace`，与业务库 `virtualmate-v4.sqlite3` 物理隔离。单次运行以 `invoke_agent` 为根跨度，按实际顺序记录 `user_persistence`、`context`、`compaction`、`chat`、`execute_tool` 与 `persistence` 子跨度，关联实际选中的 `message_ids` 与 `memory_ids`、各阶段耗时、`ttft_ms`、模型与 token 用量、逐轮 `ContextBudget` 数值（含 `pruned_tool_result_count`、`pruned_chars`、`compacted_message_count`、`summary_chars` 与 `dropped_message_count`）以及工具错误分类 `error_type`。架构与生命周期细节见[架构指南](architecture.md#独立运行轨迹与隐私边界)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md) 与 [ADR 0010](adr/0010-unified-conversation-entries.md)。
+每次对话运行与异步记忆整理均在独立本地数据库 `<data_dir>/traces.sqlite3`（WAL 模式，`TRACE_SCHEMA_VERSION = 1`）中生成一条结构化 `RunTrace`，与业务库 `virtualmate-v5.sqlite3` 物理隔离。单次运行以 `invoke_agent` 为根跨度，按实际顺序记录 `user_persistence`、`context`、`memory_flush`、`compaction`、`chat`、`execute_tool` 与 `persistence`（或 `trigger="consolidate"` 下的 `memory_consolidation`）子跨度，关联实际选中的 `message_ids` 与 `memory_ids`、双级记忆计数（`core_memory_count`、`recalled_memory_count`、`overflow_memory_count`、`active_memory_total`、`expired_note_count`）、各阶段耗时、`ttft_ms`、模型与 token 用量、逐轮 `ContextBudget` 数值（含 `pruned_tool_result_count`、`pruned_chars`、`compacted_message_count`、`summary_chars` 与 `dropped_message_count`）以及工具错误分类 `error_type`。架构与生命周期细节见[架构指南](architecture.md#独立运行轨迹与隐私边界)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md) 与 [ADR 0010](adr/0010-unified-conversation-entries.md)。
 
-日常运行（桌面端与 `smoke.py`）默认 `capture_content=False`，严格仅保存元数据，禁止任何正文或工具载荷落盘。仅在使用合成或脱敏数据的评估运行，或本机显式设置 `VIRTUALMATE_TRACE_CAPTURE_CONTENT=1` 时，才按“先脱敏再截断”规则捕获 `SpanPayload` 预览。本机排错可使用 `python -m virtualmate.traces inspect --db <path>` 或 `export --db <path> --output <out.jsonl>`。
+日常运行（桌面端与 `smoke.py`）默认 `capture_content=False`，严格仅保存元数据，禁止任何对话正文、记忆文本、`keywords`、检索词或工具载荷落盘。仅在使用合成或脱敏数据的评估运行，或本机显式设置 `VIRTUALMATE_TRACE_CAPTURE_CONTENT=1` 时，才按“先脱敏再截断”规则捕获 `SpanPayload` 预览。本机排错可使用 `python -m virtualmate.traces inspect --db <path>` 或 `export --db <path> --output <out.jsonl>`。
 
 ## 统一评估命令与产物布局
 
@@ -70,30 +70,37 @@ uv run --locked python -m virtualmate.evaluation promote `
 | --- | --- | --- |
 | 便携产物（可 `promote` 至 `docs/evaluations/results/`） | `report.json`、`eval_traces.jsonl`、`summary.md`、`report.html` | 汇总指标、去重后的结构化 `RunTrace` 索引、Markdown 摘要与零 CDN 单文件交互瀑布图 HTML；仅这些文件允许晋升入版本库。 |
 | 对比与实验台账（本地 `.scratch/eval/`） | `diff.json`、`diff.md`、`diff.html`、`.scratch/eval/decision.tsv` | 成对对比结果、零外部依赖对照 HTML 与调优决策台账。 |
-| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`state/trials/<case_id>__trial-<k>.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v4.sqlite3`、可选 `workspace/`） | 仅用于断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
+| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`state/trials/<case_id>__trial-<k>.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v5.sqlite3`、可选 `workspace/`） | 仅用于断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
 
 ## 现行评估套件与案例
 
-评估套件定义位于 `src/virtualmate/evaluation/suites/`，共 4 个套件、18 个案例（均接入 `assert_span_tree_valid` 及 `--metadata-only` 下的 `assert_metadata_only` 全表零泄露检查）：
+评估套件定义位于 `src/virtualmate/evaluation/suites/`，共 4 个套件、25 个案例（均接入 `assert_span_tree_valid` 及 `--metadata-only` 下的 `assert_metadata_only` 全表零泄露检查）：
 
 | 套件 | 版本 | 案例数 | 覆盖范围 |
 | --- | --- | --- | --- |
-| `memory` | `manual-memory/v4` | 5 | 手动记忆持久化、跨角色隔离、编辑、删除及对话不自动写记忆 |
+| `memory` | `memory/v5` | 12 | 持久/隔离/编辑/删除护栏、准入红线与降级、TTL/来源追踪、去重合并与软归档恢复、note 过期、双级召回与溢出目录、跨压缩历史回溯、Pre-Compaction Flush 与可控整理 |
 | `role` | `role-interaction/v2` | 4 | 人设差异、关系/示例对话隔离、会中编辑次轮生效与工具协同 |
 | `tool-loop` | `tool-loop/v1` | 3 | 工作区多轮工具链、错误恢复、流中取消续接与 8 轮上限 |
-| `context` | `context/v2` | 6 | 两层上下文治理（L1 工具裁剪、L2 滚动摘要压缩、超限恢复、降级取消与隐私零泄露） |
+| `context` | `context/v2` | 6 | 两层上下文治理（L1 工具裁剪、L2 滚动摘要压缩、Pre-Compaction Flush 取消零落盘、超限恢复、降级取消与隐私零泄露） |
 
-### 1. 手动记忆套件 `memory`（`manual-memory/v4`，5 例）
+### 1. 记忆治理与回忆套件 `memory`（`memory/v5`，12 例）
 
-由早期的手动记忆基线迁移到统一 `EvalSession` 与 `RunTrace.memory_ids` 断言，持续验证以下五类行为：
+由 `manual-memory/v4`（5 例）升级而来，在保留持久/隔离/编辑/删除核心护栏的基础上覆盖完整 v5 记忆治理与跨压缩历史回忆（设计见[记忆治理设计](design/memory-governance.md)与[记忆治理决策](decisions-memory-governance.md)）：
 
-| 案例 ID | 通过条件 |
-| --- | --- |
-| `restart` | 用户手动添加的记忆在后端重启后仍可查看，同一角色后续回复的 `memory_ids` 注入该 ID 且 `ContextBudget.memory_count == 1`。 |
-| `isolation` | 仅为角色 A 添加的记忆不会出现在角色 B 的记忆列表或上下文中（`memory_count == 0`）。 |
-| `edit` | 跨角色修改与空白文本编辑被拒绝，合法编辑保留原 ID，重启后新对话使用更新后的内容。 |
-| `delete` | 跨角色删除被拒绝；删除记忆并重启后，旧聊天记录完整保留，后续运行 `memory_ids` 为空且不会自动恢复该记忆。 |
-| `chat-no-write` | 用户在对话中表达偏好，当前对话可以使用该消息，角色记忆列表与 `memory_ids` 保持为空。 |
+| 案例 ID | 支持模式 | 通过条件 |
+| --- | --- | --- |
+| `restart` | `fixture`、`real` | 手动添加的记忆在后端重启后保留，`memory_ids` 注入该 ID 且 `ContextBudget.memory_count == 1`。 |
+| `isolation` | `fixture`、`real` | 仅为角色 A 添加的记忆不会出现在角色 B 的记忆列表或上下文中（`memory_count == 0`）。 |
+| `edit` | `fixture`、`real` | 跨角色修改与空白文本编辑被拒绝，合法编辑保留原 ID 并刷新 `updated_at`，重启后新对话使用更新后的内容。 |
+| `delete` | `fixture`、`real` | 跨角色删除被拒绝；删除记忆并重启后，旧聊天记录完整保留，后续运行 `memory_ids` 为空且不会自动恢复。 |
+| `admission-and-noise-guard` | `fixture`、`real` | 闲聊与一次性微任务零误写，凭据/密钥红线被 `save_memory` 拒收且不原样回显，临时状态自动归类或降级为 `note`。 |
+| `ttl-and-source-trace` | `fixture` | 校验 `save_memory` 的 `ttl_days` 本地日期换算、`source_entry_id` 来源绑定，以及 `expires_at`/`ttl_days` 互斥与非 `note` 传 TTL 的校验拦截。 |
+| `dedup-merge-and-soft-archive` | `fixture` | 相似/冲突偏好通过 `save_memory` 自动去重合并并继承 `pinned=True`，`archive_memory` 软归档记录 `superseded_by`，且支持 `memories.restore` 恢复与冲突后回溯。 |
+| `note-expiry-and-restore` | `fixture` | 过期 `note` 在开启新对话时惰性归档、重启后仍保持 `archived` 且不注入上下文，通过 `memories.restore` 刷新后可重新召回。 |
+| `two-tier-recall-and-overflow` | `fixture` | 活跃记忆超过 20 条时，Tier 1 保持 `<= 20` 注入 `system` 并附静态溢出目录，Tier 2 通过 `keywords` 隐式召回、空 `query` 分类浏览与 FTS5 精确检索注入最后一条 `user` 消息。 |
+| `history-search-across-compaction` | `fixture` | 长对话触发压缩折叠早期消息后，通过 `search_history`（FTS5）跨压缩点精确找回已折叠的原始对话细节。 |
+| `pre-compaction-flush` | `fixture` | 主动压缩前触发 `Pre-Compaction Flush`（含本地日期锚点、`tools=()`、`memory_flush` 跨度），`hold_cancel` 取消时零记忆写入，报错或非法 JSON 时不阻塞摘要压缩与正常回复。 |
+| `controlled-consolidation` | `fixture` | 验证用户可控 `memories.consolidate` / `memories.consolidate_cancel` 与 `trigger="consolidate"` 轨迹：取消零写入、`pinned` 禁单独归档并合并继承、`>50%` 熔断零写入、未点名记忆原样保留、零正文/零 `keywords` 落盘。 |
 
 ### 2. 角色交互套件 `role`（`role-interaction/v2`，4 例）
 
@@ -127,12 +134,14 @@ uv run --locked python -m virtualmate.evaluation promote `
 | `compaction-after-pruning-escalation` | `fixture`、`real` | 先读大日志并混合 `write`/`edit` 工作区文件触发 L1 工具裁剪，再经多轮对话跨过 75% 水位升级触发 L2 摘要压缩；校验先 `ToolResultPrunedEntry` 后 `compaction` 跨度与 `CompactionEntry`、`system` 指令纯净且摘要前置合入首条 `user`、**确定性文件轨迹**（`read_files`/`modified_files` 准确）、**反破功（Anti-OOC）**、**低重查率**（后续提问不无意义重复 `read` 已读文件）、重启后 UI 完整保留而模型只消费摘要+尾部，以及 `--metadata-only` 全表零摘要正文与零文件路径泄露。 |
 | `compaction-chained-rolling-and-restart` | `fixture`、`real` | 第 1 阶段植入明确被否决或报错的方案并穿插 L1 裁剪，连续跨水位触发 ≥2 次滚动压缩；校验业务库存在 ≥2 条经 `previous_compaction_entry_id` 串联的 `CompactionEntry`、二次压缩以 `<previous_summary>` 为锚定基线、第 1 阶段硬事实与已否决方案不丢失（**反重复踩坑**，后续不重复踩已否决路径）、重启后从最新压缩点起步并仅叠加锚点后活跃切片的裁剪记录、**反破功**及 `--metadata-only` 零正文与零路径泄露。 |
 | `compaction-overflow-recovery` | `fixture`（`real` 模式记为 `skipped`） | 覆盖两条超限恢复路径：① 第 1 轮返回 `context_overflow` 后闭合失败 `chat` 跨度，同次运行内触发 `trigger="overflow"` 应急压缩落盘 `CompactionEntry` 并在第 2 轮重发成功；② 单轮多步连续读大文件（`last_user_index == 0`）命中超限时，通过轮内早期工具批次放宽裁剪（`allow_intra_turn_earlier_batches=True`）清理已消费结果并重发完成，且 `--metadata-only` 零泄露。 |
-| `compaction-failure-fallback-and-cancel` | `fixture`（`real` 模式记为 `skipped`） | ① 主动摘要模型报错或返回反膨胀摘要（未过净收益门控）时，验证零 `CompactionEntry` 落盘、失败 `compaction` 跨度（`error_type="compaction_error"`）、当次内存截断前缀（`dropped_message_count > 0`）继续完成回复并附非致命 `warning`；② 压缩流挂起（`hold_cancel=True`）时响应 `compaction_start` 点 `chat.stop` 干净取消（`status="cancelled"`、零 `CompactionEntry` 落盘、`recovery="retry"` 且重试正常恢复），且 `--metadata-only` 零泄露。 |
+| `compaction-failure-fallback-and-cancel` | `fixture`（`real` 模式记为 `skipped`） | ① 主动摘要模型报错或返回反膨胀摘要（未过净收益门控）时，验证零 `CompactionEntry` 落盘、失败 `compaction` 跨度（`error_type="compaction_error"`）、当次内存截断前缀（`dropped_message_count > 0`）继续完成回复并附非致命 `warning`；② 压缩摘要流挂起或 `Pre-Compaction Flush` 流挂起（`hold_cancel=True`）时响应 `compaction_start` 点 `chat.stop` 干净取消（`status="cancelled"`、零记忆/零 `CompactionEntry` 落盘、`recovery="retry"` 且重试正常恢复），且 `--metadata-only` 零泄露。 |
 
 真实模型运行后均应结合 `summary.md` / `report.html` 的人工评审清单抽样复核角色口吻与工具协同效果。可复现的失败经脱敏后加入回归集，记录方式见[工程协作与记录](engineering-workflow.md)。
 
-- 当前新体系真实模型基线：[2026-11-26-trace-eval-real-v1](evaluations/results/2026-11-26-trace-eval-real-v1/summary.md)（`deepseek-chat` / `deepseek-flash`，`memory` 5/5、`role` 4/4、`tool-loop` 2/2 通过、`tool-cancellation-and-cap` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-26-trace-eval-real-v1/report.html)；同期 `smoke.py` `role-chat/v3` 默认零正文与 `--capture-content` 双模式实测通过）。
-- `context/v2` 长对话压缩真实模型基线：[2026-11-28-compaction-real-v1](evaluations/results/2026-11-28-compaction-real-v1/summary.md)（`deepseek-chat`，4/4 可执行真实模型用例通过、`compaction-overflow-recovery` 与 `compaction-failure-fallback-and-cancel` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-compaction-real-v1/report.html)）。
+- 历史 v4 体系真实模型基线：[2026-11-26-trace-eval-real-v1](evaluations/results/2026-11-26-trace-eval-real-v1/summary.md)（`deepseek-chat` / `deepseek-flash`，旧 `memory` 5/5、`role` 4/4、`tool-loop` 2/2 通过、`tool-cancellation-and-cap` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-26-trace-eval-real-v1/report.html)；同期 `smoke.py` `role-chat/v3` 默认零正文与 `--capture-content` 双模式实测通过）。
+- 历史 `context/v2` 真实模型基线：[2026-11-28-compaction-real-v1](evaluations/results/2026-11-28-compaction-real-v1/summary.md)（`deepseek-chat`，4/4 可执行真实模型用例通过、`compaction-overflow-recovery` 与 `compaction-failure-fallback-and-cancel` 按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-compaction-real-v1/report.html)）。
+- 当前 `memory/v5` + `context/v2` 全套离线基线（`--suite all --mode fixture`，2026-11-28）：默认正文捕获与 `--metadata-only` 双模式均 **25/25 全部通过**（`memory/v5` 12/12、`role-interaction/v2` 4/4、`tool-loop/v1` 3/3、`context/v2` 6/6，0 失败、0 跳过，`trace_records = 104`）。
+- 当前 `memory/v5` 真实模型基线：[2026-11-28-memory-v5-real-v1](evaluations/results/2026-11-28-memory-v5-real-v1/summary.md)（`deepseek-chat`，5/5 可运行真实模型用例全部通过，7 个 `fixture`-only 治理深度用例按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-memory-v5-real-v1/report.html)；同期在 `memory/v5` 运行时下对 `context/v2` `compaction-after-pruning-escalation` 做真实模型抽检通过，`Pre-Compaction Flush` + 滚动压缩触发正常且零密钥泄露）。
 
 ## 历史评估归档与参考
 
@@ -148,8 +157,8 @@ uv run --locked python -m virtualmate.evaluation promote `
 
 默认 DeepSeek 端点的带工具请求使用非思考模式。DeepSeek 的思考模式需要在后续工具轮次回传推理内容。见 [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)与[工具调用示例](https://api-docs.deepseek.com/guides/tool_calls/)。
 
-## 长对话上下文压缩
+## 长对话上下文压缩与记忆治理
 
-两层上下文治理现已完整落地并由 `ContextGovernor` 统一协调（设计见[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)与 [ADR 0010](adr/0010-unified-conversation-entries.md)）：Layer 1 执行历史及轮内早批次工具结果 `50%/30%` 水位裁剪并落盘 `ToolResultPrunedEntry`；Layer 2 在达到 `75%` 模型窗口水位（封顶 `160K`）或命中 Provider `context_overflow` 时生成四维结构化（含已否决方案与确定性文件轨迹）滚动摘要并落盘 `CompactionEntry`，在协议层归入 `user` 层级前置合入首条保留 `user` 消息（不修改 `system` 指令与 `RoleMemory`）。
+两层上下文治理与长期记忆治理由 `ContextGovernor` 与 `RoleMemoryLifecycle` 协同落地（设计见[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)、[记忆治理设计](design/memory-governance.md)、[记忆治理决策](decisions-memory-governance.md)与 [ADR 0010](adr/0010-unified-conversation-entries.md)）：Layer 1 执行历史及轮内早批次工具结果 `50%/30%` 水位裁剪并落盘 `ToolResultPrunedEntry`；Layer 2 在达到 `75%` 模型窗口水位（封顶 `160K`）时先执行 `Pre-Compaction Flush`（并按 `active_count > 30` 阈值执行可选溢出整理）再生成四维结构化（含已否决方案与确定性文件轨迹）滚动摘要并落盘 `CompactionEntry`，在协议层归入 `user` 层级前置合入首条保留 `user` 消息（不修改 `system` 指令与 `RoleMemory`），同时将 Tier 2 召回记忆注入最后一条 `UserMessage`。
 
-运行轨迹（`TRACE_SCHEMA_VERSION = 1`）同步记录 `compaction` 跨度、`CompactionPayload`（默认 `capture_content=False` 严格为 `None`，且 `attributes` 零摘要正文、零文件路径原文）以及 `ContextBudget`（`compacted_message_count`、`summary_chars`、`dropped_message_count` 与裁剪指标）。评估套件已升级至 `context/v2`（6 例），沿用改造前采集的 `fixture` 基线配合 `evaluation compare` 验证关键事实保留、防破功、防重复踩坑、确定性文件轨迹、输入 token、峰值上下文、延迟以及 `memory` 套件（含 `chat-no-write`）零回归；后续调整水位、净收益门控或摘要策略时继续先采基线再对比报告逐例变化与决策台账，是否追加 `--mode real` 对比由用户结合 API 成本确认后执行。
+运行轨迹（`TRACE_SCHEMA_VERSION = 1`）同步记录 `memory_flush`、`memory_consolidation` 与 `compaction` 跨度及 `trigger="consolidate"` 运行（默认 `capture_content=False` 严格零正文、零 `keywords`、零检索词、零摘要正文、零路径原文）。评估套件已同步升级至 `memory/v5`（12 例）与 `context/v2`（6 例），全套 4 套件共 25 例均支持 `--mode fixture` 与 `--metadata-only` 确定性回归；后续调整记忆准入、召回预算、整理护栏或压缩水位时继续先采基线再经 `evaluation compare` 对照报告指标，是否追加 `--mode real` 对比由用户结合 API 成本确认后执行。

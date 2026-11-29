@@ -43,13 +43,18 @@ class FixtureModel(StreamingProvider):
                         message.model_dump(mode="json") for message in request.messages
                     ],
                     "compaction_summary": request.compaction_summary,
+                    "recalled_memories": request.recalled_memories,
                     "max_output_tokens": request.max_output_tokens,
                 }
                 writer.write(json.dumps(payload, ensure_ascii=True).encode() + b"\n")
                 await writer.drain()
                 while line := await reader.readline():
-                    if json.loads(line) == {"hold_cancel": True}:
+                    parsed: object = json.loads(line)
+                    if isinstance(parsed, dict) and parsed.get("hold_cancel") is True:
                         hold_cancel = True
+                        if parsed.get("ack") is True:
+                            writer.write(b'{"hold_cancel_ack":true}\n')
+                            await writer.drain()
                         continue
                     yield event_adapter.validate_json(line)
             except asyncio.CancelledError:

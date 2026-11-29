@@ -1,4 +1,4 @@
-"""组装本机后端，通过标准输入输出处理桌面请求和推送聊天事件。"""
+"""组装本机后端，通过标准输入输出处理桌面请求和推送聊天与记忆整理事件。"""
 
 import argparse
 import asyncio
@@ -23,9 +23,14 @@ from virtualmate.agent import (
     local_time_tool,
     workspace_tools,
 )
-from virtualmate.application import Chat, RoleLifecycle
+from virtualmate.application import (
+    Chat,
+    MemoryConsolidationOutcome,
+    RoleLifecycle,
+    RoleMemoryLifecycle,
+)
 from virtualmate.conversations import Conversations
-from virtualmate.role_memory import RoleMemories
+from virtualmate.role_memory import RoleMemories, RoleMemory
 from virtualmate.roles import AvatarStore, Roles
 from virtualmate.storage import connect
 from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
@@ -38,6 +43,7 @@ from .protocol import (
     Failure,
     ForRole,
     KeepAvatar,
+    ListMemories,
     Notification,
     Params,
     RemoveAvatar,
@@ -45,11 +51,31 @@ from .protocol import (
     Request,
     Result,
     SendMessage,
+    SetMemoryPinned,
     StopRun,
     Success,
     UpdateMemory,
     UpdateRole,
 )
+
+
+class _CombinedRoleRunGuard:
+    """将对话运行与记忆整理运行合并为统一的 RoleRunGuard，保护角色编辑与删除互斥。"""
+
+    def __init__(self, chat: Chat, memory_lifecycle: RoleMemoryLifecycle) -> None:
+        """持有聊天协调器与记忆生命周期协调器以联合查询活动运行状态。"""
+        self._chat = chat
+        self._memory_lifecycle = memory_lifecycle
+
+    def has_active_run(self, role_id: str) -> bool:
+        """判断指定角色是否正处于聊天回复或记忆整理之中。"""
+        return self._chat.has_active_run(
+            role_id
+        ) or self._memory_lifecycle.has_active_consolidation(role_id)
+
+    def clear_role_state(self, role_id: str) -> None:
+        """在角色删除后委托聊天协调器清理内存中的恢复状态。"""
+        self._chat.clear_role_state(role_id)
 
 
 def _capture_content_enabled() -> bool:
@@ -82,6 +108,53 @@ def write(message: BaseModel) -> None:
     print(json.dumps(message.model_dump(mode="json"), ensure_ascii=True), flush=True)
 
 
+def _dispatch_update_memory(
+    memory_lifecycle: RoleMemoryLifecycle, update: UpdateMemory
+) -> RoleMemory:
+    """依据请求中实际显式提供的字段调用记忆更新，区分未传与显式清空过期时间。"""
+    has_expires = "expires_at" in update.model_fields_set
+    has_ttl = "ttl_days" in update.model_fields_set
+    if has_expires and has_ttl:
+        return memory_lifecycle.update(
+            update.role_id,
+            update.memory_id,
+            update.text,
+            category=update.category,
+            keywords=update.keywords,
+            pinned=update.pinned,
+            expires_at=update.expires_at,
+            ttl_days=update.ttl_days,
+        )
+    if has_expires:
+        return memory_lifecycle.update(
+            update.role_id,
+            update.memory_id,
+            update.text,
+            category=update.category,
+            keywords=update.keywords,
+            pinned=update.pinned,
+            expires_at=update.expires_at,
+        )
+    if has_ttl:
+        return memory_lifecycle.update(
+            update.role_id,
+            update.memory_id,
+            update.text,
+            category=update.category,
+            keywords=update.keywords,
+            pinned=update.pinned,
+            ttl_days=update.ttl_days,
+        )
+    return memory_lifecycle.update(
+        update.role_id,
+        update.memory_id,
+        update.text,
+        category=update.category,
+        keywords=update.keywords,
+        pinned=update.pinned,
+    )
+
+
 async def serve(
     data_dir: Path,
     model: Model,
@@ -100,7 +173,7 @@ async def serve(
     tools: tuple[Tool, ...] = (local_time_tool(),)
     if project_root is not None:
         tools += workspace_tools(project_root)
-    with closing(connect(data_dir / "virtualmate-v4.sqlite3")) as connection:
+    with closing(connect(data_dir / "virtualmate-v5.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):
@@ -124,7 +197,33 @@ async def serve(
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,
             )
-            role_lifecycle = RoleLifecycle(roles, chat, avatars=avatars)
+
+            def emit_consolidation(
+                outcome: MemoryConsolidationOutcome, memories_changed: bool
+            ) -> None:
+                """复用 Chat 通知通道向桌面端推送记忆整理结果与刷新标记。"""
+                chat.emit_memory_update(
+                    outcome.role_id,
+                    memories_changed=memories_changed,
+                    consolidation=outcome,
+                )
+
+            memory_lifecycle = RoleMemoryLifecycle(
+                roles,
+                memories,
+                chat,
+                model=model,
+                on_run_started=chat.register_external_run,
+                on_run_finished=chat.unregister_external_run,
+                on_consolidation=emit_consolidation,
+                on_consolidation_trace=chat.record_consolidation_trace,
+            )
+            chat.register_close_hook(memory_lifecycle.close)
+            role_lifecycle = RoleLifecycle(
+                roles,
+                _CombinedRoleRunGuard(chat, memory_lifecycle),
+                avatars=avatars,
+            )
 
             def dispatch(request: Request) -> Result:
                 """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
@@ -187,32 +286,75 @@ async def serve(
                         )
                     case "chat.send":
                         message = SendMessage.model_validate(request.params)
+                        if memory_lifecycle.has_active_consolidation(message.role_id):
+                            raise ValueError("当前角色正在整理记忆，请等待结束。")
                         return chat.start(message.role_id, text=message.text)
                     case "chat.continue":
                         choice = ForRole.model_validate(request.params)
+                        if memory_lifecycle.has_active_consolidation(choice.role_id):
+                            raise ValueError("当前角色正在整理记忆，请等待结束。")
                         return chat.start(choice.role_id, recovery="continue")
                     case "chat.retry":
                         choice = ForRole.model_validate(request.params)
+                        if memory_lifecycle.has_active_consolidation(choice.role_id):
+                            raise ValueError("当前角色正在整理记忆，请等待结束。")
                         return chat.start(choice.role_id, recovery="retry")
                     case "chat.stop":
                         chat.stop(StopRun.model_validate(request.params).run_id)
                         return None
                     case "memories.list":
-                        role_id = ForRole.model_validate(request.params).role_id
-                        roles.get(role_id)
-                        return memories.list_for_role(role_id)
+                        query_params = ListMemories.model_validate(request.params)
+                        return memory_lifecycle.list(
+                            query_params.role_id,
+                            status=query_params.status,
+                            category=query_params.category,
+                            query=query_params.query,
+                        )
+                    case "memories.maintenance":
+                        return memory_lifecycle.maintenance_state(
+                            ForRole.model_validate(request.params).role_id
+                        )
                     case "memories.add":
                         addition = AddMemory.model_validate(request.params)
-                        roles.get(addition.role_id)
-                        return memories.add(addition.role_id, addition.text)
+                        return memory_lifecycle.add(
+                            addition.role_id,
+                            addition.text,
+                            category=addition.category,
+                            keywords=addition.keywords,
+                            pinned=addition.pinned,
+                            expires_at=addition.expires_at,
+                            ttl_days=addition.ttl_days,
+                        )
                     case "memories.update":
                         update = UpdateMemory.model_validate(request.params)
-                        return memories.update(
-                            update.role_id, update.memory_id, update.text
+                        return _dispatch_update_memory(memory_lifecycle, update)
+                    case "memories.set_pinned":
+                        pin_req = SetMemoryPinned.model_validate(request.params)
+                        return memory_lifecycle.set_pinned(
+                            pin_req.role_id, pin_req.memory_id, pin_req.pinned
+                        )
+                    case "memories.archive":
+                        archive_req = DeleteMemory.model_validate(request.params)
+                        return memory_lifecycle.archive(
+                            archive_req.role_id, archive_req.memory_id
+                        )
+                    case "memories.restore":
+                        restore_req = DeleteMemory.model_validate(request.params)
+                        return memory_lifecycle.restore(
+                            restore_req.role_id, restore_req.memory_id
                         )
                     case "memories.delete":
                         deletion = DeleteMemory.model_validate(request.params)
-                        memories.delete(deletion.role_id, deletion.memory_id)
+                        memory_lifecycle.delete(deletion.role_id, deletion.memory_id)
+                        return None
+                    case "memories.consolidate":
+                        consolidate_req = ForRole.model_validate(request.params)
+                        return memory_lifecycle.start_consolidation(
+                            consolidate_req.role_id
+                        )
+                    case "memories.consolidate_cancel":
+                        cancel_req = StopRun.model_validate(request.params)
+                        memory_lifecycle.cancel_consolidation(cancel_req.run_id)
                         return None
                 assert_never(request.method)
 

@@ -13,7 +13,7 @@ from virtualmate.evaluation import (
 
 
 class MemoryEvaluationTest(unittest.TestCase):
-    def test_five_memory_cases_default_capture_content(self) -> None:
+    def test_memory_v5_cases_default_capture_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "eval-out"
             process = subprocess.run(
@@ -32,7 +32,7 @@ class MemoryEvaluationTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=120,
+                timeout=600,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
 
@@ -40,17 +40,28 @@ class MemoryEvaluationTest(unittest.TestCase):
                 (out / "report.json").read_text(encoding="utf-8")
             )
             self.assertEqual(report.meta.suite, "memory")
-            self.assertEqual(
-                report.meta.suite_versions.get("memory"), "manual-memory/v4"
-            )
+            self.assertEqual(report.meta.suite_versions.get("memory"), "memory/v5")
             self.assertTrue(report.meta.capture_content)
             self.assertEqual(report.human_review, "not_applicable")
-            self.assertEqual(report.total_cases, 5)
-            self.assertEqual(report.passed_cases, 5)
+            self.assertEqual(report.total_cases, 12)
+            self.assertEqual(report.passed_cases, 12)
             self.assertEqual(report.failed_cases, 0)
             self.assertEqual(
                 [case.case_id for case in report.cases],
-                ["restart", "isolation", "edit", "delete", "chat-no-write"],
+                [
+                    "restart",
+                    "isolation",
+                    "edit",
+                    "delete",
+                    "admission-and-noise-guard",
+                    "ttl-and-source-trace",
+                    "dedup-merge-and-soft-archive",
+                    "note-expiry-and-restore",
+                    "two-tier-recall-and-overflow",
+                    "history-search-across-compaction",
+                    "pre-compaction-flush",
+                    "controlled-consolidation",
+                ],
             )
             for case in report.cases:
                 with self.subTest(case=case.case_id):
@@ -71,10 +82,9 @@ class MemoryEvaluationTest(unittest.TestCase):
             ]
             self.assertTrue(records)
             for record in records:
-                self.assertEqual(record.trace.model, "fixture")
                 self.assertTrue(record.trace.content_captured)
 
-    def test_memory_metadata_only_enforces_zero_content(self) -> None:
+    def test_memory_v5_metadata_only_enforces_zero_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "eval-meta"
             process = subprocess.run(
@@ -87,8 +97,6 @@ class MemoryEvaluationTest(unittest.TestCase):
                     "memory",
                     "--mode",
                     "fixture",
-                    "--cases",
-                    "restart,isolation",
                     "--metadata-only",
                     "--output",
                     str(out),
@@ -96,14 +104,23 @@ class MemoryEvaluationTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=120,
+                timeout=600,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
             report = EvalReport.model_validate_json(
                 (out / "report.json").read_text(encoding="utf-8")
             )
+            self.assertEqual(report.meta.suite_versions.get("memory"), "memory/v5")
             self.assertFalse(report.meta.capture_content)
-            self.assertEqual(report.passed_cases, 2)
+            self.assertEqual(report.passed_cases, 12)
+            self.assertEqual(report.failed_cases, 0)
+            for case in report.cases:
+                with self.subTest(case=case.case_id):
+                    check_names = {check.name for check in case.trials[0].checks}
+                    self.assertIn("traces_metadata_only", check_names)
+                    self.assertTrue(
+                        all(check.passed for check in case.trials[0].checks)
+                    )
 
             records = [
                 EvalTraceRecord.model_validate_json(line)

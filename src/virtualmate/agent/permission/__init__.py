@@ -6,9 +6,21 @@ from pydantic import JsonValue
 
 from ..tool import Tool, ToolError
 from ..tools.bash import COMMAND_TOOL_NAME
+from ..tools.history_search import SEARCH_HISTORY_TOOL
 from ..tools.local_time import LOCAL_TIME_TOOL
+from ..tools.memory_archive import ARCHIVE_MEMORY_TOOL
+from ..tools.memory_save import SAVE_MEMORY_TOOL
+from ..tools.memory_search import SEARCH_MEMORIES_TOOL
 
 FILE_TOOL_NAMES = frozenset(("read", "write", "edit"))
+MEMORY_TOOL_NAMES = frozenset(
+    (
+        SAVE_MEMORY_TOOL,
+        ARCHIVE_MEMORY_TOOL,
+        SEARCH_MEMORIES_TOOL,
+        SEARCH_HISTORY_TOOL,
+    )
+)
 
 
 def permits_tool(name: str, tool: Tool) -> bool:
@@ -16,6 +28,7 @@ def permits_tool(name: str, tool: Tool) -> bool:
     return (
         name == LOCAL_TIME_TOOL
         or name in FILE_TOOL_NAMES
+        or name in MEMORY_TOOL_NAMES
         or (name == COMMAND_TOOL_NAME and tool.workspace is not None)
     )
 

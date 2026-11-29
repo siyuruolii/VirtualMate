@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from time import perf_counter
 from uuid import uuid4
@@ -22,6 +22,7 @@ from .compaction import BudgetRebaseSnapshot, CompactionAttempt, ContextGovernor
 from .context import (
     CompactionPolicy,
     CompactionState,
+    CompactionTrigger,
     ToolResultPruningPolicy,
     estimate_message_token_units,
     text_token_units,
@@ -29,13 +30,22 @@ from .context import (
 from .events import AgentEndEvent, AgentEvent, RunStatus
 from .instructions import RoleProfile, build_instructions
 from .loop import run_agent_loop
-from .memory import Memory
+from .memory import (
+    CoreMemoryPolicy,
+    Memory,
+    MemoryFlushResult,
+    MemoryStore,
+    format_recalled_memories_section,
+    select_core_memories,
+)
 from .permission import permits_tool
 from .tool import INTERRUPTED, Tool, failed_tool_result
 from .trace import (
     CompactionRecorded,
     ContextBudget,
     ContextPrepared,
+    ErrorType,
+    MemoryFlushRecorded,
     RunTrace,
     RunTrigger,
     TraceCaptureConfig,
@@ -97,6 +107,14 @@ async def run_turn(
     *,
     model: Model,
     memories: Sequence[Memory] = (),
+    overflow_memories: Sequence[Memory] = (),
+    recalled_memories: Sequence[Memory] = (),
+    active_memory_total: int | None = None,
+    expired_note_count: int = 0,
+    memory_store: MemoryStore | None = None,
+    today_local: str | None = None,
+    consolidate_overflow_threshold: int = 30,
+    entry_ids_by_message_id: Mapping[str, str] | None = None,
     stop: asyncio.Event | None = None,
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
@@ -109,23 +127,48 @@ async def run_turn(
     on_pruned: Callable[[tuple[str, ...], int], None] | None = None,
     on_persist_compaction: Callable[[CompactionAttempt], str | None] | None = None,
     on_compaction: Callable[[CompactionRecorded], None] | None = None,
+    on_memory_flush: Callable[[MemoryFlushRecorded], None] | None = None,
+    on_overflow_consolidation: Callable[
+        [MemoryStore, Model, asyncio.Event, str], Awaitable[None]
+    ]
+    | None = None,
     on_context_budget_updated: Callable[[ContextBudget, int], None] | None = None,
 ) -> AsyncGenerator[AgentEvent]:
-    """组装模型请求并托管两层上下文治理，可选发出边界事实并透传运行循环事件。"""
+    """组装模型请求并托管两层上下文治理与记忆冲刷，可选发出边界事实并透传运行循环事件。"""
     run_id = run_id or uuid4().hex
     stop = stop if stop is not None else asyncio.Event()
     started_at = utc_now_iso()
     started_perf = perf_counter()
-    memories = tuple(memories)
-    instructions = build_instructions(role, memories=memories, has_tools=bool(tools))
+
+    if overflow_memories:
+        core_memories = tuple(memories)
+        effective_overflow = tuple(overflow_memories)
+    else:
+        core_memories, effective_overflow = select_core_memories(
+            memories, CoreMemoryPolicy()
+        )
+    recalled_tuple = tuple(recalled_memories)
+    recalled_section = format_recalled_memories_section(recalled_tuple)
+
+    instructions = build_instructions(
+        role,
+        memories=core_memories,
+        overflow_memories=effective_overflow,
+        has_tools=bool(tools),
+    )
     permitted_definitions = tuple(
         tool.definition for tool in tools if permits_tool(tool.definition.name, tool)
     )
-    prompt_base_token_units = text_token_units(instructions) + sum(
-        text_token_units(definition.name)
-        + text_token_units(definition.description)
-        + text_token_units(json.dumps(definition.parameters, ensure_ascii=False))
-        for definition in permitted_definitions
+    recalled_units = text_token_units(recalled_section) if recalled_section else 0
+    prompt_base_token_units = (
+        text_token_units(instructions)
+        + recalled_units
+        + sum(
+            text_token_units(definition.name)
+            + text_token_units(definition.description)
+            + text_token_units(json.dumps(definition.parameters, ensure_ascii=False))
+            for definition in permitted_definitions
+        )
     )
     tool_definitions_chars = sum(
         len(definition.name)
@@ -133,7 +176,19 @@ async def run_turn(
         + len(json.dumps(definition.parameters, ensure_ascii=False))
         for definition in permitted_definitions
     )
-    memory_chars = sum(len(memory.text) for memory in memories)
+    injected_memory_ids = tuple(
+        dict.fromkeys(
+            [*(memory.id for memory in core_memories), *(m.id for m in recalled_tuple)]
+        )
+    )
+    memory_chars = sum(len(memory.text) for memory in core_memories) + sum(
+        len(memory.text) for memory in recalled_tuple
+    )
+    resolved_active_total = (
+        active_memory_total
+        if active_memory_total is not None
+        else len(core_memories) + len(effective_overflow)
+    )
 
     def build_updated_budget(
         updated_messages: Sequence[Message],
@@ -152,7 +207,7 @@ async def run_turn(
         effective_base_units = max(0, base_token_units - messages_units)
         return build_context_budget(
             instructions_chars=len(instructions),
-            memory_count=len(memories),
+            memory_count=len(injected_memory_ids),
             memory_chars=memory_chars,
             messages=updated_messages,
             tool_definition_count=len(permitted_definitions),
@@ -168,6 +223,37 @@ async def run_turn(
             pruned_chars=pruned_chars,
             compacted_message_count=total_compacted_message_count,
             summary_chars=summary_chars,
+        )
+
+    def handle_flush_result(
+        trigger: CompactionTrigger,
+        round_number: int | None,
+        result: MemoryFlushResult,
+    ) -> None:
+        """将记忆冲刷结果翻译为只读零正文 MemoryFlushRecorded 边界事实。"""
+        if on_memory_flush is None:
+            return
+        mapped_error: ErrorType | None = result.error_type
+        on_memory_flush(
+            MemoryFlushRecorded(
+                run_id=run_id,
+                trigger=trigger,
+                outcome=result.outcome,
+                started_at=result.started_at,
+                ended_at=result.ended_at,
+                elapsed_ms=result.elapsed_ms,
+                round_number=round_number,
+                saved_count=result.saved_count,
+                archived_count=result.archived_count,
+                deduplicated_count=result.deduplicated_count,
+                rejected_count=result.rejected_count,
+                skipped_count=result.skipped_count,
+                written_memory_ids=result.written_memory_ids,
+                error_type=mapped_error,
+                model=result.model,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+            )
         )
 
     def handle_budget_rebased(snapshot: BudgetRebaseSnapshot) -> None:
@@ -244,9 +330,17 @@ async def run_turn(
         on_compaction=on_persist_compaction,
         on_compaction_recorded=handle_compaction_attempt,
         on_budget_updated=handle_budget_rebased,
+        memory_store=memory_store,
+        today_local=today_local,
+        consolidate_overflow_threshold=consolidate_overflow_threshold,
+        entry_ids_by_message_id=entry_ids_by_message_id,
+        on_flush_recorded=handle_flush_result,
+        on_overflow_consolidation=on_overflow_consolidation,
     )
     normalized = model_history(messages)
-    initial = governor.prepare_initial_context(instructions, normalized)
+    initial = governor.prepare_initial_context(
+        instructions, normalized, recalled_memories=recalled_section
+    )
     context = initial.context
     pruned = initial.pruning
 
@@ -257,7 +351,7 @@ async def run_turn(
         effective_base_units = max(0, initial.base_token_units - initial_messages_units)
         budget = build_context_budget(
             instructions_chars=len(instructions),
-            memory_count=len(memories),
+            memory_count=len(injected_memory_ids),
             memory_chars=memory_chars,
             messages=context.messages,
             tool_definition_count=len(permitted_definitions),
@@ -280,7 +374,7 @@ async def run_turn(
                 ended_at=advance_utc_iso(started_at, elapsed_ms),
                 elapsed_ms=elapsed_ms,
                 message_ids=tuple(message.message_id for message in context.messages),
-                memory_ids=tuple(memory.id for memory in memories),
+                memory_ids=injected_memory_ids,
                 context_budget=budget,
                 instructions=instructions,
                 latest_user_text=_latest_user_text(messages),
@@ -301,6 +395,11 @@ async def run_turn(
                     "replayed_pruned_count": pruned.already_pruned_count,
                     "newly_pruned_count": len(pruned.newly_pruned_ids),
                     "newly_pruned_chars": pruned.newly_pruned_chars,
+                    "core_memory_count": len(core_memories),
+                    "recalled_memory_count": len(recalled_tuple),
+                    "overflow_memory_count": len(effective_overflow),
+                    "active_memory_total": resolved_active_total,
+                    "expired_note_count": expired_note_count,
                 },
             )
         )
@@ -318,6 +417,14 @@ async def run_observed_turn(
     *,
     model: Model,
     memories: Sequence[Memory] = (),
+    overflow_memories: Sequence[Memory] = (),
+    recalled_memories: Sequence[Memory] = (),
+    active_memory_total: int | None = None,
+    expired_note_count: int = 0,
+    memory_store: MemoryStore | None = None,
+    today_local: str | None = None,
+    consolidate_overflow_threshold: int = 30,
+    entry_ids_by_message_id: Mapping[str, str] | None = None,
     stop: asyncio.Event | None = None,
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
@@ -348,6 +455,14 @@ async def run_observed_turn(
             messages,
             model=model,
             memories=memories,
+            overflow_memories=overflow_memories,
+            recalled_memories=recalled_memories,
+            active_memory_total=active_memory_total,
+            expired_note_count=expired_note_count,
+            memory_store=memory_store,
+            today_local=today_local,
+            consolidate_overflow_threshold=consolidate_overflow_threshold,
+            entry_ids_by_message_id=entry_ids_by_message_id,
             stop=stop,
             run_id=resolved_run_id,
             tools=tools,
@@ -358,6 +473,7 @@ async def run_observed_turn(
             initial_compaction=initial_compaction,
             on_context=observer.on_context,
             on_compaction=observer.on_compaction,
+            on_memory_flush=observer.on_memory_flush,
             on_context_budget_updated=observer.rebase_context_budget,
         )
     ) as events:

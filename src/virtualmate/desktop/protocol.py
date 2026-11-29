@@ -4,10 +4,22 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from virtualmate.application import ChatHistory, ChatUpdate
+from virtualmate.application import (
+    ChatHistory,
+    ChatUpdate,
+)
 from virtualmate.conversations import MessageEntry
 from virtualmate.messages import UserText
-from virtualmate.role_memory import MemoryText, RoleMemory
+from virtualmate.role_memory import (
+    IsoDate,
+    MemoryCategory,
+    MemoryKeyword,
+    MemoryMaintenanceState,
+    MemoryStatus,
+    MemoryText,
+    RoleMemory,
+    TtlDays,
+)
 from virtualmate.roles import (
     MAX_BASE64_CHARS,
     OptionalExampleDialogue,
@@ -24,18 +36,26 @@ type AvatarBase64 = Annotated[
 
 
 class Params(BaseModel):
+    """桌面协议请求、响应与通知的严格 Pydantic 基类。"""
+
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
 
 class KeepAvatar(Params):
+    """保持角色现有头像不变的更新选项。"""
+
     kind: Literal["keep"] = "keep"
 
 
 class RemoveAvatar(Params):
+    """移除角色现有头像的更新选项。"""
+
     kind: Literal["remove"]
 
 
 class ReplaceAvatar(Params):
+    """使用新 Base64 图片替换角色头像的更新选项。"""
+
     kind: Literal["replace"]
     base64: AvatarBase64
 
@@ -46,6 +66,8 @@ type AvatarChange = Annotated[
 
 
 class CreateRole(Params):
+    """创建角色的请求参数。"""
+
     name: RoleName
     soul: Soul
     summary: OptionalRoleSummary = None
@@ -55,10 +77,14 @@ class CreateRole(Params):
 
 
 class ForRole(Params):
+    """按角色标识定位资源的通用请求参数。"""
+
     role_id: str
 
 
 class UpdateRole(ForRole):
+    """更新角色资料与头像的请求参数。"""
+
     name: RoleName
     soul: Soul
     summary: OptionalRoleSummary = None
@@ -68,26 +94,62 @@ class UpdateRole(ForRole):
 
 
 class SendMessage(ForRole):
+    """发送用户聊天消息的请求参数。"""
+
     text: UserText
 
 
+class ListMemories(ForRole):
+    """按状态、分类与可选检索词筛选角色记忆列表的请求参数。"""
+
+    status: MemoryStatus | Literal["all"] = "active"
+    category: MemoryCategory | None = None
+    query: str | None = None
+
+
 class AddMemory(ForRole):
+    """新增角色记忆的请求参数，支持分类、关键词、置顶与 note 时效参数。"""
+
     text: MemoryText
+    category: MemoryCategory = "preference"
+    keywords: list[MemoryKeyword] = Field(default_factory=list)
+    pinned: bool = False
+    expires_at: IsoDate | None = None
+    ttl_days: TtlDays | None = None
 
 
 class DeleteMemory(ForRole):
+    """按角色与记忆标识定位单条记忆的请求参数。"""
+
     memory_id: str
 
 
 class UpdateMemory(DeleteMemory):
+    """更新角色记忆内容与治理字段的请求参数。"""
+
     text: MemoryText
+    category: MemoryCategory | None = None
+    keywords: list[MemoryKeyword] | None = None
+    pinned: bool | None = None
+    expires_at: IsoDate | None = None
+    ttl_days: TtlDays | None = None
+
+
+class SetMemoryPinned(DeleteMemory):
+    """切换单条角色记忆置顶状态的请求参数。"""
+
+    pinned: bool
 
 
 class StopRun(Params):
+    """停止进行中对话或记忆整理任务的请求参数。"""
+
     run_id: str
 
 
 class Request(Params):
+    """桌面端通过标准输入发送的 JSON-RPC 风格请求包络。"""
+
     id: int
     method: Literal[
         "roles.list",
@@ -102,9 +164,15 @@ class Request(Params):
         "chat.retry",
         "chat.stop",
         "memories.list",
+        "memories.maintenance",
         "memories.add",
         "memories.update",
+        "memories.set_pinned",
+        "memories.archive",
+        "memories.restore",
         "memories.delete",
+        "memories.consolidate",
+        "memories.consolidate_cancel",
     ]
     params: dict[str, object] = Field(default_factory=dict)
 
@@ -112,6 +180,7 @@ class Request(Params):
 type Result = (
     Role
     | RoleMemory
+    | MemoryMaintenanceState
     | str
     | ChatHistory
     | list[Role]
@@ -122,14 +191,20 @@ type Result = (
 
 
 class Success(Params):
+    """桌面请求成功响应包络。"""
+
     id: int
     result: Result
 
 
 class Failure(Params):
+    """桌面请求失败响应包络。"""
+
     id: int | None
     error: str
 
 
 class Notification(Params):
+    """桌面后端主动向渲染器推送的异步通知包络。"""
+
     update: ChatUpdate

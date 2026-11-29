@@ -708,6 +708,22 @@ class EvalSession:
         run_id = str(self.call("chat.retry", role_id=role_id))
         return self._wait_for_run(run_id, "[retry]", raise_on_error=raise_on_error)
 
+    def wait_for_consolidation(self, run_id: str) -> tuple[dict[str, Any], RunTrace]:
+        """消费桌面推送直到匹配指定 run_id 的记忆整理终态，并加载对应的 RunTrace。"""
+        while True:
+            payload = self._read_line()
+            if "update" not in payload:
+                continue
+            update = payload["update"]
+            consolidation = update.get("consolidation")
+            if (
+                isinstance(consolidation, dict)
+                and consolidation.get("run_id") == run_id
+            ):
+                trace = self._load_run_trace(run_id)
+                self.traces.append(trace)
+                return dict(update), trace
+
     def probe(
         self,
         role_id: str,

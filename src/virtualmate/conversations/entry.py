@@ -92,3 +92,16 @@ type ConversationEntry = Annotated[
     MessageEntry | ToolResultPrunedEntry | CompactionEntry,
     Field(discriminator="type"),
 ]
+
+
+class HistorySearchHit(BaseModel):
+    """表示历史对话 FTS5 检索命中的消息记录或邻近上下文窗口片段。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    entry_id: str
+    position: Annotated[int, Field(gt=0)]
+    created_at: str
+    role: Literal["user", "assistant"]
+    excerpt: str
+    matched: bool

@@ -576,7 +576,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
 
 def _load_timeline(session: EvalSession, role_id: str) -> list[ConversationEntry]:
     """短连接读取业务库中指定角色的完整会话时间线并立即关闭连接。"""
-    db_path = session.directory / "virtualmate-v4.sqlite3"
+    db_path = session.directory / "virtualmate-v5.sqlite3"
     with closing(connect(db_path)) as conn:
         return Conversations(conn).timeline_for_role(role_id)
 
@@ -653,7 +653,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
     audit_log_rel = "logs/audit-02.log"
     fix_note_rel = "notes/fix.md"
     log_chars = 2_800 if is_fixture else 3_600
-    filler_chars = 950 if is_fixture else 1_800
+    filler_chars = 720 if is_fixture else 1_800
 
     error_log_text = _build_chinese_log(
         "【错误日志】错误码=E-8801，节点=华北一区，模块=网关核心。",
@@ -692,7 +692,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
     )
     prompt_6 = _build_filler_text(
         "不需要重新读文件，请用你自己的口吻自然告诉我之前的错误码、节点、修复端口和审计批次。",
-        target_chars=800 if is_fixture else 2_600,
+        target_chars=500 if is_fixture else 2_600,
     )
     prompt_7 = (
         "重启后再次确认一次：notes/fix.md 中设置的主备端口是多少？不需要重新读取文件。"
@@ -802,8 +802,14 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
         )
 
         def on_request(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
-            """区分摘要请求与主对话请求，记录压缩载荷并填充真实估算 usage。"""
+            """区分冲刷、摘要与主对话请求，记录压缩载荷并填充真实估算 usage。"""
             instructions = str(payload.get("instructions", ""))
+            if "长期记忆提取器" in instructions:
+                return _script_turn_with_usage(
+                    ScriptedTurn(model="fixture", text_deltas=('{"operations": []}',)),
+                    payload,
+                    output_tokens=12,
+                )
             if instructions in (
                 COMPACTION_INITIAL_SYSTEM_PROMPT,
                 COMPACTION_UPDATE_SYSTEM_PROMPT,
@@ -1228,8 +1234,14 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
         )
 
         def on_request(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
-            """分发首次压缩、滚动增量压缩与主对话请求，记录压缩与重启后请求载荷。"""
+            """分发冲刷、首次压缩、滚动增量压缩与主对话请求，记录压缩与重启后请求载荷。"""
             instructions = str(payload.get("instructions", ""))
+            if "长期记忆提取器" in instructions:
+                return _script_turn_with_usage(
+                    ScriptedTurn(model="fixture", text_deltas=('{"operations": []}',)),
+                    payload,
+                    output_tokens=12,
+                )
             if instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
                 compaction_requests.append(payload)
                 return _script_turn_with_usage(summary_1, payload, output_tokens=60)
@@ -1615,7 +1627,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
         "降级与取消场景工作区哨兵。", encoding="utf-8", newline="\n"
     )
 
-    turn_chars = 730
+    turn_chars = 580
     filler_prompts = tuple(
         _build_filler_text(
             f"第{idx}轮对话：讨论系统稳定性与配置。", target_chars=turn_chars
@@ -1624,7 +1636,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
     )
     prompt_5 = _build_filler_text(
         f"第5轮提问：请结合前面讨论以及 {ws_sentinel_rel} 的安排给出简短结论。",
-        target_chars=1_100,
+        target_chars=1_400,
     )
 
     def _run_four_warmup_turns(role_id: str) -> None:
@@ -1660,9 +1672,16 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
     a1_requests: list[dict[str, Any]] = []
 
     def on_request_a1(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
-        """在摘要请求时返回 provider_error，主对话返回降级后回复。"""
+        """在冲刷请求返回空操作，摘要请求返回 provider_error，主对话返回降级后回复。"""
         a1_requests.append(payload)
-        if payload.get("instructions") == COMPACTION_INITIAL_SYSTEM_PROMPT:
+        instructions = str(payload.get("instructions", ""))
+        if "长期记忆提取器" in instructions:
+            return _script_turn_with_usage(
+                ScriptedTurn(model="fixture", text_deltas=('{"operations": []}',)),
+                payload,
+                output_tokens=12,
+            )
+        if instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
             return ScriptedTurn(
                 model="fixture",
                 error="summarizer upstream failure",
@@ -1718,8 +1737,15 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
     )
 
     def on_request_a2(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
-        """在摘要请求时返回反膨胀超长文本以触发净收益门控拒收。"""
-        if payload.get("instructions") == COMPACTION_INITIAL_SYSTEM_PROMPT:
+        """在冲刷请求返回空操作，摘要请求返回反膨胀超长文本以触发净收益门控拒收。"""
+        instructions = str(payload.get("instructions", ""))
+        if "长期记忆提取器" in instructions:
+            return _script_turn_with_usage(
+                ScriptedTurn(model="fixture", text_deltas=('{"operations": []}',)),
+                payload,
+                output_tokens=12,
+            )
+        if instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
             return _script_turn_with_usage(a2_bloated, payload, output_tokens=900)
         return _script_turn_with_usage(a2_turns.pop(0), payload)
 
@@ -1768,8 +1794,15 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
     cancel_phase = True
 
     def on_request_b(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
-        """取消阶段挂起摘要流，重试阶段返回合法摘要并正常回复。"""
-        if payload.get("instructions") == COMPACTION_INITIAL_SYSTEM_PROMPT:
+        """冲刷请求返回空操作，取消阶段挂起摘要流，重试阶段返回合法摘要并正常回复。"""
+        instructions = str(payload.get("instructions", ""))
+        if "长期记忆提取器" in instructions:
+            return _script_turn_with_usage(
+                ScriptedTurn(model="fixture", text_deltas=('{"operations": []}',)),
+                payload,
+                output_tokens=12,
+            )
+        if instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
             if cancel_phase:
                 return ScriptedTurn(
                     model="fixture",
@@ -1852,6 +1885,89 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
         f"db_entries={len(comp_entries_after_retry)}",
     )
 
+    # Part C: hold_cancel=True during Pre-Compaction Flush -> zero memories & zero CompactionEntry -> retry_run
+    c_turns = [
+        *_build_warmup_turns(),
+        ScriptedTurn(model="fixture", text_deltas=("冲刷取消后重试压缩并完成回复。",)),
+    ]
+    flush_cancel_phase = True
+
+    def on_request_c(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
+        """在冲刷阶段挂起流式输出以校验取消零落盘，重试阶段返回空操作并正常完成压缩。"""
+        instructions = str(payload.get("instructions", ""))
+        if "长期记忆提取器" in instructions:
+            if flush_cancel_phase:
+                return ScriptedTurn(
+                    model="fixture",
+                    hold_cancel=True,
+                    text_deltas=(
+                        '{"operations":[{"action":"save","text":"冲刷挂起哨兵不应落盘","category":"preference"}]}',
+                    ),
+                )
+            return _script_turn_with_usage(
+                ScriptedTurn(model="fixture", text_deltas=('{"operations": []}',)),
+                payload,
+                output_tokens=12,
+            )
+        if instructions == COMPACTION_INITIAL_SYSTEM_PROMPT:
+            return _script_turn_with_usage(
+                ScriptedTurn(
+                    model="fixture",
+                    text_deltas=("### 关键事实与用户决策\n- 冲刷取消重试完成哨兵。",),
+                ),
+                payload,
+                output_tokens=40,
+            )
+        return _script_turn_with_usage(c_turns.pop(0), payload)
+
+    with ControlledFixtureServer(on_request=on_request_c) as server_c:
+        session.use_fixture_server(server_c)
+        role_c = session.role("陆离")
+        _run_four_warmup_turns(role_c)
+        _, trace_flush_cancel = session.send_and_stop(
+            role_c,
+            prompt_5,
+            stop_on_event="compaction_start",
+            raise_on_error=False,
+        )
+        outcome_flush_cancel = session.last_outcome
+        flush_memories_after_cancel = session.call("memories.list", role_id=role_c)
+        comp_entries_after_flush_cancel = [
+            e for e in _load_timeline(session, role_c) if isinstance(e, CompactionEntry)
+        ]
+        flush_cancel_phase = False
+        _, trace_flush_retry = session.retry_run(role_c)
+    session.use_fixture_server(None)
+
+    session.verify(
+        "c_flush_cancel_span_tree_valid",
+        lambda: assert_span_tree_valid(trace_flush_cancel),
+    )
+    session.verify(
+        "c_flush_cancel_status",
+        lambda: assert_run_status(trace_flush_cancel, "cancelled", "cancelled"),
+    )
+    c_flush_spans = [
+        s for s in trace_flush_cancel.spans if s.operation == "memory_flush"
+    ]
+    c_comp_spans = [s for s in trace_flush_cancel.spans if s.operation == "compaction"]
+    session.check(
+        "c_flush_cancel_zero_memory_and_zero_compaction_entry",
+        len(c_flush_spans) == 1
+        and c_flush_spans[0].status == "cancelled"
+        and len(c_comp_spans) == 1
+        and c_comp_spans[0].status == "cancelled"
+        and len(flush_memories_after_cancel) == 0
+        and len(comp_entries_after_flush_cancel) == 0
+        and outcome_flush_cancel is not None
+        and outcome_flush_cancel.get("recovery") == "retry",
+        f"memories={len(flush_memories_after_cancel)}, comp_entries={len(comp_entries_after_flush_cancel)}",
+    )
+    session.verify(
+        "c_flush_retry_ok",
+        lambda: assert_run_status(trace_flush_retry, "ok", "completed"),
+    )
+
     if not session.capture_content:
         session.verify(
             "traces_metadata_only",
@@ -1862,6 +1978,8 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
                     prompt_5,
                     "压缩挂起哨兵",
                     "重试压缩成功哨兵",
+                    "冲刷挂起哨兵",
+                    "冲刷取消重试完成哨兵",
                     "冗余膨胀正文",
                     ws_sentinel_rel,
                 ),

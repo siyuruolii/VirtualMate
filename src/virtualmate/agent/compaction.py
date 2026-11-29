@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -34,6 +34,7 @@ from .context import (
     tokens_from_units,
     truncate_for_compaction_fallback,
 )
+from .memory import MemoryFlushResult, MemoryStore, run_pre_compaction_flush
 from .provider_events import (
     AssistantDoneEvent,
     AssistantErrorEvent,
@@ -231,8 +232,20 @@ class ContextGovernor:
         on_compaction: Callable[[CompactionAttempt], str | None] | None = None,
         on_compaction_recorded: Callable[[CompactionAttempt], None] | None = None,
         on_budget_updated: Callable[[BudgetRebaseSnapshot], None] | None = None,
+        memory_store: MemoryStore | None = None,
+        today_local: str | None = None,
+        consolidate_overflow_threshold: int = 30,
+        entry_ids_by_message_id: Mapping[str, str] | None = None,
+        on_flush_recorded: Callable[
+            [CompactionTrigger, int | None, MemoryFlushResult], None
+        ]
+        | None = None,
+        on_overflow_consolidation: Callable[
+            [MemoryStore, Model, asyncio.Event, str], Awaitable[None]
+        ]
+        | None = None,
     ) -> None:
-        """初始化基线摘要状态、已裁剪集合、双层策略与持久化/轨迹回调。"""
+        """初始化基线摘要状态、已裁剪集合、双层策略、记忆冲刷回调与持久化/轨迹回调。"""
         self._already_pruned_ids = already_pruned_ids
         self._pruning_policy = pruning_policy
         self._compaction_policy = compaction_policy
@@ -243,6 +256,12 @@ class ContextGovernor:
         self._on_compaction = on_compaction
         self._on_compaction_recorded = on_compaction_recorded
         self._on_budget_updated = on_budget_updated
+        self._memory_store = memory_store
+        self._today_local = today_local
+        self._consolidate_overflow_threshold = consolidate_overflow_threshold
+        self._entry_ids_by_message_id = entry_ids_by_message_id
+        self._on_flush_recorded = on_flush_recorded
+        self._on_overflow_consolidation = on_overflow_consolidation
 
         self._summary_section: str | None = None
         self._summary_token_units = 0
@@ -421,9 +440,13 @@ class ContextGovernor:
         )
 
     def prepare_initial_context(
-        self, instructions: str, normalized_messages: Sequence[Message]
+        self,
+        instructions: str,
+        normalized_messages: Sequence[Message],
+        *,
+        recalled_memories: str | None = None,
     ) -> InitialContextResult:
-        """包装既有摘要并执行轮前 Layer 1 历史裁剪，返回初始模型输入及统计。"""
+        """包装既有摘要与按需召回记忆，并执行轮前 Layer 1 历史裁剪。"""
         if self._prompt_base_token_units is None:
             self._prompt_base_token_units = text_token_units(instructions)
 
@@ -471,6 +494,7 @@ class ContextGovernor:
             instructions=instructions,
             messages=pruned.messages,
             compaction_summary=self._summary_section,
+            recalled_memories=recalled_memories,
         )
         total_units = effective_base_units + sum(
             estimate_message_token_units(msg) for msg in pruned.messages
@@ -725,6 +749,99 @@ class ContextGovernor:
             else None
         )
         tracks = extract_workspace_file_tracks(split.prefix, previous=previous_tracks)
+
+        if trigger in ("watermark", "inter_round") and self._memory_store is not None:
+            resolved_today = self._today_local or datetime.now().date().isoformat()
+            flush_transcript = build_compaction_transcript(
+                split.prefix,
+                previous_summary=None,
+                max_input_tokens=self._compaction_policy.max_summary_input_tokens,
+            )
+            flush_source_entry_id: str | None = None
+            if self._entry_ids_by_message_id:
+                for msg in reversed(split.prefix):
+                    found_entry_id = self._entry_ids_by_message_id.get(msg.message_id)
+                    if found_entry_id is not None:
+                        flush_source_entry_id = found_entry_id
+                        break
+
+            flush_result = await run_pre_compaction_flush(
+                model,
+                stop,
+                memory_store=self._memory_store,
+                active_memories=self._memory_store.list_active(),
+                transcript=flush_transcript,
+                today_local=resolved_today,
+                source_entry_id=flush_source_entry_id,
+            )
+            if self._on_flush_recorded is not None:
+                self._on_flush_recorded(trigger, round_number, flush_result)
+
+            if flush_result.outcome == "cancelled" or stop.is_set():
+                flush_elapsed = max(0.0, (perf_counter() - started_perf) * 1000.0)
+                attempt = self._build_cancelled_attempt(
+                    trigger=trigger,
+                    started_at=started_at,
+                    ended_at=_advance_utc_iso(started_at, flush_elapsed),
+                    elapsed_ms=flush_elapsed,
+                    round_number=round_number,
+                    kept_message_count=len(request.messages),
+                    tracks=tracks,
+                    first_kept_message_id=split.first_kept_message_id,
+                    previous_entry_id=previous_entry_id,
+                    before_tokens=before_tokens,
+                    rolling=rolling,
+                    input_tokens=flush_result.input_tokens,
+                    output_tokens=flush_result.output_tokens,
+                    resolved_model=flush_result.model,
+                )
+                self._record_attempt(attempt)
+                return CompactionStepResult(
+                    request=request,
+                    event_status="cancelled",
+                    attempt=attempt,
+                )
+
+            if (
+                flush_result.outcome == "ok"
+                and self._on_overflow_consolidation is not None
+                and self._memory_store.active_count()
+                > self._consolidate_overflow_threshold
+            ):
+                try:
+                    await self._on_overflow_consolidation(
+                        self._memory_store, model, stop, resolved_today
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                if stop.is_set():
+                    consolidation_elapsed = max(
+                        0.0, (perf_counter() - started_perf) * 1000.0
+                    )
+                    attempt = self._build_cancelled_attempt(
+                        trigger=trigger,
+                        started_at=started_at,
+                        ended_at=_advance_utc_iso(started_at, consolidation_elapsed),
+                        elapsed_ms=consolidation_elapsed,
+                        round_number=round_number,
+                        kept_message_count=len(request.messages),
+                        tracks=tracks,
+                        first_kept_message_id=split.first_kept_message_id,
+                        previous_entry_id=previous_entry_id,
+                        before_tokens=before_tokens,
+                        rolling=rolling,
+                        input_tokens=None,
+                        output_tokens=None,
+                        resolved_model=None,
+                    )
+                    self._record_attempt(attempt)
+                    return CompactionStepResult(
+                        request=request,
+                        event_status="cancelled",
+                        attempt=attempt,
+                    )
 
         transcript = build_compaction_transcript(
             split.prefix,

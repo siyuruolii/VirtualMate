@@ -262,7 +262,7 @@ async function expectLoadedAvatarImage(locator, expectedSrc) {
 
 function queryRoleSnapshot(dataDir, roleId, conversationId) {
   const database = new DatabaseSync(
-    path.join(dataDir, "virtualmate-v4.sqlite3"),
+    path.join(dataDir, "virtualmate-v5.sqlite3"),
   );
   try {
     return {

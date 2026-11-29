@@ -57,11 +57,13 @@ type SpanOperation = Literal[
     "user_persistence",
     "context",
     "compaction",
+    "memory_flush",
+    "memory_consolidation",
     "chat",
     "execute_tool",
     "persistence",
 ]
-type RunTrigger = Literal["send", "continue", "retry", "direct"]
+type RunTrigger = Literal["send", "continue", "retry", "direct", "consolidate"]
 type StopReason = Literal[
     "completed",
     "length",
@@ -444,8 +446,53 @@ class CompactionRecorded:
     updated_base_token_units: int = 0
 
 
+@dataclass(frozen=True)
+class MemoryFlushRecorded:
+    """由运行时在 Pre-Compaction Flush 结束后发出的只读零正文元数据边界事实。"""
+
+    run_id: str
+    trigger: CompactionTrigger
+    outcome: Literal["ok", "cancelled", "error"]
+    started_at: str
+    ended_at: str
+    elapsed_ms: float
+    round_number: int | None = None
+    saved_count: int = 0
+    archived_count: int = 0
+    deduplicated_count: int = 0
+    rejected_count: int = 0
+    skipped_count: int = 0
+    written_memory_ids: tuple[str, ...] = ()
+    error_type: ErrorType | None = None
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class MemoryConsolidationRecorded:
+    """由运行时或应用层在记忆整理结束后发出的只读零正文元数据边界事实。"""
+
+    run_id: str
+    trigger: Literal["manual", "compaction"]
+    outcome: Literal["ok", "cancelled", "error"]
+    started_at: str
+    ended_at: str
+    elapsed_ms: float
+    round_number: int | None = None
+    merged_source_count: int = 0
+    created_count: int = 0
+    archived_count: int = 0
+    circuit_breaker_tripped: bool = False
+    written_memory_ids: tuple[str, ...] = ()
+    error_type: ErrorType | None = None
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
 class RunObserver(Protocol):
-    """外部事件流订阅者契约，接收上下文、压缩、持久化与标准运行事件。"""
+    """外部事件流订阅者契约，接收上下文、压缩、记忆治理、持久化与标准运行事件。"""
 
     def on_context(self, fact: ContextPrepared) -> None:
         """接收一次上下文组装完成事实。"""
@@ -454,6 +501,14 @@ class RunObserver(Protocol):
     def on_compaction(self, fact: CompactionRecorded) -> None:
         """接收一次滚动摘要压缩或降级截断事实。"""
         ...
+
+    def on_memory_flush(self, fact: MemoryFlushRecorded) -> None:
+        """接收一次 Pre-Compaction Flush 记忆冲刷边界事实。"""
+        return None
+
+    def on_memory_consolidation(self, fact: MemoryConsolidationRecorded) -> None:
+        """接收一次记忆整理执行边界事实。"""
+        return None
 
     def on_event(self, event: AgentEvent) -> None:
         """接收一条运行循环发布的 AgentEvent。"""
@@ -1039,6 +1094,93 @@ class TraceObserver:
             )
         )
 
+    def on_memory_flush(self, fact: MemoryFlushRecorded) -> None:
+        """记录零正文 memory_flush 跨度并累计冲刷模型 token 用量。"""
+        self._expand_root_start(fact.started_at)
+        if fact.input_tokens is not None or fact.output_tokens is not None:
+            self._total_input_tokens += fact.input_tokens or 0
+            self._total_output_tokens += fact.output_tokens or 0
+            self._has_usage = True
+
+        span_status: TraceStatus = (
+            "ok"
+            if fact.outcome == "ok"
+            else ("cancelled" if fact.outcome == "cancelled" else "error")
+        )
+        attributes: dict[str, JsonValue] = {
+            "trigger": fact.trigger,
+            "outcome": fact.outcome,
+            "saved_count": fact.saved_count,
+            "archived_count": fact.archived_count,
+            "deduplicated_count": fact.deduplicated_count,
+            "rejected_count": fact.rejected_count,
+            "skipped_count": fact.skipped_count,
+            "written_memory_ids": list(fact.written_memory_ids),
+        }
+        self._spans.append(
+            TraceSpan(
+                span_id=_new_span_id(),
+                parent_span_id=self._root_span_id,
+                sequence=self._take_sequence(),
+                operation="memory_flush",
+                name="memory_flush",
+                status=span_status,
+                error_type=fact.error_type,
+                round_number=fact.round_number,
+                started_at=fact.started_at,
+                ended_at=fact.ended_at,
+                elapsed_ms=fact.elapsed_ms,
+                model=fact.model,
+                input_tokens=fact.input_tokens,
+                output_tokens=fact.output_tokens,
+                attributes=attributes,
+                payload=None,
+            )
+        )
+
+    def on_memory_consolidation(self, fact: MemoryConsolidationRecorded) -> None:
+        """记录零正文 memory_consolidation 跨度并累计整理模型 token 用量。"""
+        self._expand_root_start(fact.started_at)
+        if fact.input_tokens is not None or fact.output_tokens is not None:
+            self._total_input_tokens += fact.input_tokens or 0
+            self._total_output_tokens += fact.output_tokens or 0
+            self._has_usage = True
+
+        span_status: TraceStatus = (
+            "ok"
+            if fact.outcome == "ok"
+            else ("cancelled" if fact.outcome == "cancelled" else "error")
+        )
+        attributes: dict[str, JsonValue] = {
+            "trigger": fact.trigger,
+            "outcome": fact.outcome,
+            "merged_source_count": fact.merged_source_count,
+            "created_count": fact.created_count,
+            "archived_count": fact.archived_count,
+            "circuit_breaker_tripped": fact.circuit_breaker_tripped,
+            "written_memory_ids": list(fact.written_memory_ids),
+        }
+        self._spans.append(
+            TraceSpan(
+                span_id=_new_span_id(),
+                parent_span_id=self._root_span_id,
+                sequence=self._take_sequence(),
+                operation="memory_consolidation",
+                name="memory_consolidation",
+                status=span_status,
+                error_type=fact.error_type,
+                round_number=fact.round_number,
+                started_at=fact.started_at,
+                ended_at=fact.ended_at,
+                elapsed_ms=fact.elapsed_ms,
+                model=fact.model,
+                input_tokens=fact.input_tokens,
+                output_tokens=fact.output_tokens,
+                attributes=attributes,
+                payload=None,
+            )
+        )
+
     def on_event(self, event: AgentEvent) -> None:
         """将标准 AgentEvent 流增量映射为有序跨度。"""
         match event:
@@ -1232,6 +1374,13 @@ class TraceObserver:
         ):
             return "context_overflow"
         if error_type == "model_error" or any(
+            span.operation in ("chat", "memory_consolidation")
+            and span.status == "error"
+            and span.error_type == "model_error"
+            for span in self._spans
+        ):
+            return "model_error"
+        if any(
             span.operation == "chat" and span.status == "error" for span in self._spans
         ):
             return "model_error"

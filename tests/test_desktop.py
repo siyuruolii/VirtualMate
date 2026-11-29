@@ -312,7 +312,7 @@ class DesktopTest(unittest.TestCase):
             self.assertIn("error", missing_get)
 
             with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v4.sqlite3")
+                sqlite3.connect(Path(directory) / "virtualmate-v5.sqlite3")
             ) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0
@@ -870,7 +870,7 @@ class DesktopTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             # 1) Compaction flow over desktop subprocess with VIRTUALMATE_MODEL_CONTEXT_WINDOW=4000
             # (L1 high=2000, L2 trigger=3000, keep_recent=1000, min_prefix=1000)
-            turns = (
+            turns = [
                 ScriptedTurn(model="fixture", text_deltas=("答1 " + ("甲" * 500),)),
                 ScriptedTurn(model="fixture", text_deltas=("答2 " + ("乙" * 500),)),
                 ScriptedTurn(model="fixture", text_deltas=("答3 " + ("丙" * 300),)),
@@ -881,8 +881,21 @@ class DesktopTest(unittest.TestCase):
                 ),
                 ScriptedTurn(model="fixture", text_deltas=("压缩后答5",)),
                 ScriptedTurn(model="fixture", text_deltas=("重启后答6",)),
-            )
-            with ControlledFixtureServer(turns) as server:
+            ]
+
+            def on_compaction_flow_request(
+                _index: int, payload: dict[str, Any]
+            ) -> ScriptedTurn:
+                instructions = str(payload.get("instructions", ""))
+                if "长期记忆提取器" in instructions:
+                    return ScriptedTurn(
+                        model="fixture", text_deltas=('{"operations": []}',)
+                    )
+                return turns.pop(0)
+
+            with ControlledFixtureServer(
+                on_request=on_compaction_flow_request
+            ) as server:
                 env_overrides = {
                     "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
                     "VIRTUALMATE_MODEL_CONTEXT_WINDOW": "4000",
@@ -1029,13 +1042,39 @@ class DesktopTest(unittest.TestCase):
 
             def serve_cancel_compaction() -> None:
                 try:
+                    # First handle Pre-Compaction Flush request before compaction summary
+                    flush_conn, _ = cancel_server.accept()
+                    with flush_conn:
+                        fr = flush_conn.makefile("r", encoding="utf-8")
+                        fw = flush_conn.makefile("w", encoding="utf-8")
+                        flush_req = json.loads(fr.readline())
+                        assert "长期记忆提取器" in flush_req["instructions"]
+                        for ev in (
+                            {"type": "response_start", "model": "fixture"},
+                            {"type": "text_delta", "delta": '{"operations": []}'},
+                            {
+                                "type": "response_end",
+                                "message": {},
+                                "finish_reason": "stop",
+                            },
+                        ):
+                            fw.write(json.dumps(ev) + "\n")
+                        fw.flush()
+
                     conn, _ = cancel_server.accept()
                     with conn:
                         reader = conn.makefile("r", encoding="utf-8")
                         writer = conn.makefile("w", encoding="utf-8")
                         raw_req = json.loads(reader.readline())
                         assert "纪要整理者" in raw_req["instructions"]
-                        writer.write(json.dumps({"hold_cancel": True}) + "\n")
+                        writer.write(
+                            json.dumps({"hold_cancel": True, "ack": True}) + "\n"
+                        )
+                        writer.flush()
+                        self.assertEqual(
+                            json.loads(reader.readline()),
+                            {"hold_cancel_ack": True},
+                        )
                         writer.write(
                             json.dumps({"type": "response_start", "model": "fixture"})
                             + "\n"
@@ -1123,3 +1162,549 @@ class DesktopTest(unittest.TestCase):
                 cancel_server.close()
                 thread.join(timeout=5)
             self.assertEqual(cancel_errors, [])
+
+    def test_v5_memory_governance_rpcs_and_field_preservation(self) -> None:
+        """验证 v5 桌面内存治理 RPC（分类、关键词、置顶、note 时效、筛选搜索与归档恢复）。"""
+        with tempfile.TemporaryDirectory() as directory:
+            env = {**os.environ, "VIRTUALMATE_MODEL_MODE": "fixture"}
+            env.pop("OPENAI_API_KEY", None)
+            with subprocess.Popen(
+                [sys.executable, "-m", "virtualmate.desktop", "--data-dir", directory],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            ) as process:
+                assert process.stdin and process.stdout
+                try:
+                    role = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        1,
+                        "roles.create",
+                        name="小岚",
+                        soul="温和",
+                    )["result"]
+                    role_id = role["id"]
+
+                    pref = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        2,
+                        "memories.add",
+                        role_id=role_id,
+                        text="喜欢喝无糖冰美式",
+                        category="preference",
+                        keywords=["喝", "饮品"],
+                        pinned=True,
+                    )["result"]
+                    note = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        3,
+                        "memories.add",
+                        role_id=role_id,
+                        text="周五提交项目周报",
+                        category="note",
+                        ttl_days=7,
+                    )["result"]
+                    maint_1 = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        4,
+                        "memories.maintenance",
+                        role_id=role_id,
+                    )["result"]
+                    self.assertEqual(pref["category"], "preference")
+                    self.assertEqual(pref["keywords"], ["喝", "饮品"])
+                    self.assertTrue(pref["pinned"])
+                    self.assertEqual(note["category"], "note")
+                    self.assertIsNotNone(note["expires_at"])
+                    self.assertEqual(maint_1["active_count"], 2)
+                    self.assertEqual(maint_1["writes_since_consolidation"], 2)
+
+                    # Update without expires_at preserves note's existing expires_at;
+                    # passing expires_at=None explicitly clears it.
+                    keep_exp = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        5,
+                        "memories.update",
+                        role_id=role_id,
+                        memory_id=note["id"],
+                        text="周五提交 Q4 周报",
+                    )["result"]
+                    clear_exp = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        6,
+                        "memories.update",
+                        role_id=role_id,
+                        memory_id=note["id"],
+                        text="周五提交 Q4 周报（不限期）",
+                        expires_at=None,
+                    )["result"]
+                    search_kw = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        7,
+                        "memories.list",
+                        role_id=role_id,
+                        status="active",
+                        category="preference",
+                        query="饮品",
+                    )["result"]
+                    pin_res = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        8,
+                        "memories.set_pinned",
+                        role_id=role_id,
+                        memory_id=note["id"],
+                        pinned=True,
+                    )["result"]
+                    self.assertEqual(keep_exp["expires_at"], note["expires_at"])
+                    self.assertIsNone(clear_exp["expires_at"])
+                    self.assertEqual([item["id"] for item in search_kw], [pref["id"]])
+                    self.assertTrue(pin_res["pinned"])
+
+                    archived = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        9,
+                        "memories.archive",
+                        role_id=role_id,
+                        memory_id=note["id"],
+                    )["result"]
+                    archived_list = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        10,
+                        "memories.list",
+                        role_id=role_id,
+                        status="archived",
+                    )["result"]
+                    restored = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        11,
+                        "memories.restore",
+                        role_id=role_id,
+                        memory_id=note["id"],
+                    )["result"]
+                    active_list = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        12,
+                        "memories.list",
+                        role_id=role_id,
+                        status="active",
+                    )["result"]
+                    deleted = send_and_read_response(
+                        process.stdin,
+                        process.stdout,
+                        13,
+                        "memories.delete",
+                        role_id=role_id,
+                        memory_id=note["id"],
+                    )["result"]
+                    self.assertEqual(archived["status"], "archived")
+                    self.assertEqual(
+                        [item["id"] for item in archived_list], [note["id"]]
+                    )
+                    self.assertEqual(restored["status"], "active")
+                    self.assertEqual(len(active_list), 2)
+                    self.assertIsNone(deleted)
+                finally:
+                    process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+
+    def test_memory_consolidation_async_cancel_mutual_exclusion_and_breaker(
+        self,
+    ) -> None:
+        """验证桌面端 memories.consolidate 异步互斥、取消零写入、成功合并与 50% 熔断。"""
+        with tempfile.TemporaryDirectory() as directory:
+            cons_started = threading.Event()
+            cons_cancelled = threading.Event()
+            ids_ready = threading.Event()
+            seed_ids: dict[str, str] = {}
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            port = server.getsockname()[1]
+            server_errors: list[BaseException] = []
+
+            def serve_consolidation() -> None:
+                try:
+                    # Connection 1: hold_cancel -> wait cancel -> interrupted
+                    conn1, _ = server.accept()
+                    with conn1:
+                        r1 = conn1.makefile("r", encoding="utf-8")
+                        w1 = conn1.makefile("w", encoding="utf-8")
+                        req1 = json.loads(r1.readline())
+                        assert "当前本地日期：" in req1["instructions"]
+                        assert req1["tools"] == []
+                        w1.write(json.dumps({"hold_cancel": True, "ack": True}) + "\n")
+                        w1.flush()
+                        assert json.loads(r1.readline()) == {"hold_cancel_ack": True}
+                        w1.write(
+                            json.dumps({"type": "response_start", "model": "fixture"})
+                            + "\n"
+                        )
+                        w1.flush()
+                        cons_started.set()
+                        line = r1.readline()
+                        if line and json.loads(line).get("cancelled"):
+                            cons_cancelled.set()
+                            w1.write(
+                                json.dumps(
+                                    {
+                                        "type": "response_end",
+                                        "message": {},
+                                        "finish_reason": "interrupted",
+                                    }
+                                )
+                                + "\n"
+                            )
+                            w1.flush()
+
+                    # Connection 2: valid incremental merge + archive
+                    conn2, _ = server.accept()
+                    with conn2:
+                        r2 = conn2.makefile("r", encoding="utf-8")
+                        w2 = conn2.makefile("w", encoding="utf-8")
+                        r2.readline()
+                        assert ids_ready.wait(timeout=5)
+                        plan_json = json.dumps(
+                            {
+                                "merges": [
+                                    {
+                                        "replaces_ids": [
+                                            seed_ids["m1"],
+                                            seed_ids["m2"],
+                                        ],
+                                        "text": "喜欢喝无糖黑咖啡",
+                                        "category": "preference",
+                                        "keywords": ["咖啡", "饮品"],
+                                    }
+                                ],
+                                "archives": [{"memory_id": seed_ids["m3"]}],
+                            },
+                            ensure_ascii=False,
+                        )
+                        for ev in (
+                            {"type": "response_start", "model": "fixture"},
+                            {"type": "text_delta", "delta": plan_json},
+                            {
+                                "type": "response_end",
+                                "message": {
+                                    "usage": {"input_tokens": 15, "output_tokens": 8}
+                                },
+                                "finish_reason": "stop",
+                            },
+                        ):
+                            w2.write(json.dumps(ev) + "\n")
+                        w2.flush()
+
+                    # Connection 3: >50% breaker plan -> zero writes
+                    conn3, _ = server.accept()
+                    with conn3:
+                        r3 = conn3.makefile("r", encoding="utf-8")
+                        w3 = conn3.makefile("w", encoding="utf-8")
+                        req3 = json.loads(r3.readline())
+                        user_payload = req3["messages"][0]["content"][0]["text"]
+                        parsed_ids = re.findall(
+                            r'"id":\s*"(m_[0-9a-f]{8})"', user_payload
+                        )
+                        non_pinned = [
+                            mid for mid in parsed_ids if mid != seed_ids["m4"]
+                        ]
+                        breaker_json = json.dumps(
+                            {
+                                "merges": [],
+                                "archives": [{"memory_id": mid} for mid in non_pinned],
+                            }
+                        )
+                        for ev in (
+                            {"type": "response_start", "model": "fixture"},
+                            {"type": "text_delta", "delta": breaker_json},
+                            {
+                                "type": "response_end",
+                                "message": {},
+                                "finish_reason": "stop",
+                            },
+                        ):
+                            w3.write(json.dumps(ev) + "\n")
+                        w3.flush()
+                except BaseException as exc:  # pragma: no cover
+                    server_errors.append(exc)
+
+            thread = threading.Thread(target=serve_consolidation, daemon=True)
+            thread.start()
+            try:
+                env = {
+                    **os.environ,
+                    "VIRTUALMATE_MODEL_MODE": "fixture-controlled",
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(port),
+                }
+                env.pop("OPENAI_API_KEY", None)
+                with subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "virtualmate.desktop",
+                        "--data-dir",
+                        directory,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    env=env,
+                ) as process:
+                    assert process.stdin and process.stdout
+                    try:
+                        role_id = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            100,
+                            "roles.create",
+                            name="小岚",
+                            soul="温和",
+                        )["result"]["id"]
+                        m1 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            101,
+                            "memories.add",
+                            role_id=role_id,
+                            text="喜欢喝黑咖啡",
+                            category="preference",
+                        )["result"]
+                        m2 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            102,
+                            "memories.add",
+                            role_id=role_id,
+                            text="喝咖啡不加糖",
+                            category="preference",
+                        )["result"]
+                        m3 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            103,
+                            "memories.add",
+                            role_id=role_id,
+                            text="昨天临时有点累",
+                            category="note",
+                        )["result"]
+                        m4 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            104,
+                            "memories.add",
+                            role_id=role_id,
+                            text="家里养了一只橘猫",
+                            category="profile",
+                            pinned=True,
+                        )["result"]
+                        seed_ids.update(
+                            m1=m1["id"], m2=m2["id"], m3=m3["id"], m4=m4["id"]
+                        )
+                        ids_ready.set()
+
+                        start_res = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            1,
+                            "memories.consolidate",
+                            role_id=role_id,
+                        )
+                        run_1 = start_res["result"]
+                        self.assertTrue(cons_started.wait(timeout=5))
+
+                        # Mutating ops & chat.send blocked while consolidating; read-only allowed
+                        blocked_add = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            2,
+                            "memories.add",
+                            role_id=role_id,
+                            text="并发新增",
+                        )
+                        self.assertIn("error", blocked_add)
+                        blocked_chat = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            3,
+                            "chat.send",
+                            role_id=role_id,
+                            text="并发聊天",
+                        )
+                        self.assertIn("error", blocked_chat)
+                        blocked_role = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            4,
+                            "roles.update",
+                            role_id=role_id,
+                            name="改名",
+                            soul="温和",
+                        )
+                        self.assertIn("error", blocked_role)
+                        read_list = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            5,
+                            "memories.list",
+                            role_id=role_id,
+                        )
+                        self.assertEqual(len(read_list["result"]), 4)
+
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            6,
+                            "memories.consolidate_cancel",
+                            run_id=run_1,
+                        )
+                        self.assertTrue(cons_cancelled.wait(timeout=5))
+                        while True:
+                            update = json.loads(process.stdout.readline())["update"]
+                            if update.get("consolidation"):
+                                self.assertEqual(
+                                    update["consolidation"]["status"], "cancelled"
+                                )
+                                self.assertFalse(update["memories_changed"])
+                                break
+                        self.assertEqual(
+                            len(
+                                send_and_read_response(
+                                    process.stdin,
+                                    process.stdout,
+                                    7,
+                                    "memories.list",
+                                    role_id=role_id,
+                                )["result"]
+                            ),
+                            4,
+                        )
+
+                        # Run 2: valid merge + archive
+                        run_2 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            8,
+                            "memories.consolidate",
+                            role_id=role_id,
+                        )["result"]
+                        while True:
+                            update = json.loads(process.stdout.readline())["update"]
+                            if update.get("consolidation"):
+                                cons = update["consolidation"]
+                                self.assertEqual(cons["run_id"], run_2)
+                                self.assertEqual(cons["status"], "ok")
+                                self.assertEqual(cons["merged_source_count"], 2)
+                                self.assertEqual(cons["created_count"], 1)
+                                self.assertEqual(cons["archived_count"], 3)
+                                self.assertTrue(update["memories_changed"])
+                                break
+                        active_after = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            9,
+                            "memories.list",
+                            role_id=role_id,
+                        )["result"]
+                        self.assertEqual(len(active_after), 2)
+                        maint_after = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            10,
+                            "memories.maintenance",
+                            role_id=role_id,
+                        )["result"]
+                        self.assertEqual(maint_after["writes_since_consolidation"], 0)
+
+                        # Add 2 more memories so active == 4 and run 3 trips 50% breaker
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            11,
+                            "memories.add",
+                            role_id=role_id,
+                            text="周末喜欢跑步",
+                        )
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            12,
+                            "memories.add",
+                            role_id=role_id,
+                            text="平时住在北京海淀",
+                        )
+                        run_3 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            13,
+                            "memories.consolidate",
+                            role_id=role_id,
+                        )["result"]
+                        while True:
+                            update = json.loads(process.stdout.readline())["update"]
+                            if update.get("consolidation"):
+                                cons = update["consolidation"]
+                                self.assertEqual(cons["run_id"], run_3)
+                                self.assertEqual(cons["status"], "error")
+                                self.assertTrue(cons["circuit_breaker_tripped"])
+                                self.assertFalse(update["memories_changed"])
+                                break
+                        self.assertEqual(
+                            len(
+                                send_and_read_response(
+                                    process.stdin,
+                                    process.stdout,
+                                    14,
+                                    "memories.list",
+                                    role_id=role_id,
+                                )["result"]
+                            ),
+                            4,
+                        )
+                    finally:
+                        process.stdin.close()
+                    self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                server.close()
+                thread.join(timeout=5)
+            self.assertEqual(server_errors, [])
+
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                runs = TraceStore(trace_conn).list_runs(role_id=role_id)
+                by_run = {run.run_id: run for run in runs}
+                self.assertEqual(
+                    {run_1, run_2, run_3},
+                    {run.run_id for run in runs if run.trigger == "consolidate"},
+                )
+                self.assertEqual(by_run[run_1].status, "cancelled")
+                self.assertEqual(by_run[run_2].status, "ok")
+                self.assertEqual(
+                    (by_run[run_2].input_tokens, by_run[run_2].output_tokens), (15, 8)
+                )
+                self.assertEqual(by_run[run_3].status, "error")
+                for rid in (run_1, run_2, run_3):
+                    trace = by_run[rid]
+                    self.assertFalse(trace.content_captured)
+                    self.assertEqual(
+                        [s.operation for s in trace.spans],
+                        ["invoke_agent", "memory_consolidation"],
+                    )
+                    self.assertTrue(all(s.payload is None for s in trace.spans))
+                    dumped = trace.model_dump_json()
+                    for secret in ("黑咖啡", "不加糖", "海淀", "饮品"):
+                        self.assertNotIn(secret, dumped)
+            finally:
+                close_traces(trace_conn)
