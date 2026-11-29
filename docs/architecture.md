@@ -11,14 +11,24 @@ Electron 管理窗口和本机 Python 后端的生命周期，React 负责界面
 ```text
 src/virtualmate/
 ├── application/
-│   ├── chat.py           # 协调一次回复、保存业务结果、托管运行锁与关闭钩子、扇出运行观察者并写盘轨迹
+│   ├── chat.py           # 协调持续角色聊天门面、活动运行锁、历史读取、停止/关闭钩子与增量通知
+│   ├── _timeline.py      # 统一会话时间线的活跃窗口投影与中断/失败恢复动作判定
+│   ├── _memory_adapters.py # 角色记忆与历史 FTS5 检索的 Agent 侧窄协议适配器及工具合并
+│   ├── _observers.py     # 主轨迹观察者与额外运行订阅者的隔离扇出中心
+│   ├── _turn_runner.py   # 单次聊天运行的事件消费、批原子持久化与轨迹终态收口
 │   ├── memories.py       # RoleMemoryLifecycle：记忆 CRUD、软归档/恢复、可控异步整理调度与零正文轨迹记录
 │   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像清理
 ├── agent/
 │   ├── instructions.py   # RoleProfile 角色设定、Tier 1 核心记忆与静态溢出目录投影及系统指令组装
-│   ├── context.py        # 中文/混合 token 估算、模型窗口水位派生、L1 裁剪、安全切分与文件轨迹提取（零持久化依赖）
-│   ├── compaction.py     # Pre-Compaction Flush、双模滚动摘要提示词、净收益门控、溢出联动整理与 ContextGovernor
-│   ├── harness.py        # 组装双级记忆与运行上下文、接入 ContextGovernor 并发出边界事实，提供 run_observed_turn
+│   ├── context/          # 纯函数上下文策略子包（零持久化依赖）
+│   │   ├── tokens.py     # 中文/混合 token 估算与模型上下文窗口解析
+│   │   ├── pruning.py    # L1 历史工具结果水位裁剪与用量锚定
+│   │   └── splitting.py  # L2 安全切分、文件轨迹提取与滚动摘要转写构造
+│   ├── compaction/       # L1/L2 上下文压缩治理子包（零记忆依赖，通过 BeforeCompactionHook 扩展）
+│   │   ├── models.py     # 压缩尝试/步骤/预算快照模型、ContextCompactor 与 BeforeCompactionHook 契约
+│   │   ├── summarizer.py # 双模滚动摘要提示词、无状态摘要流生成与净收益门控
+│   │   └── governor.py   # ContextGovernor 轮前/轮间/超限压缩治理状态机
+│   ├── harness.py        # 组装双级记忆与运行上下文、装配 BeforeCompactionHook 与 ContextGovernor 并发出边界事实，提供 run_observed_turn
 │   ├── loop.py           # 唯一 AgentEvent 生成点，编排模型、工具轮次与轮前/轮间/超限治理（零 trace 依赖）
 │   ├── events.py         # 对应用层发布的 AgentEvent
 │   ├── provider_events.py # Provider 交给 Agent 的助手流事件
@@ -28,9 +38,13 @@ src/virtualmate/
 │   ├── tools/            # 具体内置工具（含 memory_save、memory_archive、memory_search、history_search 等）
 │   ├── memory/
 │   │   ├── context.py    # Tier 1 预算裁剪/溢出目录与 Tier 2 recalled_memories 渲染纯函数
-│   │   ├── store.py      # Agent 侧 MemoryStore/HistoryReader 窄协议、FlushPlan 模型与 run_pre_compaction_flush 执行器
+│   │   ├── store.py      # Agent 侧 MemoryStore/HistoryReader 窄协议与交互值模型
+│   │   ├── flush.py      # Pre-Compaction Flush 计划模型、执行器与 make_pre_compaction_memory_hook
 │   │   └── consolidation.py # 可取消、按分类分批的记忆整理执行器
-│   ├── trace.py          # RunTrace/TraceSpan/ContextBudget/SpanPayload 模型与 TraceObserver
+│   ├── trace/            # 运行轨迹与边界事实子包（零 sqlite3 依赖）
+│   │   ├── models.py     # RunTrace/TraceSpan/ContextBudget/SpanPayload、边界事实与 RunObserver/TraceSink 协议
+│   │   ├── _inference.py # 错误归因、停止原因推导与脱敏载荷构造纯函数
+│   │   └── observer.py   # TraceObserver 增量状态机
 │   └── _redaction.py     # 先脱敏后截断的纯函数（仅受控开启正文捕获时使用）
 ├── adapters/
 │   ├── provider.py       # 供应商无关的模型请求与流式接口
@@ -43,10 +57,10 @@ src/virtualmate/
 │   └── avatars.py        # 本机头像 Base64 校验、原子写入、删除与孤儿清理
 ├── conversations/        # 对话、统一只增 ConversationEntry 判别联合与双视图/FTS5 检索仓储
 ├── messages/             # 统一消息与内容块
-├── role_memory/          # 记忆模型（category/keywords/pinned/expires_at/source_entry_id/superseded_by）、准入与整理护栏及仓储
+├── role_memory/          # 记忆模型（category/keywords/pinned/expires_at/source_entry_id/superseded_by）、准入与整理护栏及仓储（含 _helpers/_search/_writes 内部拆分）
 ├── storage/              # 业务库 virtualmate-v5.sqlite3（SCHEMA_VERSION = 5）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
 ├── traces/               # 独立轨迹库 traces.sqlite3（WAL）建表、TraceStore、淘汰与导出 CLI
-└── evaluation/           # 统一评估引擎、会话驱动、确定性断言与评估套件
+└── evaluation/           # 统一评估引擎、会话驱动、确定性断言、assets/ 报告静态资源与 suites/{context,memory}/ 评估套件
 ```
 
 同一套目录原则适用于 Agent 运行包和各业务包。业务数据模型与规则放在对应的业务包内。模块长出多项职责时，在模块内部按职责组织子目录或文件，保持模块的公开入口清晰。文件同时承担多个独立职责时，沿职责边界拆分，并把经常一起修改的代码留在同一模块。文件长度由评审结合职责判断。
@@ -70,7 +84,7 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 ## 一次对话如何执行
 
 1. [应用层](../src/virtualmate/application/chat.py)（`Chat`）从 `conversation_entries` 的完整时间线（`timeline_for_role`）通过 `_project_runtime_timeline` 投影：提取完整 `full_history` 供 `recovery_for` 恢复判定，定位最新 `CompactionEntry` 及其 `first_kept_message_id` 切片出活跃模型窗口（`active_history`）与初始 `CompactionState`（含 `read_files`/`modified_files`），仅保留落于活跃切片内的 `ToolResultPrunedEntry` 作为 `already_pruned_ids`，并通过比对所有裁剪/压缩记录与有效 `AssistantMessage.usage` 的 `position` 隔离陈旧 `usage` 锚点（`allow_usage_anchor`）；界面与 `Chat.history` 始终通过 `entries_for_role` 读取 100% 原始消息（不在聊天流插入摘要卡片或分割线）。`Chat` 协调[记忆生命周期](../src/virtualmate/application/memories.py)（`RoleMemoryLifecycle`）与同角色单活动运行锁（`register_external_run` / `unregister_external_run` / `register_close_hook`），在 `Chat.start` 中先惰性清理过期 `note` 并读取活跃记忆，通过 `select_core_memories` 切出溢出集后在存在溢出时调用 `self.memories.recall_overflow(..., limit=5)`（结合关键词与 FTS5 召回非 Tier 1 记忆，上限 **5** 条）传入运行链路，同时保存新用户消息并生成 `user_persistence` 持久化事实；[角色生命周期](../src/virtualmate/application/roles.py)负责角色创建、查看、编辑与级联删除编排，活动运行期间（含异步记忆整理）拒绝编辑或删除并协调托管头像写入清理（删角仅作用于业务库，不删除轨迹库记录）。
-2. [Harness](../src/virtualmate/agent/harness.py)（`run_turn`）在运行前通过[记忆上下文投影](../src/virtualmate/agent/memory/context.py)完成双级记忆投影：Tier 1 通过 `select_core_memories` 按 `pinned` 优先、`updated_at`（或 `created_at`）倒序及 `id` 挑选最多 20 条 / 1500 估算 token 的核心记忆，由 `format_memories_section` 按固定分类顺序渲染（溢出时附 `format_overflow_directory` 静态计数目录），与[指令组装](../src/virtualmate/agent/instructions.py)中的角色设定（`name`、`soul`、`relationship`、`example_dialogue`，不包含仅用于界面展示的 `summary`）一起放入 `ModelInput.instructions`；Tier 2 将 `Chat.start` 传入的 `recalled_memories`（上限 5 条）经 `format_recalled_memories_section` 格式化写入 `ModelInput.recalled_memories`（不改动 `system` 前缀，保护 KV-cache）。随后经 `ContextGovernor.prepare_initial_context`（定义于[压缩治理模块](../src/virtualmate/agent/compaction.py)，策略与纯函数位于[上下文模块](../src/virtualmate/agent/context.py)）将既有 `CompactionState` 包装为 `<conversation_summary>` 边界段置入 `ModelInput.compaction_summary`，完成轮前 L1 历史工具结果裁剪后通过 `on_context` 发出 `ContextPrepared`（含 `message_ids`、`memory_ids`、双级记忆计数与 `newly_pruned_tool_result_ids`）；若产生新增裁剪，`Chat` 在模型请求发出前追加持久化 `ToolResultPrunedEntry`（详见 [ADR 0010](adr/0010-unified-conversation-entries.md)），并由 `Chat` 注入基于 `role_memory/` 与 `conversations/`（FTS5）的 `MemoryStore` / `HistoryReader` 适配器进入 `run_agent_loop`。
+2. [Harness](../src/virtualmate/agent/harness.py)（`run_turn`）在运行前通过[记忆上下文投影](../src/virtualmate/agent/memory/context.py)完成双级记忆投影：Tier 1 通过 `select_core_memories` 按 `pinned` 优先、`updated_at`（或 `created_at`）倒序及 `id` 挑选最多 20 条 / 1500 估算 token 的核心记忆，由 `format_memories_section` 按固定分类顺序渲染（溢出时附 `format_overflow_directory` 静态计数目录），与[指令组装](../src/virtualmate/agent/instructions.py)中的角色设定（`name`、`soul`、`relationship`、`example_dialogue`，不包含仅用于界面展示的 `summary`）一起放入 `ModelInput.instructions`；Tier 2 将 `Chat.start` 传入的 `recalled_memories`（上限 5 条）经 `format_recalled_memories_section` 格式化写入 `ModelInput.recalled_memories`（不改动 `system` 前缀，保护 KV-cache）。随后通过 `make_pre_compaction_memory_hook` 将[记忆冲刷与钩子模块](../src/virtualmate/agent/memory/flush.py)注入 `ContextGovernor` 的 `BeforeCompactionHook`（压缩子包本身零记忆依赖），经 `ContextGovernor.prepare_initial_context`（定义于[压缩治理模块](../src/virtualmate/agent/compaction/governor.py)，策略与纯函数位于[上下文子包](../src/virtualmate/agent/context/__init__.py)）将既有 `CompactionState` 包装为 `<conversation_summary>` 边界段置入 `ModelInput.compaction_summary`，完成轮前 L1 历史工具结果裁剪后通过 `on_context` 发出 `ContextPrepared`（含 `message_ids`、`memory_ids`、双级记忆计数与 `newly_pruned_tool_result_ids`）；若产生新增裁剪，`Chat` 在模型请求发出前追加持久化 `ToolResultPrunedEntry`（详见 [ADR 0010](adr/0010-unified-conversation-entries.md)），并由 `Chat` 注入基于 `role_memory/` 与 `conversations/`（FTS5）的 `MemoryStore` / `HistoryReader` 适配器进入 `run_agent_loop`。
 3. [Loop](../src/virtualmate/agent/loop.py)（`run_agent_loop`，唯一 `AgentEvent` 生成点，零 `trace` 依赖）在发出 `AgentStartEvent` 后进入最多 8 轮的模型与工具循环。内置工具除工作区文件/命令工具外还提供 `save_memory`、`archive_memory`、`search_memories` 与 `search_history`（各自独立文件位于 `agent/tools/`），通过注入的 `MemoryStore` / `HistoryReader` 适配器调用 `role_memory/`、`storage/_fts.py` 与 `conversations/` 完成准入红线（拦截凭据/密钥并避免原样回显）、`ttl_days` 本地日期换算、`source_entry_id` 校验、语义近重去重更新与 `pinned` 保护，以及按 FTS5 召回已被摘要压缩折叠的 `conversation_entries` 原始消息；并由 `ContextGovernor` 在三处检查点协同治理：（a）**轮前**（Round 1）：达到 `75%` 窗口水位（封顶 `160K`）且存在满足尾部保护与最小前缀门槛的安全切分时，**先**执行 `Pre-Compaction Flush`（`"长期记忆提取器"` 提示词含本地日期锚点、`tools=()`，取消零落盘，失败或无效 JSON 不阻塞后续压缩；若冲刷后活跃记忆 `> 30` 且配置回调，则按 4 条硬护栏执行非阻塞溢出联动整理），再触发 `watermark` 滚动摘要压缩；（b）**8 轮工具循环轮间**（Round `>= 2`）：先跑 L1 裁剪，仍超水位则同样先 `Pre-Compaction Flush` 再触发 `inter_round` 压缩；（c）**`context_overflow` 应急恢复**：当[模型适配器](../src/virtualmate/adapters/openai_chat.py)（`OpenAIChatModel`）返回 `error_kind="context_overflow"` 时，跳过冲刷直接执行强制放宽 L1 裁剪与按 `2 -> 1 -> 0` 放宽历史轮保护的应急压缩（`trigger="overflow"`，单次运行最多 2 次）。摘要调用复用会话 `Model`（`tools=()`、`max_output_tokens=1500`），校验净收益门控并在落盘前二次拦截 `stop.is_set()` 取消。协议发送时，`OpenAIChatModel` 保持 `system` 仅含纯动态设定与 Tier 1 核心记忆/溢出目录，将 `compaction_summary` 前置合入首条保留 `user` 消息，将 `recalled_memories` 附入最后一条 `UserMessage`；[适配器的流处理](../src/virtualmate/adapters/provider_stream.py)按[模型适配层的 Provider 接口](../src/virtualmate/adapters/provider.py)交付助手流。
 4. `Chat` 在运行外层创建 `TraceObserver`（实现 `RunObserver` 协议）及可选 `observer_factories` 额外订阅者，按实际发生顺序扇出 `ContextPrepared`、`MemoryFlushRecorded`、`CompactionRecorded`、每个 `AgentEvent` 以及带 `PersistenceKind`（`user_message`、`messages`、`tool_result_pruned`、`compaction`）的 `PersistenceRecorded` 边界事实。`TraceObserver` 记录 `memory_flush` 跨度（`saved_count`/`archived_count`/`deduplicated_count`/`rejected_count`/`skipped_count` 等受控整数，零记忆正文与零 `keywords`）与 `compaction` 跨度；对于桌面端或溢出触发的可控记忆整理，`RoleMemoryLifecycle` 与 `Chat.record_consolidation_trace` 写入 `trigger="consolidate"` 的 `RunTrace` 与 `memory_consolidation` 跨度，并通过 `ChatUpdate`（`memories_changed`、`consolidation`）通知界面。默认 `capture_content=False` 下 `SpanPayload` 恒为 `None`，`attributes` 严守零记忆正文、零 `keywords` 原文、零检索词原文、零摘要正文与零路径原文契约。
 
@@ -101,10 +115,11 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 应用层通过公开接口调用 Agent、业务模块与 `TraceSink`。Agent 通过上下文接收业务数据，通过注入的模型接口执行。共用验证检查模型与数据库分离、包公开入口、依赖方向、`AgentEvent` 仅由 `agent/loop.py` 生成，并检查内置工具每个文件最多直接构造一次 `Tool(...)`。规则位于 [pyproject.toml](../pyproject.toml) 与 [scripts/verify.py](../scripts/verify.py)。
 
 `import-linter` 在既有架构契约基础上明确了以下轨迹与评估边界：
-- `virtualmate.agent` 禁止依赖 `virtualmate.traces`、`virtualmate.evaluation`、`sqlite3`、`openai`、各业务包与 `application`/`desktop`（仅通过 `ignore_imports` 为 `virtualmate.agent`、`compaction`、`harness`、`loop`、`memory.*`（含 `memory.consolidation`）、`tool` 与 `tools.*` 保留 `adapters.provider` 接口）。
-- `virtualmate.agent.compaction`、`virtualmate.agent.context`、`virtualmate.agent.memory`、`virtualmate.agent.trace` 与 `virtualmate.agent._redaction` 均受 `virtualmate.agent` 保护边界约束（外部通过 `virtualmate.agent` 公开接口访问），禁止被 `adapters.provider` 与 `agent/provider_events.py` 导入，并纳入“领域模型独立于持久化”契约（禁止依赖 `virtualmate.traces*`、`conversations.repository` 与 `sqlite3`）。
+- `virtualmate.agent` 禁止依赖 `virtualmate.traces`、`virtualmate.evaluation`、`sqlite3`、`openai`、各业务包与 `application`/`desktop`（仅通过 `ignore_imports` 为 `virtualmate.agent`、`compaction.*`、`harness`、`loop`、`memory.*`（含 `memory.consolidation`）、`tool` 与 `tools.*` 保留 `adapters.provider` 接口）。
+- `virtualmate.agent.compaction` 禁止依赖 `virtualmate.agent.memory`（二者通过领域无关的 `BeforeCompactionHook` 解耦，由 `agent/harness.py` 装配）。
+- `virtualmate.agent.compaction`、`virtualmate.agent.context`、`virtualmate.agent.memory`、`virtualmate.agent.trace` 与 `virtualmate.agent._redaction` 均受 `virtualmate.agent` 保护边界约束（外部通过 `virtualmate.agent` 公开接口访问），禁止被 `adapters.provider` 与 `agent/provider_events.py` 导入，并纳入“领域模型独立于持久化”契约（禁止依赖 `virtualmate.traces*`、`conversations.repository`、`role_memory._*` 与 `sqlite3`）。
 - 业务模块（`roles`、`conversations`、`role_memory`、`messages`、`storage`）禁止依赖 `virtualmate.traces` 与 `virtualmate.evaluation`。
-- `virtualmate.traces` 内部模块（`schema`、`repository`、`export`）仅允许由 `virtualmate.traces` 导入；`virtualmate.traces` 禁止依赖 `application`、`desktop`、`adapters`（经 `virtualmate.agent`、`compaction`、`harness`、`loop`、`memory.*`、`tool` 与 `tools.*` 传递引用的 `adapters.provider` 除外）、各业务包、`evaluation`、`smoke` 与 `openai`。
+- `virtualmate.traces` 内部模块（`schema`、`repository`、`export`）仅允许由 `virtualmate.traces` 导入；`virtualmate.traces` 禁止依赖 `application`、`desktop`、`adapters`（经 `virtualmate.agent`、`compaction.*`、`harness`、`loop`、`memory.*`、`tool` 与 `tools.*` 传递引用的 `adapters.provider` 除外）、各业务包、`evaluation`、`smoke` 与 `openai`。
 
 Provider 接口、私有解析事件和流处理归 `adapters/`。Agent 依赖模型适配层的 Provider 契约，模型适配层交付 `agent/provider_events.py` 定义的助手流。桌面入口创建适配器并注入运行链路。
 

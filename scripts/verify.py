@@ -35,7 +35,13 @@ def verify_repository_classes() -> None:
         "NamedTuple",
         "TypedDict",
     }
-    for path in sorted(Path("src/virtualmate").rglob("repository.py")):
+    persistence_paths = sorted(
+        {
+            *Path("src/virtualmate").rglob("repository.py"),
+            *Path("src/virtualmate/role_memory").glob("_*.py"),
+        }
+    )
+    for path in persistence_paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and (

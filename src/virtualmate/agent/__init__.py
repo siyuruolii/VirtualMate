@@ -9,6 +9,9 @@ from .compaction import (
 from .compaction import (
     COMPACTION_UPDATE_SYSTEM_PROMPT as COMPACTION_UPDATE_SYSTEM_PROMPT,
 )
+from .compaction import BeforeCompactionContext as BeforeCompactionContext
+from .compaction import BeforeCompactionHook as BeforeCompactionHook
+from .compaction import BeforeCompactionResult as BeforeCompactionResult
 from .compaction import CompactionAttempt as CompactionAttempt
 from .compaction import CompactionOutcome as CompactionOutcome
 from .compaction import CompactionStepResult as CompactionStepResult
@@ -70,6 +73,9 @@ from .memory import format_memories_section as format_memories_section
 from .memory import format_overflow_directory as format_overflow_directory
 from .memory import (
     format_recalled_memories_section as format_recalled_memories_section,
+)
+from .memory import (
+    make_pre_compaction_memory_hook as make_pre_compaction_memory_hook,
 )
 from .memory import run_memory_consolidation as run_memory_consolidation
 from .memory import run_pre_compaction_flush as run_pre_compaction_flush
