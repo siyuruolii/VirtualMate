@@ -17,3 +17,11 @@
 工程实践记录必须保留，包括问题与失败历史、调研和取舍、ADR、规格与工单、评估案例、历次结果和对应的脱敏证据。保留 `docs/failure-log.md`、`docs/adr/`、`docs/evaluations/` 等记录；被 Git 忽略或位于运行目录中的文件也可能是工程证据，不能仅凭目录位置或忽略规则判定可删除。涉及历史验收的数据库、trace 或原始结果应保留或归档，并维持证据链接可追溯。
 
 清理前列明应用数据文件的准确范围，核对解析后的绝对路径，只删除明确选定的运行数据文件。不要递归清空项目、整个用户数据目录或包含工程证据的目录。模型重构后的评估另存新版本，保留旧案例和旧结果所对应的实现背景。
+
+## 验证分层与提速约定
+
+在 Windows 本机，拉起桌面 Python 子进程存在冷启动开销，`tests.test_desktop` 与 `tests.test_*_evaluation` 明显慢于内存测试；为避免多人/多代理协作重复跑全量，验证按三层分工：
+
+1. **日常开发与中间切片交接**：运行受影响模块的定向单测 + `uv run --locked python scripts/verify.py --fast`（覆盖 AST 边界、`ruff`、`mypy`、`lint-imports`、`npm run check:fast` 及全部非桌面子进程 Python 单测），不在中间切片交接时反复重跑 `tests.test_desktop` 与全套评估。
+2. **评估测试与 CLI 不双跑**：`tests/test_*_evaluation.py` 已在默认正文捕获与 `--metadata-only` 双模式下执行各套件的 `fixture` 回归；除非需要落盘 `.scratch/eval/` 产物用于 `evaluation compare` 或 `promote`，否则不额外再跑一轮 `python -m virtualmate.evaluation run --suite all --mode fixture`（做对比时也优先使用 `--suite <变更套件>`）。
+3. **重型全量回归交由 Ubuntu CI**：183+ Python 单测全发现与 Electron 桌面 E2E 由 PR 分支触发的 GitHub Actions `verify`（`ubuntu-latest` 上约 3–4 分钟）与 `windows-protocol` 统一兜底；仅当修改直接涉及桌面启动/IPC/评估管线且需要本地确认时，在最终交接或发 PR 前按需要顺序执行一次对应子进程套件。

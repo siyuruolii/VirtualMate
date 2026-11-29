@@ -5,12 +5,24 @@ import sys
 from pathlib import Path
 from shutil import which
 
-FAST_PYTHON_TESTS = (
-    "tests.test_chat",
-    "tests.test_harness",
-    "tests.test_streaming_harness",
-    "tests.test_traces",
+SLOW_SUBPROCESS_TEST_FILES: frozenset[str] = frozenset(
+    {
+        "test_desktop.py",
+        "test_context_evaluation.py",
+        "test_memory_evaluation.py",
+        "test_role_evaluation.py",
+        "test_tool_loop_evaluation.py",
+    }
 )
+
+
+def discover_fast_python_tests(tests_dir: Path = Path("tests")) -> tuple[str, ...]:
+    """Return unittest module names for all non-desktop-subprocess test suites."""
+    return tuple(
+        f"tests.{path.stem}"
+        for path in sorted(tests_dir.glob("test_*.py"))
+        if path.name not in SLOW_SUBPROCESS_TEST_FILES
+    )
 
 
 def verify_repository_classes() -> None:
@@ -189,7 +201,9 @@ def main() -> None:
         (npm, "run", "check:fast"),
     ]
     if args.fast:
-        commands.append((sys.executable, "-m", "unittest", *FAST_PYTHON_TESTS))
+        commands.append(
+            (sys.executable, "-m", "unittest", *discover_fast_python_tests())
+        )
     else:
         commands.extend(
             (
