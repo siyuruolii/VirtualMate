@@ -46,6 +46,7 @@ from virtualmate.agent import (
     format_memories_section,
     format_overflow_directory,
     format_recalled_memories_section,
+    make_pre_compaction_memory_hook,
     memory_tools,
     run_observed_turn,
     run_pre_compaction_flush,
@@ -457,7 +458,7 @@ class MemoryToolsAndChatRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
             # Use Chat-style store/reader via direct tool assembly backed by RoleMemories/Conversations
             today = "2026-11-28"
-            from virtualmate.application.chat import (
+            from virtualmate.application._memory_adapters import (
                 _RoleHistoryReaderAdapter,
                 _RoleMemoryStoreAdapter,
             )
@@ -885,7 +886,7 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
                 )
                 entries.extend([e_u, e_a])
 
-            from virtualmate.application.chat import _RoleMemoryStoreAdapter
+            from virtualmate.application._memory_adapters import _RoleMemoryStoreAdapter
 
             today = "2026-11-28"
             store = _RoleMemoryStoreAdapter(
@@ -955,7 +956,7 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
             memories_repo = RoleMemories(connection)
             role = roles.create("小岚", "温和")
 
-            from virtualmate.application.chat import _RoleMemoryStoreAdapter
+            from virtualmate.application._memory_adapters import _RoleMemoryStoreAdapter
 
             store = _RoleMemoryStoreAdapter(
                 memories_repo,
@@ -996,8 +997,10 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
                     min_keep_complete_turns=0,
                     min_prefix_tokens=10,
                 ),
-                memory_store=store,
-                today_local="2026-11-28",
+                before_compaction=make_pre_compaction_memory_hook(
+                    memory_store=store,
+                    today_local="2026-11-28",
+                ),
             ).compact_before_round(
                 ModelInput(
                     instructions="sys",
@@ -1144,7 +1147,7 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
             memories_repo = RoleMemories(connection)
             role = roles.create("小岚", "温和")
 
-            from virtualmate.application.chat import _RoleMemoryStoreAdapter
+            from virtualmate.application._memory_adapters import _RoleMemoryStoreAdapter
 
             store = _RoleMemoryStoreAdapter(
                 memories_repo,

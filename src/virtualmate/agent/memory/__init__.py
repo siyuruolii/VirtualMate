@@ -19,21 +19,22 @@ from .context import (
     format_recalled_memories_section as format_recalled_memories_section,
 )
 from .context import select_core_memories as select_core_memories
+from .flush import FlushOperation as FlushOperation
+from .flush import FlushPlan as FlushPlan
+from .flush import MemoryFlushErrorType as MemoryFlushErrorType
+from .flush import MemoryFlushOutcome as MemoryFlushOutcome
+from .flush import MemoryFlushResult as MemoryFlushResult
+from .flush import (
+    build_pre_compaction_flush_prompt as build_pre_compaction_flush_prompt,
+)
+from .flush import make_pre_compaction_memory_hook as make_pre_compaction_memory_hook
+from .flush import run_pre_compaction_flush as run_pre_compaction_flush
 from .store import ConsolidationApplyResult as ConsolidationApplyResult
 from .store import ConsolidationArchiveRequest as ConsolidationArchiveRequest
 from .store import ConsolidationMergeRequest as ConsolidationMergeRequest
-from .store import FlushOperation as FlushOperation
-from .store import FlushPlan as FlushPlan
 from .store import HistoryReader as HistoryReader
 from .store import HistorySearchItem as HistorySearchItem
-from .store import MemoryFlushErrorType as MemoryFlushErrorType
-from .store import MemoryFlushOutcome as MemoryFlushOutcome
-from .store import MemoryFlushResult as MemoryFlushResult
 from .store import MemoryMutationKind as MemoryMutationKind
 from .store import MemorySaveResult as MemorySaveResult
 from .store import MemorySearchItem as MemorySearchItem
 from .store import MemoryStore as MemoryStore
-from .store import (
-    build_pre_compaction_flush_prompt as build_pre_compaction_flush_prompt,
-)
-from .store import run_pre_compaction_flush as run_pre_compaction_flush
