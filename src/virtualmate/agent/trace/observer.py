@@ -142,7 +142,9 @@ class TraceObserver:
         self._last_finish_reason: SpanFinishReason | None = None
         self._total_input_tokens = 0
         self._total_output_tokens = 0
+        self._total_cached_tokens = 0
         self._has_usage = False
+        self._has_cached_usage = False
         self._agent_end_status: TraceStatus | None = None
 
     def _take_sequence(self) -> int:
@@ -215,6 +217,7 @@ class TraceObserver:
         finish_reason: SpanFinishReason | None = None
         input_tokens: int | None = None
         output_tokens: int | None = None
+        cached_tokens: int | None = None
         ttft_ms: float | None = (
             max(0.0, (pending.first_token_perf - pending.started_perf) * 1000.0)
             if pending.first_token_perf is not None
@@ -227,9 +230,13 @@ class TraceObserver:
             if assistant.usage is not None:
                 input_tokens = assistant.usage.input_tokens
                 output_tokens = assistant.usage.output_tokens
+                cached_tokens = assistant.usage.cached_tokens
                 self._total_input_tokens += input_tokens
                 self._total_output_tokens += output_tokens
                 self._has_usage = True
+                if cached_tokens is not None:
+                    self._total_cached_tokens += cached_tokens
+                    self._has_cached_usage = True
             if ttft_ms is None and status != "error":
                 ttft_ms = elapsed_ms
         elif status == "error":
@@ -272,6 +279,7 @@ class TraceObserver:
                 finish_reason=finish_reason,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
                 context_budget=pending.context_budget,
                 attributes=chat_attributes,
                 payload=build_chat_payload(assistant, self._capture),
@@ -468,6 +476,9 @@ class TraceObserver:
             self._total_input_tokens += fact.input_tokens or 0
             self._total_output_tokens += fact.output_tokens or 0
             self._has_usage = True
+        if fact.cached_tokens is not None:
+            self._total_cached_tokens += fact.cached_tokens
+            self._has_cached_usage = True
 
         span_status: TraceStatus
         if fact.outcome == "compacted":
@@ -524,6 +535,7 @@ class TraceObserver:
                 model=fact.model,
                 input_tokens=fact.input_tokens,
                 output_tokens=fact.output_tokens,
+                cached_tokens=fact.cached_tokens,
                 context_budget=fact.updated_context_budget,
                 attributes=attributes,
                 payload=build_compaction_payload(fact.summary_text, self._capture),
@@ -537,6 +549,9 @@ class TraceObserver:
             self._total_input_tokens += fact.input_tokens or 0
             self._total_output_tokens += fact.output_tokens or 0
             self._has_usage = True
+        if fact.cached_tokens is not None:
+            self._total_cached_tokens += fact.cached_tokens
+            self._has_cached_usage = True
 
         span_status: TraceStatus = (
             "ok"
@@ -569,6 +584,7 @@ class TraceObserver:
                 model=fact.model,
                 input_tokens=fact.input_tokens,
                 output_tokens=fact.output_tokens,
+                cached_tokens=fact.cached_tokens,
                 attributes=attributes,
                 payload=None,
             )
@@ -581,6 +597,9 @@ class TraceObserver:
             self._total_input_tokens += fact.input_tokens or 0
             self._total_output_tokens += fact.output_tokens or 0
             self._has_usage = True
+        if fact.cached_tokens is not None:
+            self._total_cached_tokens += fact.cached_tokens
+            self._has_cached_usage = True
 
         span_status: TraceStatus = (
             "ok"
@@ -612,6 +631,7 @@ class TraceObserver:
                 model=fact.model,
                 input_tokens=fact.input_tokens,
                 output_tokens=fact.output_tokens,
+                cached_tokens=fact.cached_tokens,
                 attributes=attributes,
                 payload=None,
             )
@@ -833,6 +853,7 @@ class TraceObserver:
         )
         input_tokens = self._total_input_tokens if self._has_usage else None
         output_tokens = self._total_output_tokens if self._has_usage else None
+        cached_tokens = self._total_cached_tokens if self._has_cached_usage else None
         root_budget = (
             self._base_context.context_budget
             if self._base_context is not None
@@ -855,6 +876,7 @@ class TraceObserver:
             finish_reason=self._last_finish_reason,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             context_budget=root_budget,
             payload=root_payload,
         )
@@ -873,6 +895,7 @@ class TraceObserver:
             model=self._last_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             round_count=self._round_count,
             tool_call_count=self._tool_call_count,
             tool_error_count=self._tool_error_count,

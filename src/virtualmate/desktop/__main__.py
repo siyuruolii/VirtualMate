@@ -212,17 +212,21 @@ async def serve(
                 roles,
                 memories,
                 chat,
+                conversations=conversations,
                 model=model,
                 on_run_started=chat.register_external_run,
                 on_run_finished=chat.unregister_external_run,
                 on_consolidation=emit_consolidation,
                 on_consolidation_trace=chat.record_consolidation_trace,
+                on_invalidate_memory_snapshot=chat.invalidate_memory_snapshot,
             )
             chat.register_close_hook(memory_lifecycle.close)
             role_lifecycle = RoleLifecycle(
                 roles,
                 _CombinedRoleRunGuard(chat, memory_lifecycle),
                 avatars=avatars,
+                conversations=conversations,
+                on_persona_updated=chat.invalidate_memory_snapshot,
             )
 
             def dispatch(request: Request) -> Result:

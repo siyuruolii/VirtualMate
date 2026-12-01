@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import unittest
 from collections.abc import AsyncGenerator
 from contextlib import closing
@@ -62,7 +63,7 @@ from virtualmate.application import (
     MemoryConsolidationOutcome,
     RoleMemoryLifecycle,
 )
-from virtualmate.conversations import Conversations
+from virtualmate.conversations import Conversations, MemoryUpdatedEntry
 from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.messages import (
     AssistantMessage,
@@ -1496,3 +1497,197 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cons_trace.trigger, "consolidate")
             self.assertEqual(cons_trace.status, "cancelled")
             self.assertFalse(cons_trace.content_captured)
+
+    async def test_memory_lifecycle_out_of_band_events_and_consolidation_invalidation(
+        self,
+    ) -> None:
+        """验证 set_pinned/restore/archive/delete 与手动整理对热窗快照与 <memory_update> 的分级触发。"""
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "virtualmate.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories_repo = RoleMemories(conn)
+            role = roles.create("小岚", "温和务实")
+
+            captured_requests: list[ModelInput] = []
+
+            class LifecycleModel(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    captured_requests.append(request)
+                    yield ProviderResponseStartEvent(model="fixture")
+                    if request.instructions.startswith(
+                        "你是一位谨慎、克制的角色长期记忆整理助手"
+                    ):
+                        # 合并两条片段记忆
+                        ids = [
+                            str(json.loads(line)["id"])
+                            for line in request.messages[0].content[0].text.splitlines()  # type: ignore[union-attr]
+                            if line.startswith("{")
+                        ]
+                        plan = {
+                            "merges": [
+                                {
+                                    "replaces_ids": ids[:2],
+                                    "text": "合并：每天早上喝热美式",
+                                    "category": "preference",
+                                    "keywords": ["咖啡"],
+                                    "pinned": True,
+                                }
+                            ],
+                            "archives": [],
+                        }
+                        yield ProviderTextDeltaEvent(
+                            delta=json.dumps(plan, ensure_ascii=False)
+                        )
+                    else:
+                        yield ProviderTextDeltaEvent(delta="收到。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=50, output_tokens=10)
+                        ),
+                    )
+
+            ended = asyncio.Event()
+            cons_done = asyncio.Event()
+
+            def on_update(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories_repo,
+                LifecycleModel(),
+                RecordingTraceSink(),
+                on_update,
+            )
+
+            def on_cons(_outcome: MemoryConsolidationOutcome, chg: bool) -> None:
+                chat.emit_memory_update(role.id, memories_changed=chg)
+                cons_done.set()
+
+            lifecycle = RoleMemoryLifecycle(
+                roles,
+                memories_repo,
+                chat,
+                conversations=conversations,
+                model=LifecycleModel(),
+                on_run_started=chat.register_external_run,
+                on_run_finished=chat.unregister_external_run,
+                on_consolidation=on_cons,
+                on_consolidation_trace=chat.record_consolidation_trace,
+                on_invalidate_memory_snapshot=chat.invalidate_memory_snapshot,
+            )
+            chat.register_close_hook(lifecycle.close)
+
+            try:
+                m_a = lifecycle.add(role.id, "早上喝美式", category="preference")
+                m_b = lifecycle.add(role.id, "不加糖", category="preference")
+
+                # Turn 1 establishes hot-window snapshot
+                chat.start(role.id, text="第1轮：打个招呼")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                sys1 = captured_requests[-1].instructions
+
+                # set_pinned (active -> pinned -> unchanged -> unpinned) + archive -> restore
+                lifecycle.set_pinned(role.id, m_a.id, True)
+                lifecycle.set_pinned(role.id, m_a.id, True)  # no-op, no extra entry
+                lifecycle.set_pinned(role.id, m_a.id, False)
+                lifecycle.archive(role.id, m_b.id)
+                lifecycle.restore(role.id, m_b.id)
+
+                ended.clear()
+                chat.start(role.id, text="第2轮：确认设置")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req2 = captured_requests[-1]
+                self.assertEqual(req2.instructions, sys1)
+                self.assertEqual(len(req2.inline_notices), 1)
+                notice = req2.inline_notices[0].content
+                self.assertIn(f"置顶记忆 [{m_a.id}]", notice)
+                self.assertIn(f"取消置顶记忆 [{m_a.id}]", notice)
+                self.assertIn(f"归档记忆 [{m_b.id}]", notice)
+                self.assertIn(f"恢复记忆 [{m_b.id}]", notice)
+                mem_entries = [
+                    e
+                    for e in conversations.timeline_for_role(role.id)
+                    if isinstance(e, MemoryUpdatedEntry)
+                ]
+                self.assertEqual(
+                    [e.action for e in mem_entries],
+                    ["pinned", "unpinned", "archived", "restored"],
+                )
+
+                # Manual consolidation with memories_changed=True invalidates snapshot without emitting <memory_update>
+                cons_done.clear()
+                lifecycle.start_consolidation(role.id)
+                async with asyncio.timeout(5):
+                    await cons_done.wait()
+
+                ended.clear()
+                chat.start(role.id, text="第3轮：整理后")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req3 = captured_requests[-1]
+                self.assertIn("合并：每天早上喝热美式", req3.instructions)
+                self.assertNotIn("不加糖", req3.instructions)
+                # No new MemoryUpdatedEntry was appended for consolidation
+                self.assertEqual(
+                    len(
+                        [
+                            e
+                            for e in conversations.timeline_for_role(role.id)
+                            if isinstance(e, MemoryUpdatedEntry)
+                        ]
+                    ),
+                    4,
+                )
+
+                # Even if conversations.record_memory_deleted_if_has_history raises after DB delete,
+                # snapshot invalidation MUST still run via finally so deleted content is never served.
+                m_fail_del = lifecycle.add(role.id, "删除写会话异常测试记忆")
+                chat.invalidate_memory_snapshot(role.id)
+                ended.clear()
+                chat.start(role.id, text="第4轮：重建冻结快照")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertIn(
+                    "删除写会话异常测试记忆", captured_requests[-1].instructions
+                )
+
+                class BrokenConversations(Conversations):
+                    def record_memory_deleted_if_has_history(
+                        self,
+                        role_id: str,
+                        *,
+                        memory_id: str,
+                        was_active: bool = True,
+                    ) -> MemoryUpdatedEntry | None:
+                        raise sqlite3.OperationalError("synthetic conversations error")
+
+                broken_lifecycle = RoleMemoryLifecycle(
+                    roles,
+                    memories_repo,
+                    chat,
+                    conversations=BrokenConversations(conn),
+                    on_invalidate_memory_snapshot=chat.invalidate_memory_snapshot,
+                )
+                with self.assertRaises(sqlite3.OperationalError):
+                    broken_lifecycle.delete(role.id, m_fail_del.id)
+
+                ended.clear()
+                chat.start(role.id, text="第5轮：异常后热窗必须已失效")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertNotIn(
+                    "删除写会话异常测试记忆", captured_requests[-1].instructions
+                )
+            finally:
+                await chat.close()

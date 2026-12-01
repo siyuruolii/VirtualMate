@@ -23,14 +23,14 @@ _SPAN_PAYLOAD_ADAPTER = TypeAdapter[SpanPayload](SpanPayload)
 _RUN_COLUMNS = (
     "run_id, trace_id, schema_version, role_id, conversation_id, trigger, status, "
     "stop_reason, started_at, ended_at, elapsed_ms, model, input_tokens, "
-    "output_tokens, round_count, tool_call_count, tool_error_count, "
+    "output_tokens, cached_tokens, round_count, tool_call_count, tool_error_count, "
     "message_ids_json, memory_ids_json, context_budget_json, content_captured, "
     "attributes_json"
 )
 _SPAN_COLUMNS = (
     "span_id, run_id, parent_span_id, sequence, operation, name, status, error_type, "
     "round_number, started_at, ended_at, elapsed_ms, ttft_ms, model, finish_reason, "
-    "input_tokens, output_tokens, tool_name, tool_call_id, tool_is_error, "
+    "input_tokens, output_tokens, cached_tokens, tool_name, tool_call_id, tool_is_error, "
     "context_budget_json, attributes_json, payload_json"
 )
 
@@ -58,6 +58,7 @@ def _row_to_span(row: sqlite3.Row) -> TraceSpan:
             "finish_reason": row["finish_reason"],
             "input_tokens": row["input_tokens"],
             "output_tokens": row["output_tokens"],
+            "cached_tokens": row["cached_tokens"],
             "tool_name": row["tool_name"],
             "tool_call_id": row["tool_call_id"],
             "tool_is_error": (
@@ -97,6 +98,7 @@ def _row_to_run(row: sqlite3.Row, spans: tuple[TraceSpan, ...]) -> RunTrace:
             "model": row["model"],
             "input_tokens": row["input_tokens"],
             "output_tokens": row["output_tokens"],
+            "cached_tokens": row["cached_tokens"],
             "round_count": row["round_count"],
             "tool_call_count": row["tool_call_count"],
             "tool_error_count": row["tool_error_count"],
@@ -145,7 +147,7 @@ class TraceStore:
         with self.connection:
             self.connection.execute(
                 f"""INSERT INTO runs ({_RUN_COLUMNS})
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     trace.run_id,
                     trace.trace_id,
@@ -161,6 +163,7 @@ class TraceStore:
                     trace.model,
                     trace.input_tokens,
                     trace.output_tokens,
+                    trace.cached_tokens,
                     trace.round_count,
                     trace.tool_call_count,
                     trace.tool_error_count,
@@ -177,7 +180,7 @@ class TraceStore:
             )
             self.connection.executemany(
                 f"""INSERT INTO spans ({_SPAN_COLUMNS})
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
                     (
                         span.span_id,
@@ -197,6 +200,7 @@ class TraceStore:
                         span.finish_reason,
                         span.input_tokens,
                         span.output_tokens,
+                        span.cached_tokens,
                         span.tool_name,
                         span.tool_call_id,
                         (

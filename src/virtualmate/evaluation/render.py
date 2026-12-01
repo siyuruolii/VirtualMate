@@ -84,6 +84,22 @@ def _format_distribution(
     return f"{med} ({lo}..{hi}, spread={spr})"
 
 
+def _format_percent_distribution(
+    stats: DistributionStats | None,
+    *,
+    precision: int = 1,
+) -> str:
+    """将比例分布统计格式化为百分比 median (min..max, spread=...) 紧凑字符串。"""
+    if stats is None:
+        return "-"
+    fmt = f"{{:.{precision}f}}%"
+    med = fmt.format(stats.median * 100.0)
+    lo = fmt.format(stats.min * 100.0)
+    hi = fmt.format(stats.max * 100.0)
+    spr = fmt.format(stats.spread * 100.0)
+    return f"{med} ({lo}..{hi}, spread={spr})"
+
+
 def _lookup_k_metric(mapping: dict[str, float], repeats: int) -> float:
     """从 pass_at_k / pass_pow_k 字典提取 k=repeats 或最大 k 对应值。"""
     key = str(repeats)
@@ -167,9 +183,10 @@ def render_summary_markdown(
             "| case_id | suite | status | pass_rate | pass@1 | pass@k | pass^1 | pass^k "
             "| elapsed_ms (med/min..max/spread) | ttft_ms (med/min..max/spread) "
             "| input_tokens (med/min..max/spread) | output_tokens (med/min..max/spread) "
+            "| cached_tokens (med/min..max/spread) | cache_hit_rate (med/min..max/spread) "
             "| peak_ctx_tokens (med/min..max/spread) | traces (tools) | failed_checks |"
         ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
 
     for case in report.cases:
@@ -192,6 +209,8 @@ def render_summary_markdown(
             f"| {md_cell(_format_distribution(case.ttft_ms, precision=1))} "
             f"| {md_cell(_format_distribution(case.input_tokens, precision=0))} "
             f"| {md_cell(_format_distribution(case.output_tokens, precision=0))} "
+            f"| {md_cell(_format_distribution(case.cached_tokens, precision=0))} "
+            f"| {md_cell(_format_percent_distribution(case.cache_hit_rate, precision=1))} "
             f"| {md_cell(_format_distribution(case.peak_context_tokens, precision=0))} "
             f"| {trace_count} ({tool_count}) "
             f"| {md_cell(failed_text)} |"

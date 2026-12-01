@@ -1,12 +1,19 @@
 """定义统一只增会话记录流中的各类记录项模型，以对话内位置保持事实顺序。"""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from virtualmate.messages import Message
 
 type CompactionEntryTrigger = Literal["watermark", "inter_round", "overflow"]
+type PersonaChangedField = Literal["name", "soul", "relationship", "example_dialogue"]
+type MemoryUpdateAction = Literal[
+    "added", "updated", "archived", "restored", "pinned", "unpinned", "deleted"
+]
+type MemoryUpdateCategory = Literal[
+    "preference", "profile", "relationship", "project", "note"
+]
 
 
 class MessageEntry(BaseModel):
@@ -88,8 +95,81 @@ class CompactionEntry(BaseModel):
         return value
 
 
+class PersonaUpdatedEntry(BaseModel):
+    """记录一次对话中途变更角色人设字段的只增内部边界事实。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    type: Literal["persona_updated"] = "persona_updated"
+    entry_id: str
+    conversation_id: str
+    position: Annotated[int, Field(gt=0)]
+    created_at: str
+    changed_fields: tuple[PersonaChangedField, ...] = Field(min_length=1)
+    name: str = Field(min_length=1)
+    relationship: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        """校验更新后的角色名称为非空白字符串。"""
+        if not value.strip():
+            raise ValueError("角色名称不能为空。")
+        return value
+
+    @field_validator("relationship")
+    @classmethod
+    def _validate_relationship(cls, value: str | None) -> str | None:
+        """校验可选关系设定在提供时为非空白字符串。"""
+        if value is not None and not value.strip():
+            raise ValueError("关系设定不能为空白字符串。")
+        return value
+
+
+class MemoryUpdatedEntry(BaseModel):
+    """记录一次用户在记忆面板手动变更记忆的只增内部边界事实。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    type: Literal["memory_updated"] = "memory_updated"
+    entry_id: str
+    conversation_id: str
+    position: Annotated[int, Field(gt=0)]
+    created_at: str
+    action: MemoryUpdateAction
+    memory_id: str
+    category: MemoryUpdateCategory | None = None
+    text: str | None = None
+    pinned: bool | None = None
+    expires_at: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_payload_invariants(self) -> Self:
+        """校验记忆标识非空白，以及 deleted 零正文约束与非删除条目的必填字段。"""
+        if not self.memory_id.strip():
+            raise ValueError("记忆标识不能为空。")
+        if self.action == "deleted":
+            if (
+                self.category is not None
+                or self.text is not None
+                or self.pinned is not None
+                or self.expires_at is not None
+            ):
+                raise ValueError("物理删除记录不得携带分类、正文、置顶或过期字段。")
+            return self
+        if self.text is None or not self.text.strip():
+            raise ValueError("非删除记忆变更记录必须提供非空白正文。")
+        if self.expires_at is not None and not self.expires_at.strip():
+            raise ValueError("记忆过期时间不能为空白字符串。")
+        return self
+
+
 type ConversationEntry = Annotated[
-    MessageEntry | ToolResultPrunedEntry | CompactionEntry,
+    MessageEntry
+    | ToolResultPrunedEntry
+    | CompactionEntry
+    | PersonaUpdatedEntry
+    | MemoryUpdatedEntry,
     Field(discriminator="type"),
 ]
 

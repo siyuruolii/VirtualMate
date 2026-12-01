@@ -21,6 +21,7 @@ from virtualmate.agent import (
     CompactionState,
     ContextPrepared,
     ErrorType,
+    InlineUserNotice,
     Memory,
     MemoryConsolidationRecorded,
     MemoryStore,
@@ -68,6 +69,7 @@ class _PreparedTurn:
     memories: tuple[Memory, ...]
     overflow_memories: tuple[Memory, ...]
     recalled_memories: tuple[Memory, ...]
+    inline_notices: tuple[InlineUserNotice, ...]
     active_memory_total: int
     expired_note_count: int
     memory_store: MemoryStore
@@ -112,6 +114,12 @@ class _ChatTurnHost(Protocol):
 
     def record(self, trace: RunTrace) -> str | None:
         """将完整运行轨迹写入 TraceSink，写入失败时返回非致命警告。"""
+        ...
+
+    def refresh_memory_snapshot(
+        self, role_id: str
+    ) -> tuple[tuple[Memory, ...], tuple[Memory, ...]]:
+        """在压缩后当轮重建最新 Tier 1 核心记忆与静态溢出目录快照。"""
         ...
 
 
@@ -308,6 +316,7 @@ class _ChatTurnRunner:
                 model=step.model,
                 input_tokens=step.input_tokens,
                 output_tokens=step.output_tokens,
+                cached_tokens=step.cached_tokens,
             )
         )
 
@@ -416,6 +425,7 @@ class _ChatTurnRunner:
                     memories=self._turn.memories,
                     overflow_memories=self._turn.overflow_memories,
                     recalled_memories=self._turn.recalled_memories,
+                    inline_notices=self._turn.inline_notices,
                     active_memory_total=self._turn.active_memory_total,
                     expired_note_count=self._turn.expired_note_count,
                     memory_store=self._turn.memory_store,
@@ -436,6 +446,9 @@ class _ChatTurnRunner:
                     on_memory_flush=self._turn.hub.on_memory_flush,
                     on_overflow_consolidation=self._handle_overflow_consolidation,
                     on_context_budget_updated=self._turn.hub.rebase_context_budget,
+                    on_refresh_memories=lambda: self._host.refresh_memory_snapshot(
+                        self._turn.role_id
+                    ),
                 )
             ) as stream:
                 async for event in stream:

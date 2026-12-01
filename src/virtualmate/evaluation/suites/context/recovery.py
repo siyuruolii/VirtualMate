@@ -274,7 +274,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
         "降级与取消场景工作区哨兵。", encoding="utf-8", newline="\n"
     )
 
-    turn_chars = 580
+    turn_chars = 480
     filler_prompts = tuple(
         build_filler_text(
             f"第{idx}轮对话：讨论系统稳定性与配置。", target_chars=turn_chars
@@ -438,7 +438,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
             model="fixture", text_deltas=("取消后重试已成功压缩并完成回复。",)
         ),
     ]
-    cancel_phase = True
+    cancel_phase = False
 
     def on_request_b(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
         """冲刷请求返回空操作，取消阶段挂起摘要流，重试阶段返回合法摘要并正常回复。"""
@@ -470,6 +470,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
         session.use_fixture_server(server_b)
         role_b = session.role("沈清")
         _run_four_warmup_turns(role_b)
+        cancel_phase = True
         _, trace_cancel = session.send_and_stop(
             role_b,
             prompt_5,
@@ -537,7 +538,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
         *_build_warmup_turns(),
         ScriptedTurn(model="fixture", text_deltas=("冲刷取消后重试压缩并完成回复。",)),
     ]
-    flush_cancel_phase = True
+    flush_cancel_phase = False
 
     def on_request_c(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
         """在冲刷阶段挂起流式输出以校验取消零落盘，重试阶段返回空操作并正常完成压缩。"""
@@ -571,6 +572,7 @@ def compaction_failure_fallback_and_cancel(session: EvalSession) -> None:
         session.use_fixture_server(server_c)
         role_c = session.role("陆离")
         _run_four_warmup_turns(role_c)
+        flush_cancel_phase = True
         _, trace_flush_cancel = session.send_and_stop(
             role_c,
             prompt_5,

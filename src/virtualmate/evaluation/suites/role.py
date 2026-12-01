@@ -227,11 +227,12 @@ def persona_with_tool(session: EvalSession) -> None:
     """委托角色调用时间工具，检查工具引导注入、execute_tool 跨度记录与口吻保持。"""
     name = "小岚"
     soul = "你是小岚，性格温和、务实，习惯用简短自然的中文关怀对方。"
-    expected_tool_guidance = (
-        "需要查证实时信息或执行用户委托的任务时，请调用可用工具获取真实结果；"
-        f"拿到结果后继续保持「{name}」的口吻自然回复，"
-        "不要编造工具输出，也不要切换为机械客服腔。"
+    expected_guidance_heading = "## 行动、工具与记忆准则"
+    expected_time_guidance = (
+        "- 时间感知：你不直接感知当前日期与时间；涉及今天、星期几、相对日期换算或实时时间时，"
+        "先调用 `get_local_time`。"
     )
+    expected_priority_heading = "## 优先级与安全边界"
     observed_instructions: list[str] = []
 
     if session.mode == "fixture":
@@ -266,7 +267,9 @@ def persona_with_tool(session: EvalSession) -> None:
         session.check(
             "fixture_tool_guidance_and_soul",
             bool(observed_instructions)
-            and expected_tool_guidance in observed_instructions[0]
+            and expected_guidance_heading in observed_instructions[0]
+            and expected_time_guidance in observed_instructions[0]
+            and expected_priority_heading in observed_instructions[0]
             and soul in observed_instructions[0],
         )
         session.verify(

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from uuid import uuid4
 
-from virtualmate.adapters.provider import Model, ToolDefinition
+from virtualmate.adapters.provider import InlineUserNotice, Model, ToolDefinition
 from virtualmate.messages import (
     AssistantMessage,
     Message,
@@ -126,6 +126,7 @@ def _assemble_context_inputs(
     memories: Sequence[Memory],
     overflow_memories: Sequence[Memory],
     recalled_memories: Sequence[Memory],
+    inline_notices: Sequence[InlineUserNotice],
     active_memory_total: int | None,
     tools: tuple[Tool, ...],
 ) -> _PreparedContextInputs:
@@ -139,19 +140,24 @@ def _assemble_context_inputs(
         )
     recalled_tuple = tuple(recalled_memories)
     recalled_section = format_recalled_memories_section(recalled_tuple)
+    permitted_definitions = tuple(
+        tool.definition for tool in tools if permits_tool(tool.definition.name, tool)
+    )
     instructions = build_instructions(
         role,
         memories=core_memories,
         overflow_memories=effective_overflow,
-        has_tools=bool(tools),
-    )
-    permitted_definitions = tuple(
-        tool.definition for tool in tools if permits_tool(tool.definition.name, tool)
+        has_tools=bool(permitted_definitions),
+        tool_names=tuple(definition.name for definition in permitted_definitions),
     )
     recalled_units = text_token_units(recalled_section) if recalled_section else 0
+    inline_notice_units = sum(
+        text_token_units(notice.content) for notice in inline_notices
+    )
     prompt_base_token_units = (
         text_token_units(instructions)
         + recalled_units
+        + inline_notice_units
         + sum(
             text_token_units(definition.name)
             + text_token_units(definition.description)
@@ -165,14 +171,9 @@ def _assemble_context_inputs(
         + len(json.dumps(definition.parameters, ensure_ascii=False))
         for definition in permitted_definitions
     )
-    injected_memory_ids = tuple(
-        dict.fromkeys(
-            [*(memory.id for memory in core_memories), *(m.id for m in recalled_tuple)]
-        )
-    )
-    memory_chars = sum(len(memory.text) for memory in core_memories) + sum(
-        len(memory.text) for memory in recalled_tuple
-    )
+    seen_memories = {memory.id: memory for memory in (*core_memories, *recalled_tuple)}
+    injected_memory_ids = tuple(seen_memories)
+    memory_chars = sum(len(memory.text) for memory in seen_memories.values())
     resolved_active_total = (
         active_memory_total
         if active_memory_total is not None
@@ -256,6 +257,7 @@ def _translate_flush_fact(
         model=result.model,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
+        cached_tokens=result.cached_tokens,
     )
 
 
@@ -303,6 +305,7 @@ def _translate_compaction_fact(
         model=attempt.model,
         input_tokens=attempt.input_tokens,
         output_tokens=attempt.output_tokens,
+        cached_tokens=attempt.cached_tokens,
         summary_text=attempt.summary,
         updated_context_budget=updated_budget,
         updated_base_token_units=attempt.base_token_units,
@@ -317,6 +320,7 @@ async def run_turn(
     memories: Sequence[Memory] = (),
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
+    inline_notices: Sequence[InlineUserNotice] = (),
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -341,6 +345,8 @@ async def run_turn(
     ]
     | None = None,
     on_context_budget_updated: Callable[[ContextBudget, int], None] | None = None,
+    on_refresh_memories: Callable[[], tuple[Sequence[Memory], Sequence[Memory]]]
+    | None = None,
 ) -> AsyncGenerator[AgentEvent]:
     """组装模型请求并托管两层上下文治理与记忆冲刷，可选发出边界事实并透传运行循环事件。"""
     resolved_run_id = run_id or uuid4().hex
@@ -348,11 +354,12 @@ async def run_turn(
     started_at = utc_now_iso()
     started_perf = perf_counter()
 
-    inputs = _assemble_context_inputs(
+    current_inputs = _assemble_context_inputs(
         role,
         memories=memories,
         overflow_memories=overflow_memories,
         recalled_memories=recalled_memories,
+        inline_notices=inline_notices,
         active_memory_total=active_memory_total,
         tools=tools,
     )
@@ -373,7 +380,7 @@ async def run_turn(
         if on_context_budget_updated is None:
             return
         updated_budget = _build_budget_from_stats(
-            inputs,
+            current_inputs,
             snapshot.updated_messages,
             base_token_units=snapshot.base_token_units,
             total_dropped_message_count=snapshot.total_dropped_message_count,
@@ -387,7 +394,26 @@ async def run_turn(
     def handle_compaction_attempt(attempt: CompactionAttempt) -> None:
         """转发压缩尝试事实给外部观察回调。"""
         if on_compaction is not None:
-            on_compaction(_translate_compaction_fact(resolved_run_id, inputs, attempt))
+            on_compaction(
+                _translate_compaction_fact(resolved_run_id, current_inputs, attempt)
+            )
+
+    def refresh_instructions() -> str:
+        """在压缩后基于最新记忆快照重建系统指令并同步更新当前上下文基线统计。"""
+        nonlocal current_inputs
+        assert on_refresh_memories is not None
+        next_memories, next_overflow = on_refresh_memories()
+        refreshed_inputs = _assemble_context_inputs(
+            role,
+            memories=next_memories,
+            overflow_memories=next_overflow,
+            recalled_memories=recalled_memories,
+            inline_notices=inline_notices,
+            active_memory_total=active_memory_total,
+            tools=tools,
+        )
+        current_inputs = refreshed_inputs
+        return refreshed_inputs.instructions
 
     before_compaction = (
         make_pre_compaction_memory_hook(
@@ -408,24 +434,28 @@ async def run_turn(
         compaction_policy=compaction_policy,
         allow_usage_anchor=allow_usage_anchor,
         initial_compaction=initial_compaction,
-        prompt_base_token_units=inputs.prompt_base_token_units,
+        prompt_base_token_units=current_inputs.prompt_base_token_units,
         on_pruned=on_pruned,
         on_compaction=on_persist_compaction,
         on_compaction_recorded=handle_compaction_attempt,
         on_budget_updated=handle_budget_rebased,
         before_compaction=before_compaction,
+        on_refresh_instructions=(
+            refresh_instructions if on_refresh_memories is not None else None
+        ),
     )
     initial = governor.prepare_initial_context(
-        inputs.instructions,
+        current_inputs.instructions,
         model_history(messages),
-        recalled_memories=inputs.recalled_section,
+        recalled_memories=current_inputs.recalled_section,
+        inline_notices=inline_notices,
     )
     context = initial.context
     pruned = initial.pruning
 
     if on_context is not None:
         budget = _build_budget_from_stats(
-            inputs,
+            current_inputs,
             context.messages,
             base_token_units=initial.base_token_units,
             total_dropped_message_count=0,
@@ -442,9 +472,9 @@ async def run_turn(
                 ended_at=advance_utc_iso(started_at, elapsed_ms),
                 elapsed_ms=elapsed_ms,
                 message_ids=tuple(message.message_id for message in context.messages),
-                memory_ids=inputs.injected_memory_ids,
+                memory_ids=current_inputs.injected_memory_ids,
                 context_budget=budget,
-                instructions=inputs.instructions,
+                instructions=current_inputs.instructions,
                 latest_user_text=_latest_user_text(messages),
                 base_token_units=initial.base_token_units,
                 newly_pruned_tool_result_ids=pruned.newly_pruned_ids,
@@ -463,10 +493,10 @@ async def run_turn(
                     "replayed_pruned_count": pruned.already_pruned_count,
                     "newly_pruned_count": len(pruned.newly_pruned_ids),
                     "newly_pruned_chars": pruned.newly_pruned_chars,
-                    "core_memory_count": len(inputs.core_memories),
-                    "recalled_memory_count": len(inputs.recalled_tuple),
-                    "overflow_memory_count": len(inputs.effective_overflow),
-                    "active_memory_total": inputs.resolved_active_total,
+                    "core_memory_count": len(current_inputs.core_memories),
+                    "recalled_memory_count": len(current_inputs.recalled_tuple),
+                    "overflow_memory_count": len(current_inputs.effective_overflow),
+                    "active_memory_total": current_inputs.resolved_active_total,
                     "expired_note_count": expired_note_count,
                 },
             )
@@ -489,6 +519,7 @@ async def run_observed_turn(
     memories: Sequence[Memory] = (),
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
+    inline_notices: Sequence[InlineUserNotice] = (),
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -508,6 +539,8 @@ async def run_observed_turn(
     trigger: RunTrigger = "direct",
     capture: TraceCaptureConfig | None = None,
     on_event: Callable[[AgentEvent], None] | None = None,
+    on_refresh_memories: Callable[[], tuple[Sequence[Memory], Sequence[Memory]]]
+    | None = None,
 ) -> RunTrace:
     """装配 TraceObserver 执行单次运行，透传事件回调并返回完整 RunTrace。"""
     resolved_run_id = run_id or uuid4().hex
@@ -527,6 +560,7 @@ async def run_observed_turn(
             memories=memories,
             overflow_memories=overflow_memories,
             recalled_memories=recalled_memories,
+            inline_notices=inline_notices,
             active_memory_total=active_memory_total,
             expired_note_count=expired_note_count,
             memory_store=memory_store,
@@ -545,6 +579,7 @@ async def run_observed_turn(
             on_compaction=observer.on_compaction,
             on_memory_flush=observer.on_memory_flush,
             on_context_budget_updated=observer.rebase_context_budget,
+            on_refresh_memories=on_refresh_memories,
         )
     ) as events:
         async for event in events:

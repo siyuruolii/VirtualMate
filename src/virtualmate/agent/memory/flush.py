@@ -103,6 +103,7 @@ class MemoryFlushResult:
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
 
 
 def build_pre_compaction_flush_prompt(*, today_local: str) -> str:
@@ -215,6 +216,7 @@ async def run_pre_compaction_flush(
     usage = terminal.usage if terminal is not None else None
     input_tokens = usage.input_tokens if usage is not None else None
     output_tokens = usage.output_tokens if usage is not None else None
+    cached_tokens = usage.cached_tokens if usage is not None else None
     resolved_model = (terminal.model if terminal is not None else None) or model_name
 
     if stop.is_set() or (
@@ -229,6 +231,7 @@ async def run_pre_compaction_flush(
             model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
         )
 
     if (
@@ -245,6 +248,7 @@ async def run_pre_compaction_flush(
             model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
         )
 
     raw_output = "".join(
@@ -260,6 +264,7 @@ async def run_pre_compaction_flush(
             model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
         )
 
     try:
@@ -274,6 +279,7 @@ async def run_pre_compaction_flush(
             model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
         )
 
     if stop.is_set():
@@ -286,6 +292,7 @@ async def run_pre_compaction_flush(
             model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
         )
 
     saved_count = 0
@@ -314,6 +321,7 @@ async def run_pre_compaction_flush(
                 model=resolved_model,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
             )
         if op.action == "save":
             if op.text is None or not op.text.strip():
@@ -367,6 +375,7 @@ async def run_pre_compaction_flush(
         model=resolved_model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
     )
 
 
@@ -420,6 +429,7 @@ def make_pre_compaction_memory_hook(
                 cancelled=True,
                 input_tokens=flush_result.input_tokens,
                 output_tokens=flush_result.output_tokens,
+                cached_tokens=flush_result.cached_tokens,
                 model=flush_result.model,
             )
 

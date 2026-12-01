@@ -1313,6 +1313,15 @@
       trace.stop_reason +
       ")";
     hdr.appendChild(el("span", "", titleText));
+    var cachedMeta = isFiniteNum(trace.cached_tokens)
+      ? " | cached=" +
+        trace.cached_tokens +
+        (isFiniteNum(trace.input_tokens) && trace.input_tokens > 0
+          ? " (" +
+            fmtNum((trace.cached_tokens / trace.input_tokens) * 100, 1) +
+            "%)"
+          : "")
+      : "";
     var prunedMeta =
       trace.context_budget && trace.context_budget.pruned_tool_result_count > 0
         ? " | pruned=" + trace.context_budget.pruned_tool_result_count
@@ -1326,6 +1335,7 @@
           (trace.input_tokens === null ? "-" : trace.input_tokens) +
           "/" +
           (trace.output_tokens === null ? "-" : trace.output_tokens) +
+          cachedMeta +
           prunedMeta,
       ),
     );
@@ -1429,6 +1439,9 @@
       if (span.output_tokens !== null && span.output_tokens !== undefined) {
         metaParts.push("output_tokens=" + span.output_tokens);
       }
+      if (span.cached_tokens !== null && span.cached_tokens !== undefined) {
+        metaParts.push("cached_tokens=" + span.cached_tokens);
+      }
       if (span.tool_name) {
         metaParts.push(
           "tool=" +
@@ -1498,6 +1511,8 @@
       ["peak_context_tokens (single-req peak)", caseObj.peak_context_tokens, 0],
       ["input_tokens (trial sum)", caseObj.input_tokens, 0],
       ["output_tokens (trial sum)", caseObj.output_tokens, 0],
+      ["cached_tokens (trial sum)", caseObj.cached_tokens, 0],
+      ["cache_hit_rate", caseObj.cache_hit_rate, 3],
       ["round_count (trial sum)", caseObj.round_count, 1],
     ].forEach(function (rowSpec) {
       var stats = rowSpec[1];

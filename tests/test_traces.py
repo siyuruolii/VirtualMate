@@ -13,12 +13,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from virtualmate.agent import (
+    AgentEndEvent,
     ChatPayload,
     CompactionPayload,
+    CompactionRecorded,
     ContextBudget,
     ContextPayload,
     ExecuteToolPayload,
     InvokeAgentPayload,
+    MemoryConsolidationRecorded,
+    MemoryFlushRecorded,
+    MessageEndEvent,
     PersistenceRecorded,
     RunTrace,
     RunTrigger,
@@ -26,7 +31,9 @@ from virtualmate.agent import (
     TraceObserver,
     TraceSpan,
     TraceStatus,
+    TurnStartEvent,
 )
+from virtualmate.messages import AssistantMessage, TextContent, Usage
 from virtualmate.traces import (
     TRACE_SCHEMA_VERSION,
     FailingTraceSink,
@@ -787,11 +794,103 @@ class TracesStoreTest(unittest.TestCase):
                     started_at="2026-11-21T10:00:00.000000Z",
                     ended_at="2026-11-21T10:00:01.250000Z",
                 )
-                legacy_store = TraceStore(legacy_conn)
-                legacy_store.record(legacy_trace_1)
-                legacy_store.record(legacy_trace_2)
+                legacy_runs_cols = (
+                    "run_id, trace_id, schema_version, role_id, conversation_id, trigger, "
+                    "status, stop_reason, started_at, ended_at, elapsed_ms, model, "
+                    "input_tokens, output_tokens, round_count, tool_call_count, tool_error_count, "
+                    "message_ids_json, memory_ids_json, context_budget_json, content_captured, "
+                    "attributes_json"
+                )
+                legacy_spans_cols = (
+                    "span_id, run_id, parent_span_id, sequence, operation, name, status, error_type, "
+                    "round_number, started_at, ended_at, elapsed_ms, ttft_ms, model, finish_reason, "
+                    "input_tokens, output_tokens, tool_name, tool_call_id, tool_is_error, "
+                    "context_budget_json, attributes_json, payload_json"
+                )
+                for trace in (legacy_trace_1, legacy_trace_2):
+                    legacy_conn.execute(
+                        f"INSERT INTO runs ({legacy_runs_cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            trace.run_id,
+                            trace.trace_id,
+                            trace.schema_version,
+                            trace.role_id,
+                            trace.conversation_id,
+                            trace.trigger,
+                            trace.status,
+                            trace.stop_reason,
+                            trace.started_at,
+                            trace.ended_at,
+                            trace.elapsed_ms,
+                            trace.model,
+                            trace.input_tokens,
+                            trace.output_tokens,
+                            trace.round_count,
+                            trace.tool_call_count,
+                            trace.tool_error_count,
+                            json.dumps(list(trace.message_ids), ensure_ascii=False),
+                            json.dumps(list(trace.memory_ids), ensure_ascii=False),
+                            (
+                                None
+                                if trace.context_budget is None
+                                else trace.context_budget.model_dump_json()
+                            ),
+                            int(trace.content_captured),
+                            json.dumps(trace.attributes, ensure_ascii=False),
+                        ),
+                    )
+                    for span in trace.spans:
+                        legacy_conn.execute(
+                            f"INSERT INTO spans ({legacy_spans_cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                span.span_id,
+                                trace.run_id,
+                                span.parent_span_id,
+                                span.sequence,
+                                span.operation,
+                                span.name,
+                                span.status,
+                                span.error_type,
+                                span.round_number,
+                                span.started_at,
+                                span.ended_at,
+                                span.elapsed_ms,
+                                span.ttft_ms,
+                                span.model,
+                                span.finish_reason,
+                                span.input_tokens,
+                                span.output_tokens,
+                                span.tool_name,
+                                span.tool_call_id,
+                                (
+                                    None
+                                    if span.tool_is_error is None
+                                    else int(span.tool_is_error)
+                                ),
+                                (
+                                    None
+                                    if span.context_budget is None
+                                    else span.context_budget.model_dump_json()
+                                ),
+                                json.dumps(span.attributes, ensure_ascii=False),
+                                (
+                                    None
+                                    if span.payload is None
+                                    else span.payload.model_dump_json()
+                                ),
+                            ),
+                        )
                 with self.assertRaises(sqlite3.IntegrityError):
-                    legacy_store.record(_make_trace("9" * 32, trigger="consolidate"))
+                    legacy_conn.execute(
+                        f"INSERT INTO runs ({legacy_runs_cols}) VALUES (?, ?, 1, 'r', 'c', 'consolidate', 'ok', 'completed', ?, ?, 1.0, 'm', 1, 1, 1, 0, 0, '[]', '[]', NULL, 0, '{{}}')",
+                        (
+                            "9" * 32,
+                            "9" * 32,
+                            legacy_trace_1.started_at,
+                            legacy_trace_1.ended_at,
+                        ),
+                    )
+                legacy_conn.commit()
 
             conn = connect_traces(db_path)
             try:
@@ -864,6 +963,275 @@ class TracesStoreTest(unittest.TestCase):
                 self.assertEqual(reopened_store.get_run("3" * 32), consolidate_trace)
             finally:
                 close_traces(reopened)
+
+    def test_cached_tokens_roundtrip_observer_aggregation_and_v1_migration(
+        self,
+    ) -> None:
+        """验证 cached_tokens 存取、JSONL 往返、TraceObserver 聚合与两类旧版 v1 轨迹库幂等迁移。"""
+        base_trace = _make_trace("a" * 32)
+        cached_spans = tuple(
+            span.model_copy(update={"cached_tokens": 64})
+            if span.operation in ("invoke_agent", "chat")
+            else span
+            for span in base_trace.spans
+        )
+        cached_trace = base_trace.model_copy(
+            update={"cached_tokens": 64, "spans": cached_spans}
+        )
+
+        # 1. Store + JSONL roundtrip + legacy JSON without cached_tokens
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            jsonl_path = Path(directory) / "runs.jsonl"
+            conn = connect_traces(db_path)
+            try:
+                store = TraceStore(conn)
+                store.record(cached_trace)
+                self.assertEqual(store.get_run("a" * 32), cached_trace)
+                self.assertEqual(export_runs_jsonl(store, jsonl_path), 1)
+                self.assertEqual(list(iter_runs_jsonl(jsonl_path)), [cached_trace])
+            finally:
+                close_traces(conn)
+
+            legacy_dict = cached_trace.model_dump(mode="json")
+            legacy_dict.pop("cached_tokens", None)
+            for span_dict in legacy_dict["spans"]:
+                span_dict.pop("cached_tokens", None)
+            validated_legacy = RunTrace.model_validate_json(json.dumps(legacy_dict))
+            self.assertIsNone(validated_legacy.cached_tokens)
+            self.assertTrue(
+                all(span.cached_tokens is None for span in validated_legacy.spans)
+            )
+
+        # 2. TraceObserver aggregation across chat + compaction + memory_flush + memory_consolidation
+        ts = "2026-11-30T12:00:00.000000Z"
+        observer = TraceObserver("b" * 32, role_id="role-1", trigger="send")
+        observer.on_event(TurnStartEvent(run_id="b" * 32, round_number=1))
+        observer.on_event(
+            MessageEndEvent(
+                run_id="b" * 32,
+                message_id="m1",
+                message=AssistantMessage(
+                    message_id="m1",
+                    content=(TextContent(text="step1"),),
+                    model="m",
+                    usage=Usage(input_tokens=100, output_tokens=10, cached_tokens=40),
+                    finish_reason="tool_calls",
+                ),
+            )
+        )
+        observer.on_memory_flush(
+            MemoryFlushRecorded(
+                run_id="b" * 32,
+                trigger="inter_round",
+                outcome="ok",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=5.0,
+                round_number=2,
+                model="m",
+                input_tokens=50,
+                output_tokens=5,
+                cached_tokens=0,
+            )
+        )
+        observer.on_memory_consolidation(
+            MemoryConsolidationRecorded(
+                run_id="b" * 32,
+                trigger="compaction",
+                outcome="ok",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=5.0,
+                round_number=2,
+                model="m",
+                input_tokens=60,
+                output_tokens=6,
+                cached_tokens=20,
+            )
+        )
+        observer.on_compaction(
+            CompactionRecorded(
+                run_id="b" * 32,
+                trigger="inter_round",
+                outcome="compacted",
+                started_at=ts,
+                ended_at=ts,
+                elapsed_ms=5.0,
+                round_number=2,
+                model="m",
+                input_tokens=70,
+                output_tokens=7,
+                cached_tokens=30,
+            )
+        )
+        observer.on_event(TurnStartEvent(run_id="b" * 32, round_number=2))
+        observer.on_event(
+            MessageEndEvent(
+                run_id="b" * 32,
+                message_id="m2",
+                message=AssistantMessage(
+                    message_id="m2",
+                    content=(TextContent(text="done"),),
+                    model="m",
+                    usage=Usage(input_tokens=120, output_tokens=12, cached_tokens=None),
+                    finish_reason="stop",
+                ),
+            )
+        )
+        observer.on_event(AgentEndEvent(run_id="b" * 32, messages=[], status="ok"))
+        agg_trace = observer.finalize("ok")
+        self.assertEqual(agg_trace.cached_tokens, 90)
+        self.assertEqual(agg_trace.spans[0].cached_tokens, 90)
+        chat_spans = [sp for sp in agg_trace.spans if sp.operation == "chat"]
+        self.assertEqual([sp.cached_tokens for sp in chat_spans], [40, None])
+
+        # Unreported cache metrics remain None (not coerced to 0)
+        no_cache_observer = TraceObserver("c" * 32, role_id="role-1", trigger="send")
+        no_cache_observer.on_event(TurnStartEvent(run_id="c" * 32, round_number=1))
+        no_cache_observer.on_event(
+            MessageEndEvent(
+                run_id="c" * 32,
+                message_id="m3",
+                message=AssistantMessage(
+                    message_id="m3",
+                    content=(TextContent(text="ok"),),
+                    model="m",
+                    usage=Usage(input_tokens=50, output_tokens=5),
+                    finish_reason="stop",
+                ),
+            )
+        )
+        no_cache_trace = no_cache_observer.finalize("ok")
+        self.assertIsNone(no_cache_trace.cached_tokens)
+
+        # 3. Migration of (a) v1 DB with 'consolidate' but without cached_tokens
+        #    and (b) older v1 DB without BOTH 'consolidate' and cached_tokens
+        for case_name, trigger_sql in (
+            (
+                "with_consolidate_without_cached_tokens",
+                "CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate'))",
+            ),
+            (
+                "without_consolidate_and_without_cached_tokens",
+                "CHECK (trigger IN ('send', 'continue', 'retry', 'direct'))",
+            ),
+        ):
+            with self.subTest(case=case_name), TemporaryDirectory() as directory:
+                db_path = Path(directory) / "legacy.sqlite3"
+                with closing(sqlite3.connect(db_path)) as raw:
+                    raw.executescript(f"""
+                        PRAGMA foreign_keys = ON;
+                        CREATE TABLE runs (
+                            run_id TEXT PRIMARY KEY,
+                            trace_id TEXT NOT NULL,
+                            schema_version INTEGER NOT NULL DEFAULT 1,
+                            role_id TEXT,
+                            conversation_id TEXT,
+                            trigger TEXT NOT NULL {trigger_sql},
+                            status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                            stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
+                            started_at TEXT NOT NULL,
+                            ended_at TEXT NOT NULL,
+                            elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                            model TEXT,
+                            input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+                            output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+                            round_count INTEGER NOT NULL DEFAULT 0 CHECK (round_count >= 0),
+                            tool_call_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_call_count >= 0),
+                            tool_error_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_error_count >= 0),
+                            message_ids_json TEXT NOT NULL DEFAULT '[]',
+                            memory_ids_json TEXT NOT NULL DEFAULT '[]',
+                            context_budget_json TEXT,
+                            content_captured INTEGER NOT NULL DEFAULT 0 CHECK (content_captured IN (0, 1)),
+                            attributes_json TEXT NOT NULL DEFAULT '{{}}'
+                        );
+                        CREATE TABLE spans (
+                            span_id TEXT PRIMARY KEY,
+                            run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                            parent_span_id TEXT REFERENCES spans(span_id) ON DELETE CASCADE,
+                            sequence INTEGER NOT NULL CHECK (sequence >= 0),
+                            operation TEXT NOT NULL CHECK (length(trim(operation)) > 0),
+                            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+                            status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                            error_type TEXT,
+                            round_number INTEGER CHECK (round_number IS NULL OR round_number >= 1),
+                            started_at TEXT NOT NULL,
+                            ended_at TEXT NOT NULL,
+                            elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                            ttft_ms REAL CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+                            model TEXT,
+                            finish_reason TEXT,
+                            input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+                            output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+                            tool_name TEXT,
+                            tool_call_id TEXT,
+                            tool_is_error INTEGER CHECK (tool_is_error IS NULL OR tool_is_error IN (0, 1)),
+                            context_budget_json TEXT,
+                            attributes_json TEXT NOT NULL DEFAULT '{{}}',
+                            payload_json TEXT,
+                            UNIQUE (run_id, sequence)
+                        );
+                        CREATE INDEX idx_runs_started_at ON runs(started_at DESC);
+                        CREATE INDEX idx_runs_status_started_at ON runs(status, started_at);
+                        CREATE INDEX idx_runs_role_started_at ON runs(role_id, started_at DESC);
+                        CREATE INDEX idx_spans_run_seq ON spans(run_id, sequence);
+                        CREATE INDEX idx_spans_op_tool ON spans(operation, tool_name, status);
+                        PRAGMA user_version = 1;
+                    """)
+                    raw.execute(
+                        """INSERT INTO runs (
+                            run_id, trace_id, schema_version, role_id, conversation_id, trigger,
+                            status, stop_reason, started_at, ended_at, elapsed_ms, model,
+                            input_tokens, output_tokens
+                        ) VALUES (?, ?, 1, 'r1', 'c1', 'send', 'ok', 'completed', ?, ?, 10.0, 'm', 20, 5)""",
+                        ("0" * 32, "0" * 32, ts, ts),
+                    )
+                    raw.execute(
+                        """INSERT INTO spans (
+                            span_id, run_id, parent_span_id, sequence, operation, name,
+                            status, started_at, ended_at, elapsed_ms
+                        ) VALUES ('root000000000000', ?, NULL, 0, 'invoke_agent', 'invoke_agent', 'ok', ?, ?, 10.0)""",
+                        ("0" * 32, ts, ts),
+                    )
+                    raw.commit()
+
+                migrated_conn = connect_traces(db_path)
+                try:
+                    migrated_store = TraceStore(migrated_conn)
+                    legacy_loaded = migrated_store.get_run("0" * 32)
+                    assert legacy_loaded is not None
+                    self.assertIsNone(legacy_loaded.cached_tokens)
+                    self.assertIsNone(legacy_loaded.spans[0].cached_tokens)
+
+                    new_trace = cached_trace.model_copy(
+                        update={
+                            "run_id": "e" * 32,
+                            "trace_id": "e" * 32,
+                            "trigger": "consolidate",
+                        }
+                    )
+                    migrated_store.record(new_trace)
+                    self.assertEqual(migrated_store.get_run("e" * 32), new_trace)
+
+                    with migrated_conn:
+                        migrated_conn.execute(
+                            "DELETE FROM runs WHERE run_id = ?", ("0" * 32,)
+                        )
+                    self.assertEqual(
+                        migrated_conn.execute("PRAGMA foreign_key_check").fetchall(), []
+                    )
+                finally:
+                    close_traces(migrated_conn)
+
+                # Second open is idempotent
+                reopened_conn = connect_traces(db_path)
+                try:
+                    self.assertEqual(
+                        TraceStore(reopened_conn).get_run("e" * 32), new_trace
+                    )
+                finally:
+                    close_traces(reopened_conn)
 
 
 if __name__ == "__main__":

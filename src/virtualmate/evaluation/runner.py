@@ -261,6 +261,18 @@ def _summarize_case(
         for trial in active_trials
         if trial.output_tokens is not None
     ]
+    cached_tokens = [
+        trial.cached_tokens
+        for trial in active_trials
+        if trial.cached_tokens is not None
+    ]
+    cache_hit_rates = [
+        trial.cached_tokens / trial.input_tokens
+        for trial in active_trials
+        if trial.cached_tokens is not None
+        and trial.input_tokens is not None
+        and trial.input_tokens > 0
+    ]
     ttft_values = [
         trial.ttft_ms for trial in active_trials if trial.ttft_ms is not None
     ]
@@ -288,6 +300,8 @@ def _summarize_case(
         peak_context_tokens=compute_distribution(peak_context_tokens),
         input_tokens=compute_distribution(input_tokens),
         output_tokens=compute_distribution(output_tokens),
+        cached_tokens=compute_distribution(cached_tokens),
+        cache_hit_rate=compute_distribution(cache_hit_rates),
         round_count=compute_distribution(
             [trial.round_count for trial in active_trials]
         ),
@@ -403,6 +417,9 @@ def _run_single_trial(
     out_tokens = [
         trace.output_tokens for trace in traces if trace.output_tokens is not None
     ]
+    cached_tokens = [
+        trace.cached_tokens for trace in traces if trace.cached_tokens is not None
+    ]
     ttft_values = [
         value for trace in traces for value in extract_trace_ttft_values(trace)
     ]
@@ -427,6 +444,7 @@ def _run_single_trial(
         ),
         input_tokens=sum(in_tokens) if in_tokens else None,
         output_tokens=sum(out_tokens) if out_tokens else None,
+        cached_tokens=sum(cached_tokens) if cached_tokens else None,
         round_count=sum(trace.round_count for trace in traces),
         tool_call_count=sum(trace.tool_call_count for trace in traces),
         tool_error_count=sum(trace.tool_error_count for trace in traces),

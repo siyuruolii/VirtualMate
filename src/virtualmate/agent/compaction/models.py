@@ -56,6 +56,7 @@ class BeforeCompactionResult:
     cancelled: bool = False
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
     model: str | None = None
 
 
@@ -93,6 +94,7 @@ class CompactionAttempt:
     error_type: CompactionAttemptErrorType | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
     model: str | None = None
     updated_messages: tuple[Message, ...] | None = None
     base_token_units: int = 0

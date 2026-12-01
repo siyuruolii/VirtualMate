@@ -61,6 +61,7 @@ class Usage(BaseModel):
 
     input_tokens: NonNegativeInt
     output_tokens: NonNegativeInt
+    cached_tokens: NonNegativeInt | None = None
 
 
 class AssistantMessage(BaseModel):

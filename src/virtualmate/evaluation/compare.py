@@ -137,6 +137,8 @@ def _diff_single_case(
             ),
             after_median_input_tokens=_median_value(after_case.input_tokens),
             after_median_output_tokens=_median_value(after_case.output_tokens),
+            after_median_cached_tokens=_median_value(after_case.cached_tokens),
+            after_median_cache_hit_rate=_median_value(after_case.cache_hit_rate),
             after_tool_error_count=after_case.tool_error_count,
             tool_error_delta=after_case.tool_error_count,
             after_error_count=after_case.error_count,
@@ -158,6 +160,8 @@ def _diff_single_case(
             ),
             before_median_input_tokens=_median_value(before_case.input_tokens),
             before_median_output_tokens=_median_value(before_case.output_tokens),
+            before_median_cached_tokens=_median_value(before_case.cached_tokens),
+            before_median_cache_hit_rate=_median_value(before_case.cache_hit_rate),
             before_tool_error_count=before_case.tool_error_count,
             tool_error_delta=-before_case.tool_error_count,
             before_error_count=before_case.error_count,
@@ -175,6 +179,10 @@ def _diff_single_case(
     after_in_tok = _median_value(after_case.input_tokens)
     before_out_tok = _median_value(before_case.output_tokens)
     after_out_tok = _median_value(after_case.output_tokens)
+    before_cached_tok = _median_value(before_case.cached_tokens)
+    after_cached_tok = _median_value(after_case.cached_tokens)
+    before_hit_rate = _median_value(before_case.cache_hit_rate)
+    after_hit_rate = _median_value(after_case.cache_hit_rate)
 
     pass_rate_delta = after_case.pass_rate - before_case.pass_rate
     lat_delta = _delta_value(before_lat, after_lat)
@@ -182,6 +190,8 @@ def _diff_single_case(
     peak_ctx_delta = _delta_value(before_peak_ctx, after_peak_ctx)
     in_tok_delta = _delta_value(before_in_tok, after_in_tok)
     out_tok_delta = _delta_value(before_out_tok, after_out_tok)
+    cached_tok_delta = _delta_value(before_cached_tok, after_cached_tok)
+    hit_rate_delta = _delta_value(before_hit_rate, after_hit_rate)
     tool_error_delta = after_case.tool_error_count - before_case.tool_error_count
 
     reg_reasons: list[str] = []
@@ -320,6 +330,12 @@ def _diff_single_case(
         before_median_output_tokens=before_out_tok,
         after_median_output_tokens=after_out_tok,
         output_tokens_delta=out_tok_delta,
+        before_median_cached_tokens=before_cached_tok,
+        after_median_cached_tokens=after_cached_tok,
+        cached_tokens_delta=cached_tok_delta,
+        before_median_cache_hit_rate=before_hit_rate,
+        after_median_cache_hit_rate=after_hit_rate,
+        cache_hit_rate_delta=hit_rate_delta,
         before_tool_error_count=before_case.tool_error_count,
         after_tool_error_count=after_case.tool_error_count,
         tool_error_delta=tool_error_delta,
