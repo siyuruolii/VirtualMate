@@ -110,10 +110,13 @@ async function withDesktop(exercise, { workspace = false } = {}) {
   }
 }
 
-async function createRole(page, name, soul) {
+async function createRole(page, name, soul, { preset } = {}) {
   await page.getByRole("button", { name: "创建角色", exact: true }).click();
   await page.getByLabel("角色名称").fill(name);
   await page.getByLabel("灵魂设定").fill(soul);
+  if (preset) {
+    await page.getByLabel("能力预设").selectOption(preset);
+  }
   await page
     .getByRole("button", { name: "创建角色", exact: true })
     .last()
@@ -173,10 +176,10 @@ test(
         first.request.tools.map((tool) => tool.name),
         [
           "get_local_time",
-          "save_memory",
-          "archive_memory",
           "search_memories",
           "search_history",
+          "save_memory",
+          "archive_memory",
         ],
       );
       first.start();
@@ -226,9 +229,23 @@ test(
   { timeout: 60000 },
   () =>
     withDesktop(
-      async ({ launch, model }) => {
+      async ({ launch, model, dataDir }) => {
         const page = await launch();
-        await createRole(page, "小岚", "简短回答");
+        await page
+          .getByRole("button", { name: "全局设置", exact: true })
+          .click();
+        const settingsSection = page.locator('section[aria-label="全局设置"]');
+        await settingsSection.waitFor();
+        await settingsSection.getByText("环境变量覆盖生效中").waitFor();
+        await settingsSection
+          .getByLabel("允许执行本机宿主命令（bash 总开关）")
+          .check();
+        await settingsSection
+          .getByRole("button", { name: "保存设置", exact: true })
+          .click();
+        await settingsSection.waitFor({ state: "detached" });
+
+        await createRole(page, "小岚", "简短回答", { preset: "developer" });
         await send(page, "运行工作区命令");
         const first = await model.accept();
         const bash = first.request.tools.find((tool) => tool.name === "bash");
@@ -237,16 +254,35 @@ test(
           "command",
           "timeout",
         ]);
+        const commandText =
+          process.platform === "win32"
+            ? "Write-Output desktop-command"
+            : "printf desktop-command";
         first.start();
         first.tool("command", "bash", {
           cwd: ".",
-          command:
-            process.platform === "win32"
-              ? "Write-Output desktop-command"
-              : "printf desktop-command",
+          command: commandText,
           timeout: 5,
+          intent: "打印桌面命令输出",
         });
         first.finish("tool_calls");
+
+        const approvalCard = page.locator('section[aria-label="工具执行审批"]');
+        await approvalCard.waitFor();
+        const rawParams = approvalCard.locator(".approval-raw-params");
+        await rawParams.getByText(commandText, { exact: true }).waitFor();
+        await rawParams
+          .getByText(path.join(dataDir, ".virtualmate", "workspace"), {
+            exact: false,
+          })
+          .waitFor();
+        await approvalCard
+          .locator(".approval-claimed-intent")
+          .getByText("打印桌面命令输出")
+          .waitFor();
+        await approvalCard
+          .getByRole("button", { name: "批准本次", exact: true })
+          .click();
 
         const second = await model.accept();
         const result = second.request.messages[2];
@@ -262,6 +298,10 @@ test(
         second.text("命令已完成。");
         second.finish();
         await settled(page).getByText("命令已完成。").waitFor();
+        await page
+          .locator(".message.tool details summary")
+          .filter({ hasText: "打印桌面命令输出" })
+          .waitFor();
       },
       { workspace: true },
     ),

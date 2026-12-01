@@ -13,6 +13,7 @@ body {
 }
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -38,6 +39,7 @@ textarea:focus-visible {
   outline-offset: 3px;
 }
 input,
+select,
 textarea {
   width: 100%;
   border: 1px solid #d4d9e6;
@@ -45,6 +47,11 @@ textarea {
   padding: 13px;
   background: white;
   color: inherit;
+}
+input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  margin: 0;
 }
 input[type="file"] {
   width: auto;
@@ -111,10 +118,22 @@ textarea {
   border-radius: 12px;
   margin-bottom: 6px;
 }
-.role-button span:last-child {
+.role-button-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1;
+}
+.pending-badge {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fff3d6;
+  color: #8a5300;
+  border: 1px solid #f0c975;
 }
 .selected {
   background: #dcdff1 !important;
@@ -146,9 +165,21 @@ textarea {
   height: 72px;
   font-size: 28px;
 }
-.local-note {
+.sidebar-footer {
   margin-top: auto;
-  padding: 28px 12px 0;
+  padding-top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sidebar-settings-button {
+  width: 100%;
+  text-align: center;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.local-note {
+  padding: 4px 12px 0;
   font-size: 11px;
   color: #68738b;
 }
@@ -226,14 +257,172 @@ header > div {
   margin-bottom: 18px;
 }
 .role-editor,
-.role-detail {
+.role-detail,
+.settings-panel {
   flex: 1;
   overflow: auto;
   padding: 32px max(28px, calc((100% - 620px) / 2));
 }
-.role-editor h1 {
+.role-editor h1,
+.settings-panel h1 {
   font-size: 25px;
   margin-top: 0;
+}
+.settings-panel > p {
+  color: #6c7489;
+  line-height: 1.8;
+  margin-bottom: 24px;
+}
+.override-banner {
+  background: #eef3ff;
+  border: 1px solid #c8d6f6;
+  color: #2c4375;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  line-height: 1.6;
+  font-size: 13px;
+}
+.path-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.path-picker-row input {
+  flex: 1;
+  min-width: 0;
+}
+.capability-fieldset {
+  border: 1px solid #dfe3ee;
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin: 0 0 20px;
+  background: white;
+}
+.capability-fieldset legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #626d83;
+}
+.field-label {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+.safety-note {
+  color: #8a5300;
+}
+.tool-name-note {
+  display: block;
+  color: #6c7489;
+  margin: 6px 0 4px;
+}
+.approval-card {
+  background: #fffdf7;
+  border: 1.5px solid #e6b85c;
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin: 18px 0;
+  box-shadow: 0 4px 16px rgba(138, 83, 0, 0.08);
+}
+.approval-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.approval-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: #7c5200;
+  background: #fff1cc;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.approval-taint-warning {
+  background: #fdecec;
+  border: 1px solid #efb3b8;
+  color: #8c2435;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.approval-raw-params {
+  background: white;
+  border: 1px solid #e6dfd1;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.approval-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #5b6377;
+  margin-bottom: 8px;
+}
+.approval-params-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.approval-param-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.approval-param-row dt {
+  font-size: 12px;
+  color: #6b7488;
+}
+.approval-param-row dd {
+  margin: 0;
+}
+.approval-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: #f4f6fb;
+  border: 1px solid #dce1ee;
+  border-radius: 8px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-code-inline {
+  display: inline-block;
+  padding: 3px 8px;
+  background: #f4f6fb;
+  border: 1px solid #dce1ee;
+  border-radius: 6px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.approval-claimed-intent {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: #6c7489;
+  line-height: 1.5;
+}
+.approval-reason {
+  margin: 12px 0;
+}
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 label {
   display: block;

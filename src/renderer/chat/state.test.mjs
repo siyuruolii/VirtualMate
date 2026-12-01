@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acceptRun, applyUpdate, emptyChat } from "./state.ts";
+import {
+  acceptRun,
+  applyUpdate,
+  emptyChat,
+  setApprovalResolving,
+  syncHistory,
+} from "./state.ts";
 
 function update(
   chat,
@@ -347,4 +353,89 @@ test("memory governance updates without events or outcomes keep chat state intac
     },
   });
   assert.equal(afterMemoryChange, chat);
+});
+
+test("tool_execution_start records intent and preserves toolIntents across outcome", () => {
+  let chat = update(emptyChat, 1, "run-1", "agent_start");
+  chat = update(chat, 2, "run-1", "tool_execution_start", {
+    tool_call_id: "call-1",
+    tool_name: "find_files",
+    intent: "查看工作区文件",
+  });
+  assert.equal(chat.run.toolName, "find_files");
+  assert.equal(chat.run.toolIntent, "查看工作区文件");
+  assert.deepEqual(chat.toolIntents, { "call-1": "查看工作区文件" });
+
+  chat = update(chat, 3, "run-1", "tool_execution_end", {
+    tool_call_id: "call-1",
+    tool_name: "find_files",
+    is_error: false,
+  });
+  assert.equal(chat.run.toolCallId, undefined);
+  assert.equal(chat.run.toolIntent, undefined);
+  assert.deepEqual(chat.toolIntents, { "call-1": "查看工作区文件" });
+
+  chat = update(chat, 4, "run-1", null, {}, null, {
+    run_id: "run-1",
+    status: "ok",
+    error: null,
+    warning: null,
+    recovery: null,
+  });
+  assert.equal(chat.run, undefined);
+  assert.deepEqual(chat.toolIntents, { "call-1": "查看工作区文件" });
+});
+
+test("approval events update and clear pendingApproval and syncHistory restores on role switch", () => {
+  const details = {
+    approval_id: "app-1",
+    tool_call_id: "call-1",
+    tool_name: "bash",
+    domain: "host_command",
+    risk_level: "L3",
+    source: "builtin",
+    summary: "执行本机命令：ls",
+    display: { command: "ls", cwd: "/tmp/ws", timeout: 5 },
+    tainted: true,
+    taint_warning: "本轮已读取不可信内容",
+    claimed_intent: "列出目录",
+  };
+
+  let chat = update(emptyChat, 1, "run-1", "agent_start");
+  chat = update(chat, 2, "run-1", "tool_approval_requested", details);
+  assert.deepEqual(chat.run.pendingApproval, details);
+  assert.equal(chat.run.resolvingApproval, false);
+
+  chat = setApprovalResolving(chat, "run-1", "app-1", true);
+  assert.equal(chat.run.resolvingApproval, true);
+
+  // Mismatched approval_id is ignored.
+  const ignored = update(chat, 3, "run-1", "tool_approval_resolved", {
+    approval_id: "other",
+    tool_call_id: "call-1",
+    tool_name: "bash",
+    decision: "approved",
+    reason: null,
+  });
+  assert.deepEqual(ignored.run.pendingApproval, details);
+
+  chat = update(chat, 3, "run-1", "tool_approval_resolved", {
+    approval_id: "app-1",
+    tool_call_id: "call-1",
+    tool_name: "bash",
+    decision: "rejected",
+    reason: "不要执行",
+  });
+  assert.equal(chat.run.pendingApproval, undefined);
+  assert.equal(chat.run.resolvingApproval, false);
+
+  // Restoring from chat.history hydrates pendingApproval even on fresh state.
+  const restored = syncHistory(emptyChat, {
+    entries: [],
+    recovery: null,
+    active_run_id: "run-9",
+    pending_approval: details,
+  });
+  assert.equal(restored.run.id, "run-9");
+  assert.deepEqual(restored.run.pendingApproval, details);
 });

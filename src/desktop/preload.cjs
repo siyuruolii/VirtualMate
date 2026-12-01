@@ -11,4 +11,5 @@ contextBridge.exposeInMainWorld("virtualmate", {
   onBackendFailure: (listener) => subscribe("virtualmate:failure", listener),
   call: (method, params = {}) =>
     ipcRenderer.invoke("virtualmate:call", method, params),
+  pickDirectory: () => ipcRenderer.invoke("virtualmate:pickDirectory"),
 });

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Backend } = require("./backend.cjs");
@@ -23,6 +23,10 @@ const methods = new Set([
   "chat.continue",
   "chat.retry",
   "chat.stop",
+  "chat.resolve_approval",
+  "chat.pending_approvals",
+  "settings.get",
+  "settings.update",
   "memories.list",
   "memories.maintenance",
   "memories.add",
@@ -118,6 +122,7 @@ async function openWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -151,6 +156,17 @@ else
           throw new Error("头像图片过大，不能超过 2 MB。");
       }
       return backend.call(method, params);
+    });
+    ipcMain.handle("virtualmate:pickDirectory", async (event) => {
+      if (event.senderFrame !== event.sender.mainFrame) {
+        throw new Error("无效操作。");
+      }
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      const result = owner
+        ? await dialog.showOpenDialog(owner, { properties: ["openDirectory"] })
+        : await dialog.showOpenDialog({ properties: ["openDirectory"] });
+      if (result.canceled || !result.filePaths.length) return null;
+      return result.filePaths[0];
     });
     protocol.handle("virtualmate-avatar", (request) =>
       handleAvatarRequest(avatarsDir, request),
