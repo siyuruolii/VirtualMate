@@ -978,3 +978,59 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(clean_outcomes[0].message.is_error)
                 self.assertIn("Redirected", message_text(clean_outcomes[0].message))
                 self.assertFalse(is_run_tainted())
+
+    def test_stale_deleted_workspace_dir_still_loads_and_can_be_cleared(self) -> None:
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            stale_global = base / "gone-global"
+            stale_role = base / "gone-role"
+            stale_global.mkdir()
+            stale_role.mkdir()
+
+            db_path = base / "virtualmate-v6.sqlite3"
+            with closing(connect(db_path)) as conn:
+                app_settings = AppSettings(conn)
+                roles = Roles(conn)
+                app_settings.update(
+                    GlobalCapabilitySettings(default_workspace_dir=str(stale_global))
+                )
+                role = roles.create(
+                    "旧角色",
+                    "记住工作区",
+                    capabilities=RoleCapabilities(
+                        preset="developer", workspace_dir=str(stale_role)
+                    ),
+                )
+
+                # 目录在磁盘被移除后，读取设置与角色列表/详情/更新仍可恢复，不阻断启动
+                stale_global.rmdir()
+                stale_role.rmdir()
+
+                loaded_settings = app_settings.get()
+                self.assertEqual(
+                    loaded_settings.default_workspace_dir, str(stale_global)
+                )
+                loaded_role = roles.get(role.id)
+                self.assertEqual(
+                    loaded_role.capabilities.workspace_dir, str(stale_role)
+                )
+                self.assertEqual(roles.list(), [loaded_role])
+
+                renamed = roles.update(role.id, name="新名称", soul="记住工作区")
+                self.assertEqual(renamed.capabilities.workspace_dir, str(stale_role))
+
+                cleared = roles.update(
+                    role.id,
+                    name="新名称",
+                    soul="记住工作区",
+                    capabilities=RoleCapabilities(
+                        preset="developer", workspace_dir=None
+                    ),
+                )
+                self.assertIsNone(cleared.capabilities.workspace_dir)
+
+                # 直接写入不存在目录仍必须在边界处校验失败
+                with self.assertRaises(ValidationError):
+                    GlobalCapabilitySettings(default_workspace_dir=str(stale_global))
+                with self.assertRaises(ValidationError):
+                    RoleCapabilities(preset="developer", workspace_dir=str(stale_role))

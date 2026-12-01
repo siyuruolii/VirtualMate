@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from .._redaction import scrub_text
+from ..tool import MAX_INTENT_CHARS as MAX_INTENT_CHARS
 from ..tool import CapabilityDomain, Tool
 from .models import (
     Allow,
@@ -30,11 +31,11 @@ from .models import (
 from .path_guard import (
     check_url_ssrf_precheck,
     check_workspace_path,
+    normalize_url,
     resolve_workspace_cwd,
 )
 from .shell_guard import check_shell_command
 
-MAX_INTENT_CHARS = 60
 WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
     {"read", "write", "edit", "delete_file", "find_files", "search_files"}
 )
@@ -364,6 +365,38 @@ def _build_approval_display(
     return f"执行工具：{tool_name}", dict(normalized_args)
 
 
+def _canonicalize_args_for_loop_guard(
+    tool_name: str,
+    args_with_defaults: Mapping[str, JsonValue],
+    workspace_root: Path | None,
+) -> dict[str, JsonValue]:
+    """补齐默认值并归一化路径分隔符、cwd 实际路径与 URL，生成稳定的循环检测参数快照。"""
+    canonical = dict(args_with_defaults)
+    if tool_name in WORKSPACE_PATH_TOOLS:
+        raw_path = canonical.get("path")
+        if isinstance(raw_path, str):
+            allow_dot = tool_name in ("find_files", "search_files")
+            normalized_path, _ = check_workspace_path(raw_path, allow_dot=allow_dot)
+            canonical["path"] = (
+                normalized_path
+                if normalized_path is not None
+                else raw_path.replace("\\", "/")
+            )
+    elif tool_name == "bash":
+        raw_cwd = canonical.get("cwd")
+        if isinstance(raw_cwd, str) and workspace_root is not None:
+            resolved_cwd = resolve_workspace_cwd(workspace_root, raw_cwd)
+            if resolved_cwd is not None:
+                canonical["cwd"] = str(resolved_cwd)
+    elif tool_name == "web_fetch":
+        raw_url = canonical.get("url")
+        if isinstance(raw_url, str):
+            normalized = normalize_url(raw_url)
+            if normalized is not None:
+                canonical["url"] = normalized
+    return canonical
+
+
 def evaluate_decision(
     tool_name: str,
     tool_call_id: str,
@@ -441,11 +474,16 @@ def evaluate_decision(
                 security,
             )
         normalized_args: dict[str, JsonValue] = validated.model_dump(exclude_unset=True)
+        args_for_signature: Mapping[str, JsonValue] = validated.model_dump()
     else:
         normalized_args = stripped_args
+        args_for_signature = stripped_args
 
+    canonical_args = _canonicalize_args_for_loop_guard(
+        tool_name, args_for_signature, workspace_root
+    )
     canonical_args_json = json.dumps(
-        normalized_args,
+        canonical_args,
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),

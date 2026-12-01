@@ -438,4 +438,22 @@ test("approval events update and clear pendingApproval and syncHistory restores 
   });
   assert.equal(restored.run.id, "run-9");
   assert.deepEqual(restored.run.pendingApproval, details);
+
+  // A stale chat.history snapshot arriving after outcome finished the run must not resurrect it.
+  const finished = update(restored, 10, "run-9", null, {}, null, {
+    run_id: "run-9",
+    status: "ok",
+    error: null,
+    warning: null,
+    recovery: null,
+  });
+  assert.equal(finished.run, undefined);
+  assert.equal(finished.lastRunId, "run-9");
+  const afterStaleHistory = syncHistory(finished, {
+    entries: [],
+    recovery: null,
+    active_run_id: "run-9",
+    pending_approval: details,
+  });
+  assert.equal(afterStaleHistory.run, undefined);
 });

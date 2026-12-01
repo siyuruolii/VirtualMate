@@ -16,6 +16,11 @@ _POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh"})
 _POWERSHELL_BINS = frozenset({"powershell", "powershell.exe", "pwsh", "pwsh.exe"})
 _CMD_BINS = frozenset({"cmd", "cmd.exe"})
 _WRAPPER_PREFIXES = frozenset({"env", "command", "time", "nohup", "nice"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+_ENV_ARG_FLAGS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
+_NICE_ARG_FLAGS = frozenset({"-n", "--adjustment"})
+_ATTACHED_REDIRECT_RE = re.compile(r"^(?:[0-9]*|&)>>?(.+)$")
+_CMD_SWITCH_ARGS = frozenset({"/s", "/q", "/f", "/p", "/s/q", "/f/s/q"})
 _SYSTEM_CRITICAL_ROOTS = frozenset(
     {
         "/",
@@ -139,20 +144,36 @@ def _split_segments(command: str) -> list[str]:
 
 
 def _extract_command_substitutions(command: str) -> list[str]:
-    """提取引号或命令中的 $(...) 与反引号子命令片段以便递归校验。"""
+    """提取非单引号区（含双引号与未加引号区）中的 $(...) 与反引号子命令片段以便递归校验。"""
     nested: list[str] = []
     index = 0
     length = len(command)
     in_single = False
+    in_double = False
     while index < length:
         ch = command[index]
-        if ch == "'" and (index == 0 or command[index - 1] != "\\"):
-            in_single = not in_single
-            index += 1
-            continue
         if in_single:
+            if ch == "'":
+                in_single = False
             index += 1
             continue
+        if ch == "\\" and index + 1 < length:
+            index += 2
+            continue
+        if in_double:
+            if ch == '"':
+                in_double = False
+                index += 1
+                continue
+        else:
+            if ch == "'":
+                in_single = True
+                index += 1
+                continue
+            if ch == '"':
+                in_double = True
+                index += 1
+                continue
         if ch == "$" and index + 1 < length and command[index + 1] == "(":
             depth = 1
             start = index + 2
@@ -161,8 +182,14 @@ def _extract_command_substitutions(command: str) -> list[str]:
             while cursor < length and depth > 0:
                 c = command[cursor]
                 if sub_quote is not None:
-                    if c == sub_quote and command[cursor - 1] != "\\":
+                    if c == "\\" and sub_quote == '"' and cursor + 1 < length:
+                        cursor += 2
+                        continue
+                    if c == sub_quote:
                         sub_quote = None
+                elif c == "\\" and cursor + 1 < length:
+                    cursor += 2
+                    continue
                 elif c in ("'", '"'):
                     sub_quote = c
                 elif c == "(":
@@ -176,9 +203,16 @@ def _extract_command_substitutions(command: str) -> list[str]:
                     nested.append(inner)
                 index = cursor
                 continue
-        if ch == "`" and (index == 0 or command[index - 1] != "\\"):
-            end = command.find("`", index + 1)
-            if end > index + 1:
+        if ch == "`":
+            end = index + 1
+            while end < length:
+                if command[end] == "\\" and end + 1 < length:
+                    end += 2
+                    continue
+                if command[end] == "`":
+                    break
+                end += 1
+            if end < length:
                 inner = command[index + 1 : end].strip()
                 if inner:
                     nested.append(inner)
@@ -228,7 +262,8 @@ def _tokenize_segment(segment: str) -> list[str]:
             index += 1
             continue
 
-        if ch == ">" and (not current or current == [">"]):
+        prefix = "".join(current)
+        if ch == ">" and (not prefix or prefix == "&" or prefix.isdigit()):
             current.append(ch)
             if index + 1 < length and segment[index + 1] == ">":
                 current.append(">")
@@ -258,21 +293,34 @@ def _base_command_name(token: str) -> str:
 
 
 def _is_catastrophic_target(raw_target: str, workspace_root: Path | None) -> bool:
-    """判断路径参数是否指向系统根、盘符根、用户主目录或工作区根目录。"""
+    """判断路径参数是否指向系统根、盘符根、用户主目录或工作区根目录（含冗余斜杠与 /* 通配）。"""
     stripped = raw_target.strip()
     if not stripped:
         return False
-    lowered = stripped.lower()
-    if lowered in _SYSTEM_CRITICAL_ROOTS or lowered in _HOME_ALIASES:
+    slash_norm = re.sub(r"/+", "/", stripped.replace("\\", "/"))
+    if _DRIVE_ROOT_RE.match(stripped) or _DRIVE_ROOT_RE.match(slash_norm):
         return True
-    if _DRIVE_ROOT_RE.match(stripped):
+    base = slash_norm.rstrip("/")
+    while base.endswith(("/*", "/.")):
+        base = base[:-2].rstrip("/")
+    if not base and slash_norm.startswith("/"):
         return True
-    if stripped.rstrip("/\\").lower() in {"$home", "${home}", "~", "$env:userprofile"}:
+    lowered_raw = stripped.lower()
+    lowered_base = base.lower()
+    if (
+        lowered_raw in _SYSTEM_CRITICAL_ROOTS
+        or lowered_raw in _HOME_ALIASES
+        or lowered_base in _SYSTEM_CRITICAL_ROOTS
+        or lowered_base in _HOME_ALIASES
+    ):
         return True
     if workspace_root is not None:
-        normalized_ws = str(workspace_root).replace("\\", "/").rstrip("/").lower()
-        normalized_target = stripped.replace("\\", "/").rstrip("/").lower()
-        if normalized_target == normalized_ws:
+        normalized_ws = (
+            re.sub(r"/+", "/", str(workspace_root).replace("\\", "/"))
+            .rstrip("/")
+            .lower()
+        )
+        if lowered_base == normalized_ws:
             return True
     return False
 
@@ -362,8 +410,8 @@ def _check_segment_catastrophic(
         ) and index + 1 < len(tokens):
             if _BLOCK_DEVICE_RE.match(tokens[index + 1]):
                 return f"禁止向原始块设备写入数据：{tokens[index + 1]}"
-        elif token.startswith((">", ">>")):
-            target = token.lstrip(">")
+        elif (match := _ATTACHED_REDIRECT_RE.match(token)) is not None:
+            target = match.group(1)
             if _BLOCK_DEVICE_RE.match(target):
                 return f"禁止向原始块设备写入数据：{target}"
 
@@ -400,12 +448,18 @@ def _check_segment_catastrophic(
 
     if verb in ("remove-item", "ri", "del", "rd", "rmdir"):
         lower_args = [arg.lower() for arg in args]
-        recursive = any(flag in lower_args for flag in ("-recurse", "-r", "/s", "/s/q"))
+        recursive = any(
+            flag in ("-recurse", "-r", "/s", "/s/q")
+            or (flag.startswith("-rec") and "-recurse".startswith(flag))
+            for flag in lower_args
+        )
         if recursive:
             for arg in args:
-                if not arg.startswith(("-", "/")) and _is_catastrophic_target(
-                    arg, workspace_root
-                ):
+                if arg.startswith("-"):
+                    continue
+                if verb in ("del", "rd", "rmdir") and arg.lower() in _CMD_SWITCH_ARGS:
+                    continue
+                if _is_catastrophic_target(arg, workspace_root):
                     return f"禁止递归删除关键目录或工作区根目录：{arg}"
 
     if verb == "find" and "-delete" in args:
@@ -544,25 +598,34 @@ def _check_segment_interactive(tokens: list[str], raw_segment: str) -> str | Non
     return None
 
 
-def _unwrap_wrappers(tokens: list[str]) -> list[str]:
-    """剥离 env/command/time/nohup/nice 与分组括号等前缀包装，保留内层可执行词元。"""
+def _unwrap_wrappers(tokens: list[str], *, include_sudo: bool = True) -> list[str]:
+    """剥离环境变量赋值、分组括号及 env/command/time/nohup/nice/(可选 sudo) 包装。"""
+    work = list(tokens)
     index = 0
-    while index < len(tokens):
-        if tokens[index] in ("{", "("):
+    while index < len(work):
+        stripped_prefix = work[index].lstrip("({")
+        if not stripped_prefix:
             index += 1
             continue
-        verb = _base_command_name(tokens[index])
-        if verb == "sudo":
+        if stripped_prefix != work[index]:
+            work[index] = stripped_prefix
+        if _ENV_ASSIGN_RE.match(work[index]):
             index += 1
-            while index < len(tokens) and tokens[index].startswith("-"):
-                if tokens[index] in (
+            continue
+        verb = _base_command_name(work[index])
+        if verb == "sudo":
+            if not include_sudo:
+                break
+            index += 1
+            while index < len(work) and work[index].startswith("-"):
+                if work[index] in (
                     "-u",
                     "-g",
                     "-h",
                     "-p",
                     "-C",
                     "-T",
-                ) and index + 1 < len(tokens):
+                ) and index + 1 < len(work):
                     index += 2
                 else:
                     index += 1
@@ -570,16 +633,40 @@ def _unwrap_wrappers(tokens: list[str]) -> list[str]:
         if verb in _WRAPPER_PREFIXES:
             index += 1
             if verb == "env":
-                while index < len(tokens) and (
-                    tokens[index].startswith("-") or "=" in tokens[index]
+                while index < len(work) and (
+                    work[index].startswith("-") or _ENV_ASSIGN_RE.match(work[index])
                 ):
+                    if work[index] in _ENV_ARG_FLAGS and index + 1 < len(work):
+                        index += 2
+                    else:
+                        index += 1
+            elif verb == "nice":
+                while index < len(work) and work[index].startswith("-"):
+                    if work[index] in _NICE_ARG_FLAGS and index + 1 < len(work):
+                        index += 2
+                    else:
+                        index += 1
+            else:
+                while index < len(work) and work[index].startswith("-"):
                     index += 1
             continue
         break
-    end = len(tokens)
-    while end > index and tokens[end - 1] in ("}", ")"):
+
+    end = len(work)
+    while end > index and work[end - 1] in ("}", ")"):
         end -= 1
-    return tokens[index:end]
+    result = work[index:end]
+    if result:
+        tail = result[-1]
+        while (tail.endswith(")") and "(" not in tail) or (
+            tail.endswith("}") and "{" not in tail
+        ):
+            tail = tail[:-1]
+        if tail:
+            result[-1] = tail
+        else:
+            result.pop()
+    return result
 
 
 def _inspect_command(
@@ -605,15 +692,16 @@ def _inspect_command(
         tokens = _tokenize_segment(raw_segment)
         if not tokens:
             continue
-        # 先检测完整前缀（含 sudo 是否缺少 -n）
-        if _base_command_name(tokens[0]) == "sudo":
-            sudo_issue = _check_segment_interactive(tokens, raw_segment)
+        # 先剥离前导环境变量赋值、括号与 env 等外层包装，再检测 sudo 是否缺少 -n
+        pre_sudo_tokens = _unwrap_wrappers(tokens, include_sudo=False)
+        if pre_sudo_tokens and _base_command_name(pre_sudo_tokens[0]) == "sudo":
+            sudo_issue = _check_segment_interactive(pre_sudo_tokens, raw_segment)
             if sudo_issue is not None and interactive_hit is None:
                 interactive_hit = ShellGuardViolation(
                     code="interactive_command", reason=sudo_issue
                 )
 
-        effective_tokens = _unwrap_wrappers(tokens)
+        effective_tokens = _unwrap_wrappers(tokens, include_sudo=True)
         catastrophic_issue = _check_segment_catastrophic(
             effective_tokens, workspace_root
         )

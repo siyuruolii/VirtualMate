@@ -88,4 +88,5 @@ def read_tool(root: Path) -> Tool:
             content_trust="workspace",
             mutates_workspace=False,
         ),
+        workspace=root,
     )

@@ -19,6 +19,7 @@ from virtualmate.messages import (
 )
 
 INTERRUPTED = "工具调用已中断。"
+MAX_INTENT_CHARS = 60
 _RUN_TAINTED_VAR: ContextVar[bool] = ContextVar(
     "virtualmate_run_tainted", default=False
 )
@@ -88,6 +89,35 @@ class Tool:
     ]
     metadata: ToolMetadata
     workspace: Path | None = None
+
+
+def with_intent_schema(
+    definition: ToolDefinition, *, max_intent_chars: int = MAX_INTENT_CHARS
+) -> ToolDefinition:
+    """为模型侧工具声明注入可选展示字段 intent，不修改原声明或 required 列表。"""
+    raw_params = definition.parameters
+    raw_properties = raw_params.get("properties")
+    next_properties: dict[str, object] = (
+        dict(raw_properties) if isinstance(raw_properties, dict) else {}
+    )
+    if "intent" not in next_properties:
+        next_properties["intent"] = {
+            "anyOf": [
+                {"type": "string", "maxLength": max_intent_chars},
+                {"type": "null"},
+            ],
+            "default": None,
+            "description": (
+                f"可选的一句话简短操作意图说明（不超过 {max_intent_chars} 个字符），仅用于界面状态展示。"
+            ),
+        }
+    next_params: dict[str, object] = dict(raw_params)
+    next_params["properties"] = next_properties
+    return ToolDefinition(
+        name=definition.name,
+        description=definition.description,
+        parameters=next_params,
+    )
 
 
 def tool_result(call: ToolCallContent, result: ToolResult) -> ToolResultMessage:

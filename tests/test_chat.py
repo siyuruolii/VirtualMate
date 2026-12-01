@@ -1138,8 +1138,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=2644,
-            low_watermark_tokens=2244,
+            high_watermark_tokens=3016,
+            low_watermark_tokens=2616,
             min_result_chars=500,
         )
 

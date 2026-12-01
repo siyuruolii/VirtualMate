@@ -14,7 +14,7 @@ from virtualmate.messages import (
     ToolResultMessage,
 )
 
-from ._redaction import scrub_text_blocks, scrub_tool_result
+from ._redaction import scrub_text, scrub_text_blocks, scrub_tool_result
 from .permission import (
     Allow,
     ApprovalDetails,
@@ -37,7 +37,9 @@ from .tool import (
     tool_result,
 )
 
-_CLOSING_UNTRUSTED_TAG_RE = re.compile(r"</untrusted_content>", re.IGNORECASE)
+_CLOSING_UNTRUSTED_TAG_RE = re.compile(
+    r"</untrusted_content(?:\s[^>]*)?>", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -149,13 +151,15 @@ async def _run_tool_body(
             False,
         )
     except ToolError as error:
-        error_type = (
-            "interrupted"
-            if stop.is_set() and str(error) == INTERRUPTED
-            else "tool_error"
-        )
+        raw_message = str(error)
+        if stop.is_set() and raw_message == INTERRUPTED:
+            return _ExecutionResult(
+                failed_tool_result(call, raw_message, error_type="interrupted"),
+                False,
+            )
         return _ExecutionResult(
-            failed_tool_result(call, str(error), error_type=error_type), False
+            failed_tool_result(call, scrub_text(raw_message), error_type="tool_error"),
+            False,
         )
     except Exception:
         return _ExecutionResult(
@@ -276,8 +280,8 @@ async def execute_tool(
             )
             return
         approval_gate.open_request(decision.details)
-        yield ToolApprovalPending(decision.details)
         try:
+            yield ToolApprovalPending(decision.details)
             resolution = await approval_gate.wait_decision(
                 decision.details.approval_id, stop
             )

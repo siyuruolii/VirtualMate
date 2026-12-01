@@ -20,7 +20,10 @@ class AppSettings:
         ).fetchone()
         if row is None:
             return GlobalCapabilitySettings()
-        return GlobalCapabilitySettings.model_validate_json(str(row["payload"]))
+        return GlobalCapabilitySettings.model_validate_json(
+            str(row["payload"]),
+            context={"check_dir_exists": False},
+        )
 
     def update(self, settings: GlobalCapabilitySettings) -> GlobalCapabilitySettings:
         """将已校验的全局能力设置写入或覆盖 app_settings 单行记录。"""

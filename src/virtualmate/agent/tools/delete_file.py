@@ -55,4 +55,5 @@ def delete_file_tool(root: Path) -> Tool:
             content_trust="trusted",
             mutates_workspace=True,
         ),
+        workspace=root,
     )

@@ -47,7 +47,7 @@ from .permission import (
     extract_user_urls,
     filter_permitted_tools,
 )
-from .tool import INTERRUPTED, Tool, failed_tool_result
+from .tool import INTERRUPTED, Tool, failed_tool_result, with_intent_schema
 from .trace import (
     CompactionRecorded,
     ContextBudget,
@@ -148,7 +148,9 @@ def _assemble_context_inputs(
     recalled_tuple = tuple(recalled_memories)
     recalled_section = format_recalled_memories_section(recalled_tuple)
     permitted_tools = filter_permitted_tools(tools, policy)
-    permitted_definitions = tuple(tool.definition for tool in permitted_tools)
+    permitted_definitions = tuple(
+        with_intent_schema(tool.definition) for tool in permitted_tools
+    )
     instructions = build_instructions(
         role,
         memories=core_memories,

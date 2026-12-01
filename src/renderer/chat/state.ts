@@ -60,7 +60,10 @@ export function syncHistory(
 ): ChatState {
   const entries = mergeEntries(chat.entries, history.entries);
   const recovery = chat.lastRunId ? chat.recovery : history.recovery;
-  if (!history.active_run_id) {
+  if (
+    !history.active_run_id ||
+    (!chat.run && chat.lastRunId === history.active_run_id)
+  ) {
     return {
       ...chat,
       entries,

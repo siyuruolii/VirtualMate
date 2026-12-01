@@ -26,9 +26,19 @@ from virtualmate.agent.permission import (
     RequireApproval,
     RunPermissionPolicy,
     RunSecurityState,
+    default_permission_policy,
     evaluate_decision,
     extract_user_urls,
     normalize_url,
+)
+from virtualmate.agent.tool import with_intent_schema
+from virtualmate.agent.tools import (
+    delete_file_tool,
+    edit_tool,
+    find_files_tool,
+    read_tool,
+    search_files_tool,
+    write_tool,
 )
 from virtualmate.messages import ToolResult
 
@@ -506,6 +516,17 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 'powershell -Command "Remove-Item -Recurse -Force C:\\"',
                 f"powershell -EncodedCommand {ps_encoded}",
                 "echo $(rm -rf /)",
+                'echo "don\'t $(rm -rf /)"',
+                "FOO=1 rm -rf /",
+                "(rm -rf /)",
+                "{ rm -rf / ; }",
+                "env -u PATH rm -rf /",
+                "nice -n 10 rm -rf /",
+                "rm -rf /etc/",
+                "rm -rf //",
+                "rm -rf $HOME/*",
+                "Remove-Item / -Recurse",
+                "echo x 2>/dev/sda",
                 ":(){ :|:& };:",
             ]
             for cmd in catastrophic_cmds:
@@ -540,6 +561,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 "sqlite3 data.db",
                 "git rebase -i HEAD~2",
                 'sh -c "vim foo.txt"',
+                "LANG=C sudo vim a.txt",
             ]
             for cmd in interactive_cmds:
                 with self.subTest(cmd=cmd):
@@ -699,3 +721,110 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertIn("read", dec_bash.details.taint_warning)
             self.assertEqual(dec_bash.details.claimed_intent, "打印问候")
             self.assertEqual(dec_bash.details.display["command"], "echo hi")
+
+    def test_with_intent_schema_projects_optional_intent_without_mutating_source(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            bash = next(
+                tool for tool in workspace_tools(ws) if tool.definition.name == "bash"
+            )
+            raw_props = bash.definition.parameters["properties"]
+            raw_required = bash.definition.parameters["required"]
+            assert isinstance(raw_props, dict)
+            assert isinstance(raw_required, list)
+            original_props = dict(raw_props)
+            original_required = list(raw_required)
+            projected = with_intent_schema(bash.definition)
+
+            self.assertNotIn("intent", original_props)
+            current_props = bash.definition.parameters["properties"]
+            assert isinstance(current_props, dict)
+            self.assertEqual(list(current_props), list(original_props))
+            self.assertEqual(projected.parameters["required"], original_required)
+            projected_props = projected.parameters["properties"]
+            assert isinstance(projected_props, dict)
+            self.assertIn("intent", projected_props)
+
+    def test_loop_guard_canonicalizes_defaults_paths_and_urls(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            (ws / "dir").mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {"workspace_read", "workspace_write", "web", "host_command"}
+                ),
+                workspace_root=ws,
+                user_provided_urls=frozenset({"https://example.com/docs"}),
+            )
+
+            # Equivalent paths with different slashes still trigger loop_guard
+            sec = RunSecurityState()
+            for idx, path_arg in enumerate(
+                ("dir/a.txt", r"dir\a.txt", "dir/a.txt"), start=1
+            ):
+                dec, sec = evaluate_decision(
+                    "read", f"r-{idx}", {"path": path_arg}, tools, policy, sec
+                )
+                self.assertEqual(sec.consecutive_repeats, idx)
+                if idx == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+
+            # Omitted defaults vs explicit defaults on find_files still trigger loop_guard
+            sec_find = RunSecurityState()
+            find_variants: tuple[dict[str, JsonValue], ...] = (
+                {},
+                {"path": "./"},
+                {"path": ".", "pattern": "*", "max_results": 200},
+            )
+            for idx, args in enumerate(find_variants, start=1):
+                dec, sec_find = evaluate_decision(
+                    "find_files", f"f-{idx}", args, tools, policy, sec_find
+                )
+                self.assertEqual(sec_find.consecutive_repeats, idx)
+                if idx == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+
+            # Equivalent URLs on web_fetch still trigger loop_guard
+            sec_web = RunSecurityState()
+            web_variants: tuple[dict[str, JsonValue], ...] = (
+                {"url": "https://Example.COM:443/docs#part1"},
+                {"url": "https://example.com/docs", "max_chars": 20000},
+                {"url": "https://example.com/docs#part2"},
+            )
+            for idx, args in enumerate(web_variants, start=1):
+                dec, sec_web = evaluate_decision(
+                    "web_fetch", f"w-{idx}", args, tools, policy, sec_web
+                )
+                self.assertEqual(sec_web.consecutive_repeats, idx)
+                if idx == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+
+    def test_workspace_file_tool_factories_bind_workspace_root_for_default_policy(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            file_tools = (
+                read_tool(ws),
+                write_tool(ws),
+                edit_tool(ws),
+                find_files_tool(ws),
+                search_files_tool(ws),
+                delete_file_tool(ws),
+            )
+            for tool in file_tools:
+                self.assertEqual(tool.workspace, ws, msg=tool.definition.name)
+            policy = default_permission_policy(file_tools)
+            self.assertEqual(policy.workspace_root, ws)
+            self.assertIn("workspace_read", policy.enabled_domains)
+            self.assertIn("workspace_write", policy.enabled_domains)

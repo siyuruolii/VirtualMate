@@ -668,7 +668,10 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         # Round 2 estimated_input_tokens reflects CJK token units (1 token/CJK char),
         # matching exact full calculation over instructions + tool def + round-2 messages
         r2_request = model.requests[1]
-        tool_def = cjk_tool.definition
+        tool_def = r2_request.tools[0]
+        props = tool_def.parameters["properties"]
+        assert isinstance(props, dict)
+        self.assertIn("intent", props)
         expected_r2_units = (
             text_token_units(r2_request.instructions)
             + text_token_units(tool_def.name)

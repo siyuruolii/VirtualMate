@@ -24,7 +24,10 @@ def _row_to_role(row: sqlite3.Row) -> Role:
         relationship=row["relationship"],
         example_dialogue=row["example_dialogue"],
         avatar=row["avatar"],
-        capabilities=RoleCapabilities.model_validate_json(str(row["capabilities"])),
+        capabilities=RoleCapabilities.model_validate_json(
+            str(row["capabilities"]),
+            context={"check_dir_exists": False},
+        ),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )

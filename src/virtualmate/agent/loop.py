@@ -51,7 +51,7 @@ from .provider_events import (
     AssistantStartEvent,
     ProviderErrorKind,
 )
-from .tool import INTERRUPTED, Tool, failed_tool_result, tool_result
+from .tool import INTERRUPTED, Tool, failed_tool_result, tool_result, with_intent_schema
 from .tool_execution import (
     ToolApprovalFinished,
     ToolApprovalPending,
@@ -110,7 +110,9 @@ async def run_agent_loop(
         permitted_tools = filter_permitted_tools(registered_tools, resolved_policy)
         request = replace(
             context,
-            tools=tuple(tool.definition for tool in permitted_tools),
+            tools=tuple(
+                with_intent_schema(tool.definition) for tool in permitted_tools
+            ),
         )
         security = (
             RunSecurityState(
