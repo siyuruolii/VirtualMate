@@ -1,13 +1,19 @@
-"""公开 Agent 内置工具并装配工作区工具与角色记忆/历史回忆工具。"""
+"""公开 Agent 内置工具并装配工作区、网页与角色记忆/历史回忆工具。"""
 
 from pathlib import Path
 
 from ..memory import HistoryReader, MemoryStore
 from ..tool import Tool
-from .bash import bash_tool
-from .edit import edit_tool
+from .bash import COMMAND_TOOL_NAME as COMMAND_TOOL_NAME
+from .bash import bash_tool as bash_tool
+from .delete_file import DELETE_FILE_TOOL as DELETE_FILE_TOOL
+from .delete_file import delete_file_tool as delete_file_tool
+from .edit import edit_tool as edit_tool
+from .find_files import FIND_FILES_TOOL as FIND_FILES_TOOL
+from .find_files import find_files_tool as find_files_tool
 from .history_search import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL
 from .history_search import search_history_tool
+from .local_time import LOCAL_TIME_TOOL as LOCAL_TIME_TOOL
 from .local_time import local_time_tool as local_time_tool
 from .memory_archive import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
 from .memory_archive import archive_memory_tool
@@ -15,16 +21,43 @@ from .memory_save import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
 from .memory_save import save_memory_tool
 from .memory_search import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .memory_search import search_memories_tool
-from .read import read_tool
-from .write import write_tool
+from .read import read_tool as read_tool
+from .search_files import SEARCH_FILES_TOOL as SEARCH_FILES_TOOL
+from .search_files import search_files_tool as search_files_tool
+from .web_fetch import WEB_FETCH_TOOL as WEB_FETCH_TOOL
+from .web_fetch import web_fetch_tool as web_fetch_tool
+from .write import write_tool as write_tool
 
 
 def workspace_tools(project_root: Path) -> tuple[Tool, ...]:
-    """用显式配置的项目工作区装配文件工具和命令工具。"""
+    """用显式配置的项目工作区装配基础文件读写与命令工具（保持向后兼容）。"""
     if not project_root.is_absolute() or not project_root.is_dir():
         raise ValueError("VIRTUALMATE_PROJECT_ROOT 必须是已存在目录的绝对路径。")
     root = project_root.resolve(strict=True) / ".virtualmate" / "workspace"
     return read_tool(root), write_tool(root), edit_tool(root), bash_tool(root)
+
+
+def workspace_read_tools(workspace_root: Path) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定工作区根目录的三枚只读工具。"""
+    return (
+        find_files_tool(workspace_root),
+        read_tool(workspace_root),
+        search_files_tool(workspace_root),
+    )
+
+
+def workspace_write_tools(workspace_root: Path) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定工作区根目录的三枚写入/删除工具。"""
+    return (
+        write_tool(workspace_root),
+        edit_tool(workspace_root),
+        delete_file_tool(workspace_root),
+    )
+
+
+def web_tools() -> tuple[Tool, ...]:
+    """装配公开网页只读抓取工具。"""
+    return (web_fetch_tool(),)
 
 
 def memory_tools(
