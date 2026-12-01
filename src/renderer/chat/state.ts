@@ -1,4 +1,6 @@
 import type {
+  ApprovalDetails,
+  ChatHistoryResponse,
   ChatUpdate,
   Content,
   MessageEntry,
@@ -13,7 +15,11 @@ export interface ActiveRun {
   stopping: boolean;
   compacting?: boolean;
   toolCallId?: string;
+  toolName?: string;
+  toolIntent?: string | null;
   toolProgress?: TextContent[];
+  pendingApproval?: ApprovalDetails;
+  resolvingApproval?: boolean;
 }
 
 export interface ChatState {
@@ -23,6 +29,7 @@ export interface ChatState {
   lastSequence?: number;
   notice?: string;
   recovery?: Recovery;
+  toolIntents?: Record<string, string>;
 }
 
 export const emptyChat: ChatState = { entries: [] };
@@ -47,6 +54,64 @@ export function mergeEntries(
   return [...entries.values()].sort((a, b) => a.position - b.position);
 }
 
+export function syncHistory(
+  chat: ChatState,
+  history: ChatHistoryResponse,
+): ChatState {
+  const entries = mergeEntries(chat.entries, history.entries);
+  const recovery = chat.lastRunId ? chat.recovery : history.recovery;
+  if (
+    !history.active_run_id ||
+    (!chat.run && chat.lastRunId === history.active_run_id)
+  ) {
+    return {
+      ...chat,
+      entries,
+      recovery,
+    };
+  }
+  const existingRun =
+    chat.run?.id === history.active_run_id
+      ? chat.run
+      : {
+          id: history.active_run_id,
+          messageId: null,
+          content: [],
+          stopping: false,
+        };
+  return {
+    ...chat,
+    entries,
+    recovery,
+    lastRunId: history.active_run_id,
+    run: {
+      ...existingRun,
+      pendingApproval: history.pending_approval ?? undefined,
+    },
+  };
+}
+
+export function setApprovalResolving(
+  chat: ChatState,
+  runId: string,
+  approvalId: string,
+  resolving: boolean,
+): ChatState {
+  if (
+    chat.run?.id !== runId ||
+    chat.run.pendingApproval?.approval_id !== approvalId
+  ) {
+    return chat;
+  }
+  return {
+    ...chat,
+    run: {
+      ...chat.run,
+      resolvingApproval: resolving,
+    },
+  };
+}
+
 export function applyUpdate(
   chat: ChatState,
   { event, entry, outcome, sequence }: ChatUpdate,
@@ -61,6 +126,7 @@ export function applyUpdate(
       lastSequence: sequence,
       notice: [outcome.error, outcome.warning].filter(Boolean).join(" "),
       recovery: outcome.recovery,
+      toolIntents: chat.toolIntents,
     };
   }
   if (!event) return chat;
@@ -115,15 +181,55 @@ export function applyUpdate(
             ? { ...run, messageId: null, content: [] }
             : run,
       };
-    case "tool_execution_start":
+    case "tool_approval_requested":
       return {
         ...state,
         run: {
           ...run,
+          pendingApproval: {
+            approval_id: event.approval_id,
+            tool_call_id: event.tool_call_id,
+            tool_name: event.tool_name,
+            domain: event.domain,
+            risk_level: event.risk_level,
+            source: event.source,
+            summary: event.summary,
+            display: event.display,
+            tainted: event.tainted,
+            taint_warning: event.taint_warning,
+            claimed_intent: event.claimed_intent,
+          },
+          resolvingApproval: false,
+        },
+      };
+    case "tool_approval_resolved":
+      if (run.pendingApproval?.approval_id !== event.approval_id) return state;
+      return {
+        ...state,
+        run: {
+          ...run,
+          pendingApproval: undefined,
+          resolvingApproval: false,
+        },
+      };
+    case "tool_execution_start": {
+      const normalizedIntent =
+        typeof event.intent === "string" ? event.intent.trim() : "";
+      const toolIntents = normalizedIntent
+        ? { ...chat.toolIntents, [event.tool_call_id]: normalizedIntent }
+        : chat.toolIntents;
+      return {
+        ...state,
+        toolIntents,
+        run: {
+          ...run,
           toolCallId: event.tool_call_id,
+          toolName: event.tool_name,
+          toolIntent: normalizedIntent || null,
           toolProgress: undefined,
         },
       };
+    }
     case "tool_execution_update":
       if (event.tool_call_id !== run.toolCallId) return chat;
       return {
@@ -134,7 +240,13 @@ export function applyUpdate(
       if (event.tool_call_id !== run.toolCallId) return chat;
       return {
         ...state,
-        run: { ...run, toolCallId: undefined, toolProgress: undefined },
+        run: {
+          ...run,
+          toolCallId: undefined,
+          toolName: undefined,
+          toolIntent: undefined,
+          toolProgress: undefined,
+        },
       };
     case "agent_end":
       return {
@@ -143,6 +255,7 @@ export function applyUpdate(
         lastSequence: sequence,
         notice: event.error ?? "",
         recovery: null,
+        toolIntents: chat.toolIntents,
       };
   }
 }

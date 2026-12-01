@@ -143,7 +143,7 @@ def script_turn_with_usage(
 
 def load_timeline(session: EvalSession, role_id: str) -> list[ConversationEntry]:
     """短连接读取业务库中指定角色的完整会话时间线并立即关闭连接。"""
-    db_path = session.directory / "virtualmate-v5.sqlite3"
+    db_path = session.directory / "virtualmate-v6.sqlite3"
     with closing(connect(db_path)) as conn:
         return Conversations(conn).timeline_for_role(role_id)
 

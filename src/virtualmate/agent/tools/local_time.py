@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolProgress
+from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress
 
 LOCAL_TIME_TOOL = "get_local_time"
 
@@ -38,4 +38,12 @@ def local_time_tool(now: Callable[[], datetime] | None = None) -> Tool:
             parameters={**LocalTimeArguments.model_json_schema(), "required": []},
         ),
         execute,
+        ToolMetadata(
+            domain="core",
+            risk_level="L0",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="trusted",
+            mutates_workspace=False,
+        ),
     )

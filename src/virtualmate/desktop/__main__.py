@@ -17,21 +17,20 @@ from virtualmate.adapters.openai_chat import OpenAIChatModel
 from virtualmate.agent import (
     CompactionPolicy,
     Model,
-    Tool,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
-    local_time_tool,
-    workspace_tools,
 )
 from virtualmate.application import (
     Chat,
     MemoryConsolidationOutcome,
     RoleLifecycle,
     RoleMemoryLifecycle,
+    SettingsLifecycle,
 )
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories, RoleMemory
 from virtualmate.roles import AvatarStore, Roles
+from virtualmate.settings import AppSettings, GlobalCapabilitySettings
 from virtualmate.storage import connect
 from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
 
@@ -40,6 +39,7 @@ from .protocol import (
     AddMemory,
     CreateRole,
     DeleteMemory,
+    DesktopSettingsState,
     Failure,
     ForRole,
     KeepAvatar,
@@ -49,6 +49,7 @@ from .protocol import (
     RemoveAvatar,
     ReplaceAvatar,
     Request,
+    ResolveApproval,
     Result,
     SendMessage,
     SetMemoryPinned,
@@ -101,6 +102,28 @@ def _parse_model_context_window() -> int | None:
             f"VIRTUALMATE_MODEL_CONTEXT_WINDOW 必须大于 0，当前值无效：{raw!r}。"
         )
     return value
+
+
+def _project_root_override(project_root: Path | None) -> str | None:
+    """按 VIRTUALMATE_PROJECT_ROOT 解析覆盖工作区路径，未配置或不可用时返回 None。"""
+    if project_root is None or not project_root.is_absolute():
+        return None
+    try:
+        resolved = project_root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved.is_dir():
+        return None
+    dot_dir = resolved / ".virtualmate"
+    candidate = dot_dir / "workspace"
+    try:
+        if dot_dir.is_symlink() or (dot_dir.exists() and not dot_dir.is_dir()):
+            return None
+        if candidate.is_symlink() or (candidate.exists() and not candidate.is_dir()):
+            return None
+    except OSError:
+        return None
+    return str(candidate)
 
 
 def write(message: BaseModel) -> None:
@@ -170,10 +193,8 @@ async def serve(
     compaction_policy = CompactionPolicy.for_model(
         model_name, context_window_tokens=context_window_tokens
     )
-    tools: tuple[Tool, ...] = (local_time_tool(),)
-    if project_root is not None:
-        tools += workspace_tools(project_root)
-    with closing(connect(data_dir / "virtualmate-v5.sqlite3")) as connection:
+    project_override = _project_root_override(project_root)
+    with closing(connect(data_dir / "virtualmate-v6.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):
@@ -184,6 +205,8 @@ async def serve(
             avatars.prune_orphans(roles.list_avatar_filenames())
             conversations = Conversations(connection)
             memories = RoleMemories(connection)
+            app_settings = AppSettings(connection)
+            settings_lifecycle = SettingsLifecycle(app_settings)
 
             chat = Chat(
                 roles,
@@ -192,7 +215,8 @@ async def serve(
                 model,
                 trace_sink,
                 lambda update: write(Notification(update=update)),
-                tools=tools,
+                settings=app_settings,
+                project_root=project_root,
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,
@@ -248,6 +272,11 @@ async def serve(
                             relationship=role.relationship,
                             example_dialogue=role.example_dialogue,
                             avatar_base64=role.avatar_base64,
+                            capabilities=(
+                                role.capabilities.to_domain()
+                                if role.capabilities is not None
+                                else None
+                            ),
                         )
                     case "roles.update":
                         role_update = UpdateRole.model_validate(request.params)
@@ -274,6 +303,11 @@ async def serve(
                             example_dialogue=role_update.example_dialogue,
                             avatar_action=avatar_action,
                             avatar_base64=avatar_base64,
+                            capabilities=(
+                                role_update.capabilities.to_domain()
+                                if role_update.capabilities is not None
+                                else None
+                            ),
                         )
                     case "roles.delete":
                         role_lifecycle.delete(
@@ -306,6 +340,33 @@ async def serve(
                     case "chat.stop":
                         chat.stop(StopRun.model_validate(request.params).run_id)
                         return None
+                    case "chat.resolve_approval":
+                        approval = ResolveApproval.model_validate(request.params)
+                        chat.resolve_approval(
+                            approval.role_id,
+                            approval.run_id,
+                            approval.approval_id,
+                            approval.decision,
+                            approval.reason,
+                        )
+                        return None
+                    case "chat.pending_approvals":
+                        Params.model_validate(request.params)
+                        return chat.pending_approvals()
+                    case "settings.get":
+                        Params.model_validate(request.params)
+                        return DesktopSettingsState(
+                            settings=settings_lifecycle.get(),
+                            project_root_override=project_override,
+                        )
+                    case "settings.update":
+                        updated_settings = settings_lifecycle.update(
+                            GlobalCapabilitySettings.model_validate(request.params)
+                        )
+                        return DesktopSettingsState(
+                            settings=updated_settings,
+                            project_root_override=project_override,
+                        )
                     case "memories.list":
                         query_params = ListMemories.model_validate(request.params)
                         return memory_lifecycle.list(

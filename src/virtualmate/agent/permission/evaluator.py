@@ -1,0 +1,624 @@
+"""纯同步零 I/O 权限策略求值器：依次执行 1A 前置校验与循环熔断、1B 不可绕过 D11 核心底线、1C 审批判定。"""
+
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    JsonValue,
+    ValidationError,
+)
+
+from .._redaction import scrub_text
+from ..tool import MAX_INTENT_CHARS as MAX_INTENT_CHARS
+from ..tool import CapabilityDomain, Tool
+from .models import (
+    Allow,
+    ApprovalDetails,
+    Deny,
+    DenyCode,
+    PolicyDecision,
+    RequireApproval,
+    RunPermissionPolicy,
+    RunSecurityState,
+)
+from .path_guard import (
+    check_url_ssrf_precheck,
+    check_workspace_path,
+    normalize_url,
+    resolve_workspace_cwd,
+)
+from .shell_guard import check_shell_command
+
+WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
+    {"read", "write", "edit", "delete_file", "find_files", "search_files"}
+)
+_WORKSPACE_REQUIRED_DOMAINS: frozenset[str] = frozenset(
+    {"workspace_read", "workspace_write", "host_command"}
+)
+_DOMAIN_ORDER: dict[CapabilityDomain, int] = {
+    "core": 0,
+    "memory": 1,
+    "workspace_read": 2,
+    "workspace_write": 3,
+    "web": 4,
+    "host_command": 5,
+}
+_CANONICAL_TOOL_ORDER: dict[str, int] = {
+    "get_local_time": 0,
+    "search_memories": 0,
+    "search_history": 1,
+    "save_memory": 2,
+    "archive_memory": 3,
+    "find_files": 0,
+    "read": 1,
+    "search_files": 2,
+    "write": 0,
+    "edit": 1,
+    "delete_file": 2,
+    "web_fetch": 0,
+    "bash": 0,
+}
+
+type _MemoryCategory = Literal[
+    "preference", "profile", "relationship", "project", "note"
+]
+
+
+class _LocalTimeInput(BaseModel):
+    """校验 get_local_time 无参数输入。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _SaveMemoryInput(BaseModel):
+    """校验 save_memory 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    text: str
+    category: _MemoryCategory
+    keywords: list[str] = Field(default_factory=list)
+    replaces_ids: list[str] = Field(default_factory=list)
+    pinned: bool = False
+    expires_at: str | None = None
+    ttl_days: int | None = None
+
+
+class _ArchiveMemoryInput(BaseModel):
+    """校验 archive_memory 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    memory_id: str
+
+
+class _SearchMemoriesInput(BaseModel):
+    """校验 search_memories 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    query: str | None = None
+    category: _MemoryCategory | None = None
+    include_archived: bool = False
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class _SearchHistoryInput(BaseModel):
+    """校验 search_history 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    query: str
+    limit: int = Field(default=5, ge=1, le=10)
+    context_window: int = Field(default=1, ge=0, le=3)
+
+
+class _ReadInput(BaseModel):
+    """校验 read 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    path: str
+    offset: int = Field(default=1, ge=1)
+    limit: int | None = Field(default=None, ge=1)
+
+
+class _WriteInput(BaseModel):
+    """校验 write 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    path: str
+    content: str
+
+
+class _EditReplacementInput(BaseModel):
+    """校验 edit 单段替换项。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    oldText: str = Field(min_length=1)
+    newText: str
+
+
+class _EditInput(BaseModel):
+    """校验 edit 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    path: str
+    edits: list[_EditReplacementInput] = Field(min_length=1)
+
+
+class _BashInput(BaseModel):
+    """校验 bash 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    cwd: str
+    command: str = Field(min_length=1)
+    timeout: Annotated[FiniteFloat, Field(gt=0)]
+
+
+class _FindFilesInput(BaseModel):
+    """校验 find_files 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    path: str = "."
+    pattern: str = "*"
+    max_results: int = Field(default=200, ge=1, le=500)
+
+
+class _SearchFilesInput(BaseModel):
+    """校验 search_files 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    query: str = Field(min_length=1)
+    path: str = "."
+    glob: str | None = None
+    is_regex: bool = False
+    max_matches: int = Field(default=50, ge=1, le=200)
+
+
+class _DeleteFileInput(BaseModel):
+    """校验 delete_file 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    path: str
+
+
+class _WebFetchInput(BaseModel):
+    """校验 web_fetch 输入参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    url: str
+    max_chars: int = Field(default=20000, ge=1000, le=40000)
+
+
+_BUILTIN_INPUT_SCHEMAS: dict[str, type[BaseModel]] = {
+    "get_local_time": _LocalTimeInput,
+    "save_memory": _SaveMemoryInput,
+    "archive_memory": _ArchiveMemoryInput,
+    "search_memories": _SearchMemoriesInput,
+    "search_history": _SearchHistoryInput,
+    "read": _ReadInput,
+    "write": _WriteInput,
+    "edit": _EditInput,
+    "bash": _BashInput,
+    "find_files": _FindFilesInput,
+    "search_files": _SearchFilesInput,
+    "delete_file": _DeleteFileInput,
+    "web_fetch": _WebFetchInput,
+}
+
+
+def extract_and_strip_intent(
+    arguments: Mapping[str, JsonValue],
+) -> tuple[dict[str, JsonValue], str | None, bool]:
+    """提取、脱敏并剥离可选展示字段 intent（上限 60 字符），返回 (剩余参数, 意图, 是否合法)。"""
+    stripped = dict(arguments)
+    if "intent" not in stripped:
+        return stripped, None, True
+    raw_intent = stripped.pop("intent")
+    if raw_intent is None:
+        return stripped, None, True
+    if not isinstance(raw_intent, str):
+        return stripped, None, False
+    cleaned = scrub_text(raw_intent.strip())
+    return stripped, (cleaned[:MAX_INTENT_CHARS] if cleaned else None), True
+
+
+def check_core_invariants(
+    tool_name: str,
+    normalized_args: Mapping[str, JsonValue],
+    workspace_root: Path | None,
+    *,
+    intent: str | None = None,
+) -> tuple[dict[str, JsonValue], Deny | None]:
+    """执行 D11 不可绕过核心硬底线校验：敏感路径、恢复区屏蔽、cwd、灾难/挂死命令与 SSRF 预检。"""
+    updated = dict(normalized_args)
+
+    if tool_name in WORKSPACE_PATH_TOOLS:
+        allow_dot = tool_name in ("find_files", "search_files")
+        raw_path = updated.get("path", "." if allow_dot else "")
+        if not isinstance(raw_path, str):
+            return updated, Deny(
+                reason="工具参数无效：path 必须是字符串。",
+                error_type="invalid_args",
+                code="invalid_args",
+                intent=intent,
+            )
+        normalized_path, path_error = check_workspace_path(
+            raw_path, allow_dot=allow_dot
+        )
+        if path_error is not None or normalized_path is None:
+            return updated, Deny(
+                reason=path_error or "工作区路径未通过安全检查。",
+                error_type="denied",
+                code="sensitive_path",
+                intent=intent,
+            )
+        if "path" in updated:
+            updated["path"] = normalized_path
+        return updated, None
+
+    if tool_name == "bash":
+        raw_command = updated.get("command")
+        raw_cwd = updated.get("cwd")
+        if (
+            not isinstance(raw_command, str)
+            or not raw_command.strip()
+            or "\0" in raw_command
+        ):
+            return updated, Deny(
+                reason="工具参数无效：command 不能为空且不能包含 NUL 字节。",
+                error_type="invalid_args",
+                code="invalid_args",
+                intent=intent,
+            )
+        if workspace_root is None or not isinstance(raw_cwd, str):
+            return updated, Deny(
+                reason="命令工作目录必须是工作区内已存在的目录。",
+                error_type="denied",
+                code="invalid_cwd",
+                intent=intent,
+            )
+        resolved_cwd = resolve_workspace_cwd(workspace_root, raw_cwd)
+        if resolved_cwd is None:
+            return updated, Deny(
+                reason="命令工作目录必须是工作区内已存在的目录。",
+                error_type="denied",
+                code="invalid_cwd",
+                intent=intent,
+            )
+        updated["cwd"] = str(resolved_cwd)
+        violation = check_shell_command(raw_command, workspace_root)
+        if violation is not None:
+            code: DenyCode = (
+                "catastrophic_command"
+                if violation.code == "catastrophic_command"
+                else "interactive_command"
+            )
+            return updated, Deny(
+                reason=violation.reason,
+                error_type="denied",
+                code=code,
+                intent=intent,
+            )
+        return updated, None
+
+    if tool_name == "web_fetch":
+        raw_url = updated.get("url")
+        if not isinstance(raw_url, str):
+            return updated, Deny(
+                reason="工具参数无效：url 必须是字符串。",
+                error_type="invalid_args",
+                code="invalid_args",
+                intent=intent,
+            )
+        normalized_url, ssrf_error = check_url_ssrf_precheck(raw_url)
+        if ssrf_error is not None or normalized_url is None:
+            return updated, Deny(
+                reason=ssrf_error or "URL 被 SSRF 安全策略拦截。",
+                error_type="denied",
+                code="ssrf_blocked",
+                intent=intent,
+            )
+        updated["url"] = normalized_url
+        return updated, None
+
+    return updated, None
+
+
+def _build_approval_display(
+    tool_name: str, normalized_args: Mapping[str, JsonValue]
+) -> tuple[str, dict[str, JsonValue]]:
+    """构造审批卡片的高亮原始高风险参数快照与简要摘要。"""
+    if tool_name == "bash":
+        command = str(normalized_args.get("command", ""))
+        preview = command if len(command) <= 48 else f"{command[:45]}..."
+        return (
+            f"执行本机命令：{preview}",
+            {
+                "command": normalized_args.get("command", ""),
+                "cwd": normalized_args.get("cwd", ""),
+                "timeout": normalized_args.get("timeout", 0),
+            },
+        )
+    if tool_name == "delete_file":
+        path = str(normalized_args.get("path", ""))
+        return f"软删除文件至恢复区：{path}", {"path": path}
+    if tool_name == "web_fetch":
+        url = str(normalized_args.get("url", ""))
+        return f"抓取外部网页：{url}", {"url": url}
+    return f"执行工具：{tool_name}", dict(normalized_args)
+
+
+def _canonicalize_args_for_loop_guard(
+    tool_name: str,
+    args_with_defaults: Mapping[str, JsonValue],
+    workspace_root: Path | None,
+) -> dict[str, JsonValue]:
+    """补齐默认值并归一化路径分隔符、cwd 实际路径与 URL，生成稳定的循环检测参数快照。"""
+    canonical = dict(args_with_defaults)
+    if tool_name in WORKSPACE_PATH_TOOLS:
+        raw_path = canonical.get("path")
+        if isinstance(raw_path, str):
+            allow_dot = tool_name in ("find_files", "search_files")
+            normalized_path, _ = check_workspace_path(raw_path, allow_dot=allow_dot)
+            canonical["path"] = (
+                normalized_path
+                if normalized_path is not None
+                else raw_path.replace("\\", "/")
+            )
+    elif tool_name == "bash":
+        raw_cwd = canonical.get("cwd")
+        if isinstance(raw_cwd, str) and workspace_root is not None:
+            resolved_cwd = resolve_workspace_cwd(workspace_root, raw_cwd)
+            if resolved_cwd is not None:
+                canonical["cwd"] = str(resolved_cwd)
+    elif tool_name == "web_fetch":
+        raw_url = canonical.get("url")
+        if isinstance(raw_url, str):
+            normalized = normalize_url(raw_url)
+            if normalized is not None:
+                canonical["url"] = normalized
+    return canonical
+
+
+def evaluate_decision(
+    tool_name: str,
+    tool_call_id: str,
+    arguments: Mapping[str, JsonValue],
+    tools: Mapping[str, Tool],
+    policy: RunPermissionPolicy,
+    security: RunSecurityState = RunSecurityState(),
+) -> tuple[PolicyDecision, RunSecurityState]:
+    """按 1A（登记/意图剥离/Schema/循环熔断）-> 1B（不可绕过底线）-> 1C（审批判定）纯同步求值。"""
+    tool = tools.get(tool_name)
+    if tool is None:
+        return (
+            Deny(
+                reason=f"未知工具：{tool_name}。",
+                error_type="denied",
+                code="unknown_tool",
+            ),
+            security,
+        )
+
+    if tool.metadata.source == "external" and not policy.allow_external_tools:
+        return (
+            Deny(
+                reason=f"当前运行未授权调用外部工具：{tool_name}。",
+                error_type="denied",
+                code="external_disabled",
+            ),
+            security,
+        )
+
+    if tool.metadata.domain not in policy.enabled_domains:
+        return (
+            Deny(
+                reason=f"当前未启用能力域 {tool.metadata.domain}，不允许调用 {tool_name}。",
+                error_type="denied",
+                code="domain_disabled",
+            ),
+            security,
+        )
+
+    workspace_root = policy.workspace_root
+    if tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS and workspace_root is None:
+        return (
+            Deny(
+                reason=f"未配置工作区目录，不允许调用工具 {tool_name}。",
+                error_type="denied",
+                code="workspace_unconfigured",
+            ),
+            security,
+        )
+
+    stripped_args, intent, intent_valid = extract_and_strip_intent(arguments)
+    if not intent_valid:
+        return (
+            Deny(
+                reason="工具参数无效：intent 必须是字符串。",
+                error_type="invalid_args",
+                code="invalid_args",
+            ),
+            security,
+        )
+
+    schema_cls = _BUILTIN_INPUT_SCHEMAS.get(tool_name)
+    if schema_cls is not None:
+        try:
+            validated = schema_cls.model_validate(stripped_args)
+        except ValidationError:
+            return (
+                Deny(
+                    reason="工具参数无效。",
+                    error_type="invalid_args",
+                    code="invalid_args",
+                    intent=intent,
+                ),
+                security,
+            )
+        normalized_args: dict[str, JsonValue] = validated.model_dump(exclude_unset=True)
+        args_for_signature: Mapping[str, JsonValue] = validated.model_dump()
+    else:
+        normalized_args = stripped_args
+        args_for_signature = stripped_args
+
+    canonical_args = _canonicalize_args_for_loop_guard(
+        tool_name, args_for_signature, workspace_root
+    )
+    canonical_args_json = json.dumps(
+        canonical_args,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    next_security = security.record_call_signature(tool_name, canonical_args_json)
+    if next_security.consecutive_repeats >= 4:
+        return (
+            Deny(
+                reason=(
+                    f"工具 {tool_name} 已连续 {next_security.consecutive_repeats} 次以完全相同参数重复调用，"
+                    "已熔断本次工具循环并转为收尾回复。"
+                ),
+                error_type="denied",
+                code="loop_guard",
+                intent=intent,
+                finalize_turn=True,
+            ),
+            next_security,
+        )
+    if next_security.consecutive_repeats == 3:
+        return (
+            Deny(
+                reason=(
+                    f"检测到工具 {tool_name} 连续第 3 次以完全相同参数重复调用；"
+                    "请更换策略、修改参数或直接向用户说明情况。"
+                ),
+                error_type="denied",
+                code="loop_guard",
+                intent=intent,
+                finalize_turn=False,
+            ),
+            next_security,
+        )
+
+    final_args, invariant_deny = check_core_invariants(
+        tool_name, normalized_args, workspace_root, intent=intent
+    )
+    if invariant_deny is not None:
+        return invariant_deny, next_security
+
+    needs_approval = (
+        tool.metadata.source == "external" or tool.metadata.requires_approval_always
+    )
+    if not needs_approval and tool_name == "web_fetch" and next_security.tainted:
+        target_url = str(final_args.get("url", ""))
+        if target_url not in policy.user_provided_urls:
+            needs_approval = True
+
+    if not needs_approval:
+        return Allow(normalized_args=final_args, intent=intent), next_security
+
+    summary, display = _build_approval_display(tool_name, final_args)
+    taint_warning = (
+        f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
+        if next_security.tainted
+        else None
+    )
+    details = ApprovalDetails(
+        approval_id=uuid4().hex,
+        tool_call_id=tool_call_id,
+        tool_name=tool_name,
+        domain=tool.metadata.domain,
+        risk_level=tool.metadata.risk_level,
+        source=tool.metadata.source,
+        summary=summary,
+        display=display,
+        tainted=next_security.tainted,
+        taint_warning=taint_warning,
+        claimed_intent=intent,
+    )
+    return (
+        RequireApproval(
+            normalized_args=final_args,
+            details=details,
+            intent=intent,
+        ),
+        next_security,
+    )
+
+
+def default_permission_policy(
+    tools: Sequence[Tool],
+    *,
+    user_provided_urls: frozenset[str] = frozenset(),
+) -> RunPermissionPolicy:
+    """为未显式传入策略的调用方从已注册内置工具推导安全的向后兼容运行策略。"""
+    workspace_roots = [tool.workspace for tool in tools if tool.workspace is not None]
+    workspace_root = workspace_roots[0] if workspace_roots else None
+    domains: set[CapabilityDomain] = {"core", "memory"}
+    for tool in tools:
+        if tool.metadata.source != "builtin":
+            continue
+        if tool.metadata.domain == "host_command" and tool.workspace is None:
+            continue
+        if (
+            tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
+            and workspace_root is None
+        ):
+            continue
+        domains.add(tool.metadata.domain)
+    return RunPermissionPolicy(
+        enabled_domains=frozenset(domains),
+        workspace_root=workspace_root,
+        user_provided_urls=user_provided_urls,
+        allow_external_tools=False,
+    )
+
+
+def filter_permitted_tools(
+    tools: Sequence[Tool],
+    policy: RunPermissionPolicy,
+) -> tuple[Tool, ...]:
+    """按冻结策略过滤工具并按固定规范域序与常驻优先级排序，确保前缀缓存稳定。"""
+    permitted: list[tuple[tuple[int, int, int, int], Tool]] = []
+    seen_names: set[str] = set()
+    for index, tool in enumerate(tools):
+        name = tool.definition.name
+        if name in seen_names:
+            continue
+        if tool.metadata.source == "external" and not policy.allow_external_tools:
+            continue
+        if tool.metadata.domain not in policy.enabled_domains:
+            continue
+        if (
+            tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
+            and policy.workspace_root is None
+        ):
+            continue
+        seen_names.add(name)
+        sort_key = (
+            0 if tool.metadata.always_on else 1,
+            _DOMAIN_ORDER.get(tool.metadata.domain, 99),
+            _CANONICAL_TOOL_ORDER.get(name, 999),
+            index,
+        )
+        permitted.append((sort_key, tool))
+    permitted.sort(key=lambda item: item[0])
+    return tuple(tool for _, tool in permitted)

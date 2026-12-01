@@ -39,6 +39,7 @@ from virtualmate.agent import (
     RunTrace,
     RunTrigger,
     Tool,
+    ToolMetadata,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
     TurnEndEvent,
@@ -977,6 +978,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
 
         class TwoTurnModel(StreamingProvider):
@@ -1090,6 +1095,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
 
         class MultiTurnModel(StreamingProvider):
@@ -1129,8 +1138,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=2644,
-            low_watermark_tokens=2244,
+            high_watermark_tokens=3016,
+            low_watermark_tokens=2616,
             min_result_chars=500,
         )
 
@@ -1304,6 +1313,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
 
         class FailAfterToolThenSucceed(StreamingProvider):
@@ -1318,7 +1331,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         tool_call=ToolCallContent(
                             tool_call_id="tc-curr",
                             name="read",
-                            arguments={},
+                            arguments={"path": "logs/current.log"},
                         )
                     )
                     yield ProviderResponseEndEvent(
@@ -1412,6 +1425,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
 
         for trace_fails in (False, True):
@@ -1434,7 +1451,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                                 tool_call=ToolCallContent(
                                     tool_call_id="tc-warn",
                                     name="read",
-                                    arguments={},
+                                    arguments={"path": "logs/warn.log"},
                                 )
                             )
                             yield ProviderResponseEndEvent(
@@ -1550,6 +1567,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
         policy = ToolResultPruningPolicy(
             high_watermark_tokens=2444,
@@ -1816,6 +1837,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
 
         call_count = 0
@@ -1832,7 +1857,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         tool_call=ToolCallContent(
                             tool_call_id="tc-err",
                             name="read",
-                            arguments={},
+                            arguments={"path": "logs/err.log"},
                         )
                     )
                     yield ProviderResponseEndEvent(
@@ -1940,6 +1965,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=handle_file,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
         write_tool = Tool(
             definition=ToolDefinition(
@@ -1951,6 +1980,13 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=handle_file,
+            metadata=ToolMetadata(
+                domain="workspace_write",
+                risk_level="L2",
+                content_trust="trusted",
+                mutates_workspace=True,
+            ),
+            workspace=Path.cwd(),
         )
 
         class CompactionChatModel(StreamingProvider):
@@ -2004,7 +2040,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         tool_call=ToolCallContent(
                             tool_call_id="tc-w",
                             name="write",
-                            arguments={"path": "src/main.py"},
+                            arguments={"path": "src/main.py", "content": "print(1)"},
                         )
                     )
                     yield ProviderResponseEndEvent(

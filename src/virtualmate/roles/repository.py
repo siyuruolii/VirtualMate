@@ -1,17 +1,36 @@
-"""持久化角色身份、角色卡设定与头像文件名，并在数据库记录和角色模型之间转换。"""
+"""持久化角色身份、角色卡设定、能力配置与头像文件名，并在数据库记录和角色模型之间转换。"""
 
 import sqlite3
 from datetime import UTC, datetime
 from typing import cast
 from uuid import uuid4
 
-from .role import Role
+from .role import Role, RoleCapabilities
 
 _KEEP_AVATAR = object()
 _ROLE_COLUMNS = (
     "id, name, soul, summary, relationship, example_dialogue, "
-    "avatar, created_at, updated_at"
+    "avatar, capabilities, created_at, updated_at"
 )
+
+
+def _row_to_role(row: sqlite3.Row) -> Role:
+    """将数据库角色记录转换为严格的 Role 领域模型。"""
+    return Role(
+        id=row["id"],
+        name=row["name"],
+        soul=row["soul"],
+        summary=row["summary"],
+        relationship=row["relationship"],
+        example_dialogue=row["example_dialogue"],
+        avatar=row["avatar"],
+        capabilities=RoleCapabilities.model_validate_json(
+            str(row["capabilities"]),
+            context={"check_dir_exists": False},
+        ),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
 
 
 class Roles:
@@ -30,9 +49,13 @@ class Roles:
         relationship: str | None = None,
         example_dialogue: str | None = None,
         avatar: str | None = None,
+        capabilities: RoleCapabilities | None = None,
     ) -> Role:
-        """校验角色字段，为新角色分配稳定标识与 UTC 时间戳并写入数据库。"""
+        """校验角色字段与能力配置，为新角色分配稳定标识与 UTC 时间戳并写入数据库。"""
         now = datetime.now(UTC).isoformat()
+        resolved_capabilities = (
+            capabilities if capabilities is not None else RoleCapabilities()
+        )
         role = Role(
             id=uuid4().hex,
             name=name,
@@ -41,12 +64,13 @@ class Roles:
             relationship=relationship,
             example_dialogue=example_dialogue,
             avatar=avatar,
+            capabilities=resolved_capabilities,
             created_at=now,
             updated_at=now,
         )
         with self.connection:
             self.connection.execute(
-                f"INSERT INTO roles ({_ROLE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO roles ({_ROLE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     role.id,
                     role.name,
@@ -55,6 +79,7 @@ class Roles:
                     role.relationship,
                     role.example_dialogue,
                     role.avatar,
+                    role.capabilities.model_dump_json(),
                     role.created_at,
                     role.updated_at,
                 ),
@@ -64,7 +89,7 @@ class Roles:
     def list(self) -> list[Role]:
         """按入库顺序（rowid）返回角色列表。"""
         return [
-            Role(**dict(row))
+            _row_to_role(row)
             for row in self.connection.execute(
                 f"SELECT {_ROLE_COLUMNS} FROM roles ORDER BY rowid"
             )
@@ -77,7 +102,7 @@ class Roles:
         ).fetchone()
         if row is None:
             raise ValueError("角色不存在。")
-        return Role(**dict(row))
+        return _row_to_role(row)
 
     def update(
         self,
@@ -89,10 +114,14 @@ class Roles:
         relationship: str | None = None,
         example_dialogue: str | None = None,
         avatar: str | None | object = _KEEP_AVATAR,
+        capabilities: RoleCapabilities | None = None,
     ) -> Role:
-        """更新指定角色的可编辑字段，保留 id、created_at 与 rowid；默认保留既有头像。"""
+        """更新指定角色的可编辑字段，保留 id、created_at 与 rowid；默认保留既有头像与能力配置。"""
         existing = self.get(role_id)
         next_avatar = existing.avatar if avatar is _KEEP_AVATAR else avatar
+        next_capabilities = (
+            existing.capabilities if capabilities is None else capabilities
+        )
         updated = Role(
             id=existing.id,
             name=name,
@@ -101,6 +130,7 @@ class Roles:
             relationship=relationship,
             example_dialogue=example_dialogue,
             avatar=cast("str | None", next_avatar),
+            capabilities=next_capabilities,
             created_at=existing.created_at,
             updated_at=datetime.now(UTC).isoformat(),
         )
@@ -113,6 +143,7 @@ class Roles:
                        relationship = ?,
                        example_dialogue = ?,
                        avatar = ?,
+                       capabilities = ?,
                        updated_at = ?
                    WHERE id = ?""",
                 (
@@ -122,6 +153,7 @@ class Roles:
                     updated.relationship,
                     updated.example_dialogue,
                     updated.avatar,
+                    updated.capabilities.model_dump_json(),
                     updated.updated_at,
                     role_id,
                 ),

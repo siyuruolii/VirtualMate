@@ -11,6 +11,8 @@ from virtualmate.messages import (
     AssistantMessage,
     Message,
     ToolCallContent,
+    ToolResult,
+    ToolResultMessage,
 )
 
 from .compaction import ContextCompactor
@@ -26,13 +28,21 @@ from .events import (
     MessageStartEvent,
     MessageUpdateEvent,
     RunStatus,
+    ToolApprovalRequestedEvent,
+    ToolApprovalResolvedEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
     TurnEndEvent,
     TurnStartEvent,
 )
-from .permission import permits_tool
+from .permission import (
+    ApprovalGate,
+    RunPermissionPolicy,
+    RunSecurityState,
+    default_permission_policy,
+    filter_permitted_tools,
+)
 from .provider_events import (
     AssistantDoneEvent,
     AssistantErrorEvent,
@@ -41,8 +51,15 @@ from .provider_events import (
     AssistantStartEvent,
     ProviderErrorKind,
 )
-from .tool import INTERRUPTED, Tool, failed_tool_result
-from .tool_execution import execute_tool
+from .tool import INTERRUPTED, Tool, failed_tool_result, tool_result, with_intent_schema
+from .tool_execution import (
+    ToolApprovalFinished,
+    ToolApprovalPending,
+    ToolCallOutcome,
+    ToolExecutionStarted,
+    ToolProgressSnapshot,
+    execute_tool,
+)
 
 MAX_MODEL_REQUESTS = 8
 REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
@@ -66,8 +83,11 @@ async def run_agent_loop(
     registered_tools: tuple[Tool, ...],
     *,
     compactor: ContextCompactor | None = None,
+    policy: RunPermissionPolicy | None = None,
+    approval_gate: ApprovalGate | None = None,
+    initial_tainted: bool = False,
 ) -> AsyncGenerator[AgentEvent]:
-    """发布完整运行事件，执行轮前/轮间/超限治理并逐轮回送配对工具结果。"""
+    """发布完整运行事件，执行轮前/轮间/超限治理、审批映射与安全状态传递。"""
     messages_added: list[Message] = []
 
     def finish(status: RunStatus, error: str | None = None) -> AgentEndEvent:
@@ -81,15 +101,28 @@ async def run_agent_loop(
 
     yield AgentStartEvent(run_id=run_id)
     try:
+        resolved_policy = (
+            policy
+            if policy is not None
+            else default_permission_policy(registered_tools)
+        )
         tools = {tool.definition.name: tool for tool in registered_tools}
+        permitted_tools = filter_permitted_tools(registered_tools, resolved_policy)
         request = replace(
             context,
             tools=tuple(
-                tool.definition
-                for name, tool in tools.items()
-                if permits_tool(name, tool)
+                with_intent_schema(tool.definition) for tool in permitted_tools
             ),
         )
+        security = (
+            RunSecurityState(
+                tainted=True,
+                taint_sources=("prior_untrusted_output",),
+            )
+            if initial_tainted
+            else RunSecurityState()
+        )
+        wrap_up_only = False
         for number in range(1, MAX_MODEL_REQUESTS + 1):
             if stop.is_set():
                 yield finish("cancelled")
@@ -208,8 +241,9 @@ async def run_agent_loop(
 
             assert assistant is not None
             history: list[Message] = [*request.messages, assistant]
-            tool_results = []
+            tool_results: list[ToolResultMessage] = []
             capped = number == MAX_MODEL_REQUESTS
+            finalize_turn_triggered = False
             for call in calls:
                 if stop.is_set() or status == "cancelled":
                     result = failed_tool_result(
@@ -219,33 +253,99 @@ async def run_agent_loop(
                     result = failed_tool_result(
                         call, "模型未完成工具调用。", error_type="incomplete_call"
                     )
+                elif wrap_up_only:
+                    result = tool_result(
+                        call,
+                        ToolResult.from_text(
+                            "工具循环已熔断，请直接根据已有结果生成最终回复。",
+                            is_error=True,
+                            metadata={
+                                "error_type": "denied",
+                                "veto_code": "loop_guard",
+                                "loop_guard_triggered": True,
+                            },
+                        ),
+                    )
                 elif capped:
                     result = failed_tool_result(
                         call, REQUEST_LIMIT, error_type="request_limit"
                     )
-                else:
-                    yield ToolExecutionStartEvent(
-                        run_id=run_id,
-                        tool_call_id=call.tool_call_id,
-                        tool_name=call.name,
-                        args=call.arguments,
+                elif finalize_turn_triggered:
+                    result = tool_result(
+                        call,
+                        ToolResult.from_text(
+                            "工具循环已因连续重复调用被熔断，已跳过后续调用并进入收尾回复。",
+                            is_error=True,
+                            metadata={
+                                "error_type": "denied",
+                                "veto_code": "loop_guard",
+                                "loop_guard_triggered": True,
+                            },
+                        ),
                     )
-                    final_result = None
-                    async with aclosing(execute_tool(call, tools, stop)) as updates:
-                        async for update in updates:
-                            if isinstance(update, tuple):
-                                yield ToolExecutionUpdateEvent(
-                                    run_id=run_id,
-                                    tool_call_id=call.tool_call_id,
-                                    tool_name=call.name,
-                                    args=call.arguments,
-                                    partial_result=AgentToolResult(content=update),
-                                )
-                            else:
-                                final_result = update
-                                break
-                    assert final_result is not None
-                    result = final_result
+                else:
+                    outcome: ToolCallOutcome | None = None
+                    async with aclosing(
+                        execute_tool(
+                            call,
+                            tools,
+                            stop,
+                            policy=resolved_policy,
+                            security=security,
+                            approval_gate=approval_gate,
+                        )
+                    ) as steps:
+                        async for exec_step in steps:
+                            match exec_step:
+                                case ToolApprovalPending(details=details):
+                                    yield ToolApprovalRequestedEvent(
+                                        run_id=run_id,
+                                        approval_id=details.approval_id,
+                                        tool_call_id=details.tool_call_id,
+                                        tool_name=details.tool_name,
+                                        domain=details.domain,
+                                        risk_level=details.risk_level,
+                                        source=details.source,
+                                        summary=details.summary,
+                                        display=details.display,
+                                        tainted=details.tainted,
+                                        taint_warning=details.taint_warning,
+                                        claimed_intent=details.claimed_intent,
+                                    )
+                                case ToolApprovalFinished(
+                                    details=details, resolution=resolution
+                                ):
+                                    yield ToolApprovalResolvedEvent(
+                                        run_id=run_id,
+                                        approval_id=details.approval_id,
+                                        tool_call_id=details.tool_call_id,
+                                        tool_name=details.tool_name,
+                                        decision=resolution.decision,
+                                        reason=resolution.reason,
+                                    )
+                                case ToolExecutionStarted(intent=intent):
+                                    yield ToolExecutionStartEvent(
+                                        run_id=run_id,
+                                        tool_call_id=call.tool_call_id,
+                                        tool_name=call.name,
+                                        args=call.arguments,
+                                        intent=intent,
+                                    )
+                                case ToolProgressSnapshot(content=content):
+                                    yield ToolExecutionUpdateEvent(
+                                        run_id=run_id,
+                                        tool_call_id=call.tool_call_id,
+                                        tool_name=call.name,
+                                        args=call.arguments,
+                                        partial_result=AgentToolResult(content=content),
+                                    )
+                                case ToolCallOutcome():
+                                    outcome = exec_step
+                    assert outcome is not None
+                    result = outcome.message
+                    security = outcome.security
+                    if outcome.finalize_turn:
+                        finalize_turn_triggered = True
                     yield ToolExecutionEndEvent(
                         run_id=run_id,
                         tool_call_id=call.tool_call_id,
@@ -270,6 +370,8 @@ async def run_agent_loop(
                     status = "cancelled"
                 elif capped:
                     status, error = "error", REQUEST_LIMIT
+                elif wrap_up_only:
+                    status, error = "error", "工具循环已熔断，模型未生成最终回复。"
                 elif assistant.finish_reason != "tool_calls":
                     status, error = "error", "模型未完成工具调用。"
             yield TurnEndEvent(
@@ -285,7 +387,11 @@ async def run_agent_loop(
                 return
             if compactor is not None:
                 compactor.on_round_succeeded()
-            request = replace(request, messages=tuple(history))
+            if finalize_turn_triggered:
+                wrap_up_only = True
+                request = replace(request, messages=tuple(history), tools=())
+            else:
+                request = replace(request, messages=tuple(history))
     except Exception:
         yield finish("error", RUN_FAILURE)
 

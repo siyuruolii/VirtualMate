@@ -6,13 +6,16 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from time import monotonic, perf_counter
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
 from virtualmate.agent import (
     AgentEvent,
+    ApprovalDetails,
     CompactionPolicy,
     CoreMemoryPolicy,
     ErrorType,
@@ -32,6 +35,8 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     TraceObserver,
     TraceSink,
+    default_permission_policy,
+    extract_user_urls,
     format_memory_update_section,
     format_persona_update_section,
     memory_tools,
@@ -41,7 +46,9 @@ from virtualmate.conversations import Conversations, MessageEntry
 from virtualmate.messages import TextContent, UserMessage
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
+from virtualmate.settings import AppSettings
 
+from ._approval import _RunApprovalCoordinator
 from ._memory_adapters import (
     _latest_user_text,
     _merge_turn_tools,
@@ -51,6 +58,10 @@ from ._memory_adapters import (
 )
 from ._observers import _advance_utc_iso, _RunObserverHub, _utc_now_iso
 from ._timeline import Recovery, _project_runtime_timeline, recovery_for
+from ._tool_assembly import (
+    assemble_turn_tools,
+    has_untrusted_history_since_last_user,
+)
 from ._turn_runner import _ChatTurnRunner, _PreparedTurn
 from .memories import MemoryConsolidationOutcome
 
@@ -82,17 +93,24 @@ class ChatUpdate(BaseModel):
 
 
 class ChatHistory(BaseModel):
+    """封装角色有序历史记录、恢复动作及活动运行与挂起审批详情。"""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     entries: list[MessageEntry]
     recovery: Recovery | None
+    pending_approval: ApprovalDetails | None = None
+    active_run_id: str | None = None
 
 
 @dataclass
 class ActiveRun:
+    """记录单个角色正在执行的运行标识、停止信号、异步任务与审批协调器。"""
+
     run_id: str
     stop: asyncio.Event
     task: asyncio.Task[None]
+    approval: _RunApprovalCoordinator
 
 
 @dataclass(frozen=True)
@@ -122,6 +140,8 @@ class Chat:
         emit: Callable[[ChatUpdate], None],
         *,
         tools: tuple[Tool, ...] = (),
+        settings: AppSettings | None = None,
+        project_root: Path | None = None,
         capture: TraceCaptureConfig = TraceCaptureConfig(),
         observer_factories: Sequence[ObserverFactory] = (),
         pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
@@ -129,7 +149,7 @@ class Chat:
         memory_snapshot_ttl_seconds: float = 300.0,
         clock: Callable[[], float] = monotonic,
     ) -> None:
-        """接收仓储、模型、轨迹写入器、双层治理策略、热窗快照配置与通知出口，初始化本进程运行状态。"""
+        """接收仓储、模型、可选全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
             isinstance(memory_snapshot_ttl_seconds, bool)
             or not isinstance(memory_snapshot_ttl_seconds, (int, float))
@@ -142,6 +162,8 @@ class Chat:
         self.memories = memories
         self.model = model
         self.tools = tools
+        self.settings = settings
+        self.project_root = project_root
         self.trace_sink = trace_sink
         self.capture = capture
         self.observer_factories = tuple(observer_factories)
@@ -256,13 +278,28 @@ class Chat:
         self._frozen_memories.pop(role_id, None)
 
     def history(self, role_id: str) -> ChatHistory:
-        """校验角色并读取有序历史，优先使用当前进程记下的恢复状态。"""
+        """校验角色并读取有序历史、恢复状态以及当前活动运行和挂起审批详情。"""
         self.roles.get(role_id)
         entries = self.conversations.entries_for_role(role_id)
         latest = entries[-1].message if entries else None
+        run = self.active.get(role_id)
         return ChatHistory(
-            entries=entries, recovery=self.recovery.get(role_id, recovery_for(latest))
+            entries=entries,
+            recovery=self.recovery.get(role_id, recovery_for(latest)),
+            pending_approval=run.approval.pending_details()
+            if run is not None
+            else None,
+            active_run_id=run.run_id if run is not None else None,
         )
+
+    def pending_approvals(self) -> dict[str, ApprovalDetails]:
+        """返回当前所有处于挂起审批状态的角色详情映射（以 role_id 为键）。"""
+        pending: dict[str, ApprovalDetails] = {}
+        for role_id, run in self.active.items():
+            details = run.approval.pending_details()
+            if details is not None:
+                pending[role_id] = details
+        return pending
 
     def start(
         self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
@@ -498,9 +535,33 @@ class Chat:
             on_mutated=lambda: self.emit_memory_update(role_id, memories_changed=True),
         )
         history_reader = _RoleHistoryReaderAdapter(self.conversations, role_id)
-        turn_tools = _merge_turn_tools(
-            self.tools, memory_tools(memory_store, history_reader)
-        )
+        latest_user_prompt = text if text is not None else _latest_user_text(history)
+        if self.settings is not None:
+            assembled = assemble_turn_tools(
+                global_settings=self.settings.get(),
+                role_capabilities=role.capabilities,
+                project_root=self.project_root,
+                memory_store=memory_store,
+                history_reader=history_reader,
+                history=history,
+                latest_user_text=latest_user_prompt,
+                extra_tools=self.tools,
+            )
+            turn_tools = assembled.tools
+            policy = assembled.policy
+            initial_tainted = assembled.initial_tainted
+        else:
+            turn_tools = _merge_turn_tools(
+                self.tools, memory_tools(memory_store, history_reader)
+            )
+            user_urls = (
+                extract_user_urls(latest_user_prompt)
+                if latest_user_prompt
+                else frozenset()
+            )
+            policy = default_permission_policy(turn_tools, user_provided_urls=user_urls)
+            initial_tainted = has_untrusted_history_since_last_user(history)
+        approval = _RunApprovalCoordinator()
 
         prepared = _PreparedTurn(
             role_id=role_id,
@@ -524,6 +585,9 @@ class Chat:
             today_local=today_local,
             entry_ids_by_message_id=entry_ids_by_message_id,
             turn_tools=turn_tools,
+            policy=policy,
+            approval_gate=approval,
+            initial_tainted=initial_tainted,
             conversation_id=conversation.id,
             user_entry=user_entry,
             hub=hub,
@@ -531,14 +595,31 @@ class Chat:
             stop=asyncio.Event(),
         )
         task = asyncio.create_task(self.drive(prepared))
-        self.active[role_id] = ActiveRun(run_id, prepared.stop, task)
+        self.active[role_id] = ActiveRun(run_id, prepared.stop, task, approval)
         return run_id
 
+    def resolve_approval(
+        self,
+        role_id: str,
+        run_id: str,
+        approval_id: str,
+        decision: Literal["approved", "rejected"],
+        reason: str | None = None,
+    ) -> None:
+        """校验活动运行与挂起审批标识并提交人工审批裁决。"""
+        if decision not in ("approved", "rejected"):
+            raise ValueError("审批决策仅支持 approved 或 rejected。")
+        run = self.active.get(role_id)
+        if run is None or run.run_id != run_id:
+            raise ValueError("目标运行已结束或不存在，无法提交审批裁决。")
+        run.approval.resolve(approval_id, decision, reason)
+
     def stop(self, run_id: str) -> None:
-        """向匹配运行标识的活动任务发出停止信号，终态由运行任务发布。"""
+        """向匹配运行标识的活动任务发出停止信号并唤醒挂起审批，终态由运行任务发布。"""
         for run in self.active.values():
             if run.run_id == run_id:
                 run.stop.set()
+                run.approval.interrupt()
                 return
 
     async def close(self) -> None:
@@ -546,6 +627,7 @@ class Chat:
         runs = tuple(self.active.values())
         for run in runs:
             run.stop.set()
+            run.approval.interrupt()
         await asyncio.gather(*(run.task for run in runs))
         hooks = tuple(self._close_hooks)
         if hooks:

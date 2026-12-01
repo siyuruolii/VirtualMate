@@ -1,18 +1,141 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Content, Role } from "../api";
+import type { ApprovalDecision, ApprovalDetails, Content, Role } from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
 import type { ChatState } from "./state";
 
-function ContentBlocks({ blocks }: { blocks: Content[] }) {
-  return blocks.map((block, index) =>
-    block.type === "text" ? (
-      <p key={index}>{block.text}</p>
-    ) : (
+const DISPLAY_FIELD_LABELS: Record<string, string> = {
+  command: "原始命令",
+  cwd: "工作目录",
+  timeout: "超时（秒）",
+  path: "目标路径",
+  url: "目标 URL",
+};
+
+function ContentBlocks({
+  blocks,
+  toolIntents,
+}: {
+  blocks: Content[];
+  toolIntents?: Record<string, string>;
+}) {
+  return blocks.map((block, index) => {
+    if (block.type === "text") {
+      return <p key={index}>{block.text}</p>;
+    }
+    const intent = toolIntents?.[block.tool_call_id];
+    return (
       <details key={index}>
-        <summary>调用工具 {block.name}</summary>
+        <summary>{intent ?? `调用工具 ${block.name}`}</summary>
+        {intent && <small className="tool-name-note">工具：{block.name}</small>}
         <p>{JSON.stringify(block.arguments)}</p>
       </details>
-    ),
+    );
+  });
+}
+
+function ApprovalCard({
+  approval,
+  disabled,
+  onResolve,
+}: {
+  approval: ApprovalDetails;
+  disabled: boolean;
+  onResolve: (decision: ApprovalDecision, reason: string | null) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const displayEntries = Object.entries(approval.display);
+
+  return (
+    <section
+      className="approval-card"
+      aria-label="工具执行审批"
+      data-approval-id={approval.approval_id}
+    >
+      <div className="approval-header">
+        <strong>需要人工确认：{approval.tool_name}</strong>
+        <span className="approval-meta">
+          {approval.domain} · {approval.risk_level}
+        </span>
+      </div>
+
+      {approval.tainted && (
+        <div className="approval-taint-warning" role="status">
+          <strong>污点安全警示：</strong>
+          {approval.taint_warning ||
+            "本轮已读取外部或工作区不可信内容，请仔细核对下方原始参数后再授权。"}
+        </div>
+      )}
+
+      <div className="approval-raw-params">
+        <div className="approval-section-label">
+          原始高风险参数（唯一授权依据）
+        </div>
+        <dl className="approval-params-list">
+          {displayEntries.map(([key, value]) => {
+            const label = DISPLAY_FIELD_LABELS[key] ?? key;
+            const formatted =
+              typeof value === "string" ? value : JSON.stringify(value);
+            return (
+              <div key={key} className="approval-param-row">
+                <dt>{label}</dt>
+                <dd>
+                  {key === "command" ? (
+                    <pre className="approval-code">{formatted}</pre>
+                  ) : (
+                    <code className="approval-code-inline">{formatted}</code>
+                  )}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </div>
+
+      {approval.claimed_intent && (
+        <p className="approval-claimed-intent">
+          <span>模型声明的意图（仅供参考）：</span>
+          <span>{approval.claimed_intent}</span>
+        </p>
+      )}
+
+      {approval.domain === "host_command" && (
+        <p className="field-hint">
+          批准后将以当前本机系统账号权限执行该命令；若不确定请拒绝或停止。
+        </p>
+      )}
+
+      <div className="approval-reason">
+        <label htmlFor={`approval-reason-${approval.approval_id}`}>
+          拒绝理由（可选）
+        </label>
+        <input
+          id={`approval-reason-${approval.approval_id}`}
+          type="text"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="可选：说明拒绝原因，模型将据此调整方案"
+          disabled={disabled}
+        />
+      </div>
+
+      <div className="approval-actions">
+        <button
+          type="button"
+          className="danger"
+          disabled={disabled}
+          onClick={() => onResolve("rejected", reason.trim() || null)}
+        >
+          拒绝
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onResolve("approved", null)}
+        >
+          批准本次
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -23,6 +146,7 @@ export function ChatPanel({
   onSend,
   onStop,
   onRecover,
+  onResolveApproval,
 }: {
   role: Role;
   chat: ChatState;
@@ -30,15 +154,22 @@ export function ChatPanel({
   onSend: (text: string) => Promise<boolean>;
   onStop: (id: string) => void;
   onRecover: (action: "continue" | "retry") => void;
+  onResolveApproval: (
+    runId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    reason?: string | null,
+  ) => Promise<void>;
 }) {
   const [draft, setDraft] = useState("");
   const end = useRef<HTMLDivElement>(null);
-  const { entries, run } = chat;
+  const { entries, run, toolIntents } = chat;
   const recovery = chat.recovery;
   const blocked = busy || !!run;
+  const pendingApproval = run?.pendingApproval;
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [entries, run]);
+  }, [entries, run, pendingApproval]);
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!draft.trim() || blocked) return;
@@ -54,49 +185,85 @@ export function ChatPanel({
             <p>从一句问候开始。</p>
           </div>
         )}
-        {entries.map(({ message }) => (
-          <article
-            key={message.message_id}
-            className={`message ${message.role}`}
-          >
-            {message.role === "tool" ? (
-              <details>
-                <summary>
-                  {message.name} ·{" "}
-                  {message.is_error ? "工具调用未完成" : "工具结果"}
-                </summary>
-                <ContentBlocks blocks={message.content} />
-              </details>
-            ) : (
-              <>
-                <div className="message-author">
-                  {message.role === "user" ? "你" : role.name}
-                </div>
-                <ContentBlocks blocks={message.content} />
-              </>
-            )}
-            {message.role === "assistant" &&
-              message.finish_reason === "interrupted" && (
-                <small className="thinking">已中断</small>
+        {entries.map(({ message }) => {
+          const toolIntent =
+            message.role === "tool"
+              ? toolIntents?.[message.tool_call_id]
+              : undefined;
+          return (
+            <article
+              key={message.message_id}
+              className={`message ${message.role}`}
+            >
+              {message.role === "tool" ? (
+                <details>
+                  <summary>
+                    {toolIntent ?? message.name} ·{" "}
+                    {message.is_error ? "工具调用未完成" : "工具结果"}
+                  </summary>
+                  {toolIntent && (
+                    <small className="tool-name-note">
+                      工具：{message.name}
+                    </small>
+                  )}
+                  <ContentBlocks
+                    blocks={message.content}
+                    toolIntents={toolIntents}
+                  />
+                </details>
+              ) : (
+                <>
+                  <div className="message-author">
+                    {message.role === "user" ? "你" : role.name}
+                  </div>
+                  <ContentBlocks
+                    blocks={message.content}
+                    toolIntents={toolIntents}
+                  />
+                </>
               )}
-          </article>
-        ))}
+              {message.role === "assistant" &&
+                message.finish_reason === "interrupted" && (
+                  <small className="thinking">已中断</small>
+                )}
+            </article>
+          );
+        })}
         {!!run?.content.length && (
           <article className="message assistant" data-streaming="true">
             <div className="message-author">{role.name}</div>
-            <ContentBlocks blocks={run.content} />
+            <ContentBlocks blocks={run.content} toolIntents={toolIntents} />
           </article>
+        )}
+        {run && pendingApproval && (
+          <ApprovalCard
+            key={pendingApproval.approval_id}
+            approval={pendingApproval}
+            disabled={busy || run.stopping || Boolean(run.resolvingApproval)}
+            onResolve={(decision, reason) =>
+              void onResolveApproval(
+                run.id,
+                pendingApproval.approval_id,
+                decision,
+                reason,
+              )
+            }
+          />
         )}
         {run && (
           <p className="thinking" role="status">
             {run.stopping
               ? "正在停止…"
-              : run.compacting
-                ? "正在整理早期对话…"
-                : run.toolCallId
-                  ? run.toolProgress?.map((block) => block.text).join("") ||
-                    "正在调用工具…"
-                  : "正在回复…"}
+              : pendingApproval
+                ? "等待人工审批…"
+                : run.compacting
+                  ? "正在整理早期对话…"
+                  : run.toolCallId
+                    ? run.toolProgress?.map((block) => block.text).join("") ||
+                      (run.toolIntent
+                        ? `正在执行：${run.toolIntent}…`
+                        : "正在调用工具…")
+                    : "正在回复…"}
           </p>
         )}
         <div ref={end} />

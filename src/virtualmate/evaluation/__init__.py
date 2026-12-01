@@ -4,6 +4,9 @@ from .assertions import (
     assert_context_budget as assert_context_budget,
 )
 from .assertions import (
+    assert_execute_tool_attributes as assert_execute_tool_attributes,
+)
+from .assertions import (
     assert_memory_ids as assert_memory_ids,
 )
 from .assertions import (
@@ -20,6 +23,9 @@ from .assertions import (
 )
 from .assertions import (
     assert_span_tree_valid as assert_span_tree_valid,
+)
+from .assertions import (
+    assert_tool_approval_spans as assert_tool_approval_spans,
 )
 from .assertions import (
     assert_tool_sequence as assert_tool_sequence,

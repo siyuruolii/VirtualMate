@@ -6,7 +6,7 @@ from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import MemoryCategory, MemoryStore
-from ..tool import StopSignal, Tool, ToolError, ToolProgress
+from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
 
 SAVE_MEMORY_TOOL = "save_memory"
 
@@ -77,4 +77,12 @@ def save_memory_tool(memory_store: MemoryStore) -> Tool:
             parameters=_SaveMemoryInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="memory",
+            risk_level="L1",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="trusted",
+            mutates_workspace=False,
+        ),
     )

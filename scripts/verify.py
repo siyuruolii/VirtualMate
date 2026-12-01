@@ -8,6 +8,7 @@ from shutil import which
 
 PERSISTENCE_HELPER_PACKAGES: tuple[str, ...] = (
     "roles",
+    "settings",
     "conversations",
     "role_memory",
     "storage",
@@ -23,6 +24,7 @@ SLOW_SUBPROCESS_TEST_FILES: frozenset[str] = frozenset(
         "test_memory_evaluation.py",
         "test_role_evaluation.py",
         "test_tool_loop_evaluation.py",
+        "test_tools_evaluation.py",
     }
 )
 

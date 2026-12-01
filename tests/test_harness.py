@@ -2,6 +2,7 @@ import asyncio
 import json
 import unittest
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -34,6 +35,7 @@ from virtualmate.agent import (
     RoleProfile,
     RunTrace,
     Tool,
+    ToolMetadata,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
     TraceObserver,
@@ -323,6 +325,13 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=_noop_execute,  # type: ignore[arg-type]
+            metadata=ToolMetadata(
+                domain="host_command",
+                risk_level="L3",
+                requires_approval_always=True,
+                content_trust="workspace",
+                mutates_workspace=True,
+            ),
             workspace=None,
         )
         unknown_tool = Tool(
@@ -332,6 +341,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=_noop_execute,  # type: ignore[arg-type]
+            metadata=ToolMetadata(domain="core", risk_level="L0", source="external"),
         )
 
         model = RecordingModel()
@@ -365,7 +375,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("`get_local_time`", model.requests[1].instructions)
         self.assertNotIn("操作文件或执行命令", model.requests[1].instructions)
         self.assertNotIn(
-            "执行删除、大范围覆盖或高风险本机命令前",
+            "大范围覆盖前先向用户确认",
             model.requests[1].instructions,
         )
 
@@ -551,10 +561,14 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 description="查询中文笔记内容",
                 parameters={
                     "type": "object",
-                    "properties": {"query": {"type": "string"}},
+                    "properties": {"path": {"type": "string"}},
                 },
             ),
             execute=_execute_cjk,  # type: ignore[arg-type]
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
+            workspace=Path.cwd(),
         )
 
         class TwoRoundToolModel(StreamingProvider):
@@ -571,7 +585,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                         tool_call=ToolCallContent(
                             tool_call_id="call-cjk",
                             name="read",
-                            arguments={"query": "周末露营计划"},
+                            arguments={"path": "camping.md"},
                         )
                     )
                     yield ProviderResponseEndEvent(
@@ -654,7 +668,10 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         # Round 2 estimated_input_tokens reflects CJK token units (1 token/CJK char),
         # matching exact full calculation over instructions + tool def + round-2 messages
         r2_request = model.requests[1]
-        tool_def = cjk_tool.definition
+        tool_def = r2_request.tools[0]
+        props = tool_def.parameters["properties"]
+        assert isinstance(props, dict)
+        self.assertIn("intent", props)
         expected_r2_units = (
             text_token_units(r2_request.instructions)
             + text_token_units(tool_def.name)
@@ -1158,8 +1175,8 @@ class BuildInstructionsTest(unittest.TestCase):
                     instructions,
                 )
                 self.assertIn(
-                    "- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时或权限受限时如实告知。"
-                    "执行删除、大范围覆盖或高风险本机命令前，先向用户说明并确认。",
+                    "- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时、被拒或受限时如实告知。"
+                    "大范围覆盖前先向用户确认；删除文件或执行命令可直接调工具走审批卡。",
                     instructions,
                 )
                 self.assertNotIn("`get_local_time`", instructions)
@@ -1172,7 +1189,7 @@ class BuildInstructionsTest(unittest.TestCase):
             time_only,
         )
         self.assertNotIn("操作文件或执行命令", time_only)
-        self.assertNotIn("执行删除、大范围覆盖或高风险本机命令前", time_only)
+        self.assertNotIn("大范围覆盖前先向用户确认", time_only)
         self.assertIn(
             "- 时间感知：你不直接感知当前日期与时间；涉及今天、星期几、相对日期换算或实时时间时，"
             "先调用 `get_local_time`。",

@@ -40,8 +40,14 @@ from .memory import (
     make_pre_compaction_memory_hook,
     select_core_memories,
 )
-from .permission import permits_tool
-from .tool import INTERRUPTED, Tool, failed_tool_result
+from .permission import (
+    ApprovalGate,
+    RunPermissionPolicy,
+    default_permission_policy,
+    extract_user_urls,
+    filter_permitted_tools,
+)
+from .tool import INTERRUPTED, Tool, failed_tool_result, with_intent_schema
 from .trace import (
     CompactionRecorded,
     ContextBudget,
@@ -129,6 +135,7 @@ def _assemble_context_inputs(
     inline_notices: Sequence[InlineUserNotice],
     active_memory_total: int | None,
     tools: tuple[Tool, ...],
+    policy: RunPermissionPolicy,
 ) -> _PreparedContextInputs:
     """挑选双层记忆、构建系统指令并计算工具声明与记忆基线统计。"""
     if overflow_memories:
@@ -140,8 +147,9 @@ def _assemble_context_inputs(
         )
     recalled_tuple = tuple(recalled_memories)
     recalled_section = format_recalled_memories_section(recalled_tuple)
+    permitted_tools = filter_permitted_tools(tools, policy)
     permitted_definitions = tuple(
-        tool.definition for tool in tools if permits_tool(tool.definition.name, tool)
+        with_intent_schema(tool.definition) for tool in permitted_tools
     )
     instructions = build_instructions(
         role,
@@ -149,6 +157,7 @@ def _assemble_context_inputs(
         overflow_memories=effective_overflow,
         has_tools=bool(permitted_definitions),
         tool_names=tuple(definition.name for definition in permitted_definitions),
+        tool_metadata=tuple(tool.metadata for tool in permitted_tools),
     )
     recalled_units = text_token_units(recalled_section) if recalled_section else 0
     inline_notice_units = sum(
@@ -330,6 +339,9 @@ async def run_turn(
     stop: asyncio.Event | None = None,
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
+    policy: RunPermissionPolicy | None = None,
+    approval_gate: ApprovalGate | None = None,
+    initial_tainted: bool = False,
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     compaction_policy: CompactionPolicy = CompactionPolicy(),
@@ -351,6 +363,14 @@ async def run_turn(
     """组装模型请求并托管两层上下文治理与记忆冲刷，可选发出边界事实并透传运行循环事件。"""
     resolved_run_id = run_id or uuid4().hex
     resolved_stop = stop if stop is not None else asyncio.Event()
+    resolved_policy = (
+        policy
+        if policy is not None
+        else default_permission_policy(
+            tools,
+            user_provided_urls=extract_user_urls(_latest_user_text(messages) or ""),
+        )
+    )
     started_at = utc_now_iso()
     started_perf = perf_counter()
 
@@ -362,6 +382,7 @@ async def run_turn(
         inline_notices=inline_notices,
         active_memory_total=active_memory_total,
         tools=tools,
+        policy=resolved_policy,
     )
 
     def handle_flush_result(
@@ -411,6 +432,7 @@ async def run_turn(
             inline_notices=inline_notices,
             active_memory_total=active_memory_total,
             tools=tools,
+            policy=resolved_policy,
         )
         current_inputs = refreshed_inputs
         return refreshed_inputs.instructions
@@ -504,7 +526,15 @@ async def run_turn(
 
     async with aclosing(
         run_agent_loop(
-            context, model, resolved_run_id, resolved_stop, tools, compactor=governor
+            context,
+            model,
+            resolved_run_id,
+            resolved_stop,
+            tools,
+            compactor=governor,
+            policy=resolved_policy,
+            approval_gate=approval_gate,
+            initial_tainted=initial_tainted,
         )
     ) as events:
         async for event in events:
@@ -529,6 +559,9 @@ async def run_observed_turn(
     stop: asyncio.Event | None = None,
     run_id: str | None = None,
     tools: tuple[Tool, ...] = (),
+    policy: RunPermissionPolicy | None = None,
+    approval_gate: ApprovalGate | None = None,
+    initial_tainted: bool = False,
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     compaction_policy: CompactionPolicy = CompactionPolicy(),
@@ -570,6 +603,9 @@ async def run_observed_turn(
             stop=stop,
             run_id=resolved_run_id,
             tools=tools,
+            policy=policy,
+            approval_gate=approval_gate,
+            initial_tainted=initial_tainted,
             already_pruned_ids=already_pruned_ids,
             pruning_policy=pruning_policy,
             compaction_policy=compaction_policy,

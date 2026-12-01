@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Literal, Protocol, assert_never
 
 from virtualmate.conversations import Conversations, PersonaChangedField
-from virtualmate.roles import AvatarStore, Role, Roles
+from virtualmate.roles import AvatarStore, Role, RoleCapabilities, Roles
 
 
 def _diff_persona_fields(
@@ -87,6 +87,7 @@ class RoleLifecycle:
         relationship: str | None = None,
         example_dialogue: str | None = None,
         avatar_base64: str | None = None,
+        capabilities: RoleCapabilities | None = None,
     ) -> Role:
         """创建并持久化新角色；带头像时先安全落盘，写库失败则回滚新头像文件。"""
         if avatar_base64 is None:
@@ -96,6 +97,7 @@ class RoleLifecycle:
                 summary=summary,
                 relationship=relationship,
                 example_dialogue=example_dialogue,
+                capabilities=capabilities,
             )
         if self.avatars is None:
             raise ValueError("未配置头像存储。")
@@ -108,6 +110,7 @@ class RoleLifecycle:
                 relationship=relationship,
                 example_dialogue=example_dialogue,
                 avatar=new_avatar,
+                capabilities=capabilities,
             )
         except Exception:
             self.avatars.delete_best_effort(new_avatar)
@@ -124,8 +127,9 @@ class RoleLifecycle:
         example_dialogue: str | None = None,
         avatar_action: Literal["keep", "remove", "replace"] = "keep",
         avatar_base64: str | None = None,
+        capabilities: RoleCapabilities | None = None,
     ) -> Role:
-        """在角色无活动运行时更新其资料与头像，遵循写新、提交库、尽力删旧顺序。"""
+        """在角色无活动运行时更新其资料、能力配置与头像，遵循写新、提交库、尽力删旧顺序。"""
         if self.runs.has_active_run(role_id):
             raise ValueError("当前角色正在回复，暂时无法编辑角色。")
         existing = self.roles.get(role_id)
@@ -139,6 +143,7 @@ class RoleLifecycle:
                     summary=summary,
                     relationship=relationship,
                     example_dialogue=example_dialogue,
+                    capabilities=capabilities,
                 )
                 self._record_persona_update_if_needed(role_id, existing, updated)
                 return updated
@@ -151,6 +156,7 @@ class RoleLifecycle:
                     relationship=relationship,
                     example_dialogue=example_dialogue,
                     avatar=None,
+                    capabilities=capabilities,
                 )
                 if existing.avatar and self.avatars is not None:
                     self.avatars.delete_best_effort(existing.avatar)
@@ -171,6 +177,7 @@ class RoleLifecycle:
                         relationship=relationship,
                         example_dialogue=example_dialogue,
                         avatar=new_avatar,
+                        capabilities=capabilities,
                     )
                 except Exception:
                     self.avatars.delete_best_effort(new_avatar)

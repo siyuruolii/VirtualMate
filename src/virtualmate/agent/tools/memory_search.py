@@ -6,7 +6,7 @@ from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import MemoryCategory, MemorySearchItem, MemoryStore
-from ..tool import StopSignal, Tool, ToolError, ToolProgress
+from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
 
 SEARCH_MEMORIES_TOOL = "search_memories"
 
@@ -79,4 +79,12 @@ def search_memories_tool(memory_store: MemoryStore) -> Tool:
             parameters=_SearchMemoriesInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="memory",
+            risk_level="L0",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="trusted",
+            mutates_workspace=False,
+        ),
     )

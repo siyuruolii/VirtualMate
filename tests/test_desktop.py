@@ -316,7 +316,7 @@ class DesktopTest(unittest.TestCase):
             self.assertIn("error", missing_get)
 
             with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v5.sqlite3")
+                sqlite3.connect(Path(directory) / "virtualmate-v6.sqlite3")
             ) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0
@@ -818,7 +818,12 @@ class DesktopTest(unittest.TestCase):
 
                     created = session(
                         directory,
-                        command("roles.create", name="小岚", soul="温和"),
+                        command(
+                            "roles.create",
+                            name="小岚",
+                            soul="温和",
+                            capabilities={"preset": "assistant"},
+                        ),
                         mode="fixture-controlled",
                         env=env_overrides,
                     )[0]["result"]
@@ -1708,3 +1713,394 @@ class DesktopTest(unittest.TestCase):
                         self.assertNotIn(secret, dumped)
             finally:
                 close_traces(trace_conn)
+
+    def test_settings_and_role_capabilities_rpcs_and_override(self) -> None:
+        """验证 settings.get/update、VIRTUALMATE_PROJECT_ROOT 覆盖提示与角色能力配置持久化。"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            data_dir = str(base / "data")
+            global_ws = base / "global_ws"
+            role_ws = base / "role_ws"
+            project_root = base / "proj"
+            global_ws.mkdir()
+            role_ws.mkdir()
+            project_root.mkdir()
+
+            (
+                initial_settings,
+                bad_path_update,
+                bad_extra_update,
+                updated_settings,
+                default_role,
+                dev_role,
+                custom_role,
+            ) = session(
+                data_dir,
+                command("settings.get"),
+                command(
+                    "settings.update",
+                    default_workspace_dir="relative/path",
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=True,
+                    web_enabled=True,
+                    host_command_enabled=False,
+                ),
+                command(
+                    "settings.update",
+                    workspace_read_enabled=True,
+                    unknown_field=True,
+                ),
+                command(
+                    "settings.update",
+                    default_workspace_dir=str(global_ws),
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=False,
+                    web_enabled=True,
+                    host_command_enabled=True,
+                ),
+                command("roles.create", name="陪伴", soul="温和"),
+                command(
+                    "roles.create",
+                    name="开发",
+                    soul="务实",
+                    capabilities={"preset": "developer"},
+                ),
+                command(
+                    "roles.create",
+                    name="自定义",
+                    soul="严谨",
+                    capabilities={
+                        "preset": "custom",
+                        "enabled_domains": ["core", "web"],
+                        "workspace_dir": str(role_ws),
+                    },
+                ),
+            )
+
+            self.assertEqual(
+                initial_settings["result"],
+                {
+                    "settings": {
+                        "default_workspace_dir": None,
+                        "workspace_read_enabled": True,
+                        "workspace_write_enabled": True,
+                        "web_enabled": True,
+                        "host_command_enabled": False,
+                    },
+                    "project_root_override": None,
+                },
+            )
+            self.assertIn("error", bad_path_update)
+            self.assertIn("error", bad_extra_update)
+            self.assertEqual(
+                updated_settings["result"]["settings"],
+                {
+                    "default_workspace_dir": str(global_ws),
+                    "workspace_read_enabled": True,
+                    "workspace_write_enabled": False,
+                    "web_enabled": True,
+                    "host_command_enabled": True,
+                },
+            )
+            self.assertEqual(
+                default_role["result"]["capabilities"],
+                {
+                    "preset": "companion",
+                    "enabled_domains": ["core", "memory"],
+                    "workspace_dir": None,
+                },
+            )
+            self.assertEqual(
+                dev_role["result"]["capabilities"],
+                {
+                    "preset": "developer",
+                    "enabled_domains": [
+                        "core",
+                        "memory",
+                        "workspace_read",
+                        "workspace_write",
+                        "web",
+                        "host_command",
+                    ],
+                    "workspace_dir": None,
+                },
+            )
+            self.assertEqual(
+                custom_role["result"]["capabilities"],
+                {
+                    "preset": "custom",
+                    "enabled_domains": ["core", "web"],
+                    "workspace_dir": str(role_ws),
+                },
+            )
+
+            # Restart with VIRTUALMATE_PROJECT_ROOT set: settings persist and override shows up
+            restarted_settings, updated_role, kept_caps_role = session(
+                data_dir,
+                command("settings.get"),
+                command(
+                    "roles.update",
+                    role_id=default_role["result"]["id"],
+                    name="陪伴升级",
+                    soul="温和",
+                    capabilities={"preset": "assistant"},
+                ),
+                command(
+                    "roles.update",
+                    role_id=custom_role["result"]["id"],
+                    name="自定义改名",
+                    soul="严谨",
+                ),
+                env={"VIRTUALMATE_PROJECT_ROOT": str(project_root.resolve())},
+            )
+            self.assertEqual(
+                restarted_settings["result"]["settings"],
+                updated_settings["result"]["settings"],
+            )
+            self.assertEqual(
+                restarted_settings["result"]["project_root_override"],
+                str(project_root.resolve() / ".virtualmate" / "workspace"),
+            )
+            self.assertEqual(
+                updated_role["result"]["capabilities"]["preset"],
+                "assistant",
+            )
+            self.assertEqual(
+                kept_caps_role["result"]["capabilities"],
+                custom_role["result"]["capabilities"],
+            )
+
+    def test_desktop_approval_rpc_pending_history_reject_and_approve(self) -> None:
+        """验证桌面子进程审批流：pending_approvals、chat.history、拒绝带理由与批准执行。"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            data_dir = str(base / "data")
+            project_root = base / "proj"
+            workspace = project_root / ".virtualmate" / "workspace"
+            workspace.mkdir(parents=True)
+
+            bash_cmd = (
+                "Write-Output rpc-approved"
+                if os.name == "nt"
+                else "printf rpc-approved"
+            )
+            turns = (
+                ScriptedTurn(
+                    model="fixture",
+                    tool_calls=(
+                        ScriptedToolCall(
+                            tool_call_id="call-reject",
+                            name="bash",
+                            arguments={
+                                "cwd": ".",
+                                "command": bash_cmd,
+                                "timeout": 5,
+                                "intent": "运行测试命令",
+                            },
+                        ),
+                    ),
+                ),
+                ScriptedTurn(model="fixture", text_deltas=("好的，已取消执行。",)),
+                ScriptedTurn(
+                    model="fixture",
+                    tool_calls=(
+                        ScriptedToolCall(
+                            tool_call_id="call-approve",
+                            name="bash",
+                            arguments={
+                                "cwd": ".",
+                                "command": bash_cmd,
+                                "timeout": 5,
+                                "intent": "再次运行命令",
+                            },
+                        ),
+                    ),
+                ),
+                ScriptedTurn(model="fixture", text_deltas=("命令执行成功。",)),
+            )
+
+            with ControlledFixtureServer(turns) as server:
+                env = {
+                    **os.environ,
+                    "VIRTUALMATE_MODEL_MODE": "fixture-controlled",
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
+                    "VIRTUALMATE_PROJECT_ROOT": str(project_root.resolve()),
+                }
+                env.pop("OPENAI_API_KEY", None)
+                with subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "virtualmate.desktop",
+                        "--data-dir",
+                        data_dir,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    env=env,
+                ) as process:
+                    assert process.stdin and process.stdout
+                    try:
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            1,
+                            "settings.update",
+                            default_workspace_dir=None,
+                            workspace_read_enabled=True,
+                            workspace_write_enabled=True,
+                            web_enabled=True,
+                            host_command_enabled=True,
+                        )
+                        role = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            2,
+                            "roles.create",
+                            name="开发助手",
+                            soul="务实",
+                            capabilities={"preset": "developer"},
+                        )["result"]
+                        role_id = role["id"]
+
+                        # Turn 1: trigger bash approval, inspect pending state, reject with reason
+                        run1_id = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            3,
+                            "chat.send",
+                            role_id=role_id,
+                            text="请运行命令",
+                        )["result"]
+                        req1: dict[str, Any] | None = None
+                        while True:
+                            payload = json.loads(process.stdout.readline())
+                            ev = payload.get("update", {}).get("event")
+                            if ev and ev["type"] == "tool_approval_requested":
+                                req1 = ev
+                                break
+                        assert req1 is not None
+                        self.assertEqual(req1["claimed_intent"], "运行测试命令")
+                        self.assertEqual(req1["display"]["command"], bash_cmd)
+
+                        pending_map = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            4,
+                            "chat.pending_approvals",
+                        )["result"]
+                        self.assertEqual(
+                            pending_map[role_id]["approval_id"], req1["approval_id"]
+                        )
+                        hist1 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            5,
+                            "chat.history",
+                            role_id=role_id,
+                        )["result"]
+                        self.assertEqual(hist1["active_run_id"], run1_id)
+                        self.assertEqual(
+                            hist1["pending_approval"]["approval_id"],
+                            req1["approval_id"],
+                        )
+
+                        # Cannot edit role while waiting for approval; cannot pass "interrupted" to RPC
+                        blocked_edit = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            6,
+                            "roles.update",
+                            role_id=role_id,
+                            name="改名",
+                            soul="务实",
+                        )
+                        self.assertIn("error", blocked_edit)
+                        bad_decision = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            7,
+                            "chat.resolve_approval",
+                            role_id=role_id,
+                            run_id=run1_id,
+                            approval_id=req1["approval_id"],
+                            decision="interrupted",
+                        )
+                        self.assertIn("error", bad_decision)
+
+                        resolve1 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            8,
+                            "chat.resolve_approval",
+                            role_id=role_id,
+                            run_id=run1_id,
+                            approval_id=req1["approval_id"],
+                            decision="rejected",
+                            reason="暂时不要执行",
+                        )
+                        self.assertIsNone(resolve1["result"])
+                        while True:
+                            payload = json.loads(process.stdout.readline())
+                            if payload.get("update", {}).get("outcome") is not None:
+                                self.assertEqual(
+                                    payload["update"]["outcome"]["status"], "ok"
+                                )
+                                break
+                        self.assertEqual(
+                            send_and_read_response(
+                                process.stdin,
+                                process.stdout,
+                                9,
+                                "chat.pending_approvals",
+                            )["result"],
+                            {},
+                        )
+                        self.assertIn(
+                            "暂时不要执行",
+                            server.requests[1]["messages"][-1]["content"][0]["text"],
+                        )
+
+                        # Turn 2: approve bash and verify execution result
+                        run2_id = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            10,
+                            "chat.send",
+                            role_id=role_id,
+                            text="再运行一次",
+                        )["result"]
+                        req2: dict[str, Any] | None = None
+                        while True:
+                            payload = json.loads(process.stdout.readline())
+                            ev = payload.get("update", {}).get("event")
+                            if ev and ev["type"] == "tool_approval_requested":
+                                req2 = ev
+                                break
+                        assert req2 is not None
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            11,
+                            "chat.resolve_approval",
+                            role_id=role_id,
+                            run_id=run2_id,
+                            approval_id=req2["approval_id"],
+                            decision="approved",
+                        )
+                        while True:
+                            payload = json.loads(process.stdout.readline())
+                            if payload.get("update", {}).get("outcome") is not None:
+                                self.assertEqual(
+                                    payload["update"]["outcome"]["status"], "ok"
+                                )
+                                break
+                        self.assertIn(
+                            "rpc-approved",
+                            server.requests[3]["messages"][-1]["content"][0]["text"],
+                        )
+                    finally:
+                        process.stdin.close()
+                    self.assertEqual(process.wait(timeout=5), 0)

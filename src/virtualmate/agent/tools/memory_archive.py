@@ -6,7 +6,7 @@ from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import MemoryStore
-from ..tool import StopSignal, Tool, ToolError, ToolProgress
+from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
 
 ARCHIVE_MEMORY_TOOL = "archive_memory"
 
@@ -45,4 +45,12 @@ def archive_memory_tool(memory_store: MemoryStore) -> Tool:
             parameters=_ArchiveMemoryInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="memory",
+            risk_level="L1",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="trusted",
+            mutates_workspace=False,
+        ),
     )

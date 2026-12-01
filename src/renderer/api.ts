@@ -1,3 +1,77 @@
+export type CapabilityDomain =
+  | "core"
+  | "memory"
+  | "workspace_read"
+  | "workspace_write"
+  | "web"
+  | "host_command";
+
+export type RoleCapabilityPreset =
+  "companion" | "assistant" | "developer" | "custom";
+
+export const CAPABILITY_DOMAIN_ORDER: readonly CapabilityDomain[] = [
+  "core",
+  "memory",
+  "workspace_read",
+  "workspace_write",
+  "web",
+  "host_command",
+];
+
+export const ROLE_CAPABILITY_PRESETS: Record<
+  Exclude<RoleCapabilityPreset, "custom">,
+  readonly CapabilityDomain[]
+> = {
+  companion: ["core", "memory"],
+  assistant: ["core", "memory", "workspace_read", "web"],
+  developer: [
+    "core",
+    "memory",
+    "workspace_read",
+    "workspace_write",
+    "web",
+    "host_command",
+  ],
+};
+
+export interface RoleCapabilities {
+  preset: RoleCapabilityPreset;
+  enabled_domains: CapabilityDomain[];
+  workspace_dir: string | null;
+}
+
+export interface GlobalCapabilitySettings {
+  default_workspace_dir: string | null;
+  workspace_read_enabled: boolean;
+  workspace_write_enabled: boolean;
+  web_enabled: boolean;
+  host_command_enabled: boolean;
+}
+
+export interface DesktopSettingsState {
+  settings: GlobalCapabilitySettings;
+  project_root_override: string | null;
+}
+
+export type RiskLevel = "L0" | "L1" | "L2" | "L3";
+export type ToolSource = "builtin" | "external";
+export type ApprovalDecision = "approved" | "rejected";
+export type ApprovalOutcome = ApprovalDecision | "interrupted";
+
+export interface ApprovalDetails {
+  approval_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  domain: CapabilityDomain;
+  risk_level: RiskLevel;
+  source: ToolSource;
+  summary: string;
+  display: Record<string, unknown>;
+  tainted: boolean;
+  taint_warning: string | null;
+  claimed_intent: string | null;
+}
+
 export interface Role {
   id: string;
   name: string;
@@ -6,6 +80,7 @@ export interface Role {
   relationship: string | null;
   example_dialogue: string | null;
   avatar: string | null;
+  capabilities: RoleCapabilities;
   created_at: string;
   updated_at: string;
 }
@@ -20,6 +95,7 @@ export type RoleCreateInput = {
   relationship?: string | null;
   example_dialogue?: string | null;
   avatar_base64?: string | null;
+  capabilities?: RoleCapabilities;
 };
 
 export type RoleUpdateInput = {
@@ -30,6 +106,7 @@ export type RoleUpdateInput = {
   relationship?: string | null;
   example_dialogue?: string | null;
   avatar?: AvatarChange;
+  capabilities?: RoleCapabilities;
 };
 
 export type TextContent = { type: "text"; text: string };
@@ -188,7 +265,35 @@ type AgentEvent = { run_id: string } & (
       message_id: string;
       message: Extract<Message, { role: "assistant" | "tool" }>;
     }
-  | { type: "tool_execution_start"; tool_call_id: string; tool_name: string }
+  | {
+      type: "tool_approval_requested";
+      approval_id: string;
+      tool_call_id: string;
+      tool_name: string;
+      domain: CapabilityDomain;
+      risk_level: RiskLevel;
+      source: ToolSource;
+      summary: string;
+      display: Record<string, unknown>;
+      tainted: boolean;
+      taint_warning: string | null;
+      claimed_intent: string | null;
+    }
+  | {
+      type: "tool_approval_resolved";
+      approval_id: string;
+      tool_call_id: string;
+      tool_name: string;
+      decision: ApprovalOutcome;
+      reason: string | null;
+    }
+  | {
+      type: "tool_execution_start";
+      tool_call_id: string;
+      tool_name: string;
+      args?: Record<string, unknown>;
+      intent?: string | null;
+    }
   | {
       type: "tool_execution_update";
       tool_call_id: string;
@@ -228,6 +333,13 @@ export interface ChatUpdate {
   consolidation?: MemoryConsolidationOutcome | null;
 }
 
+export interface ChatHistoryResponse {
+  entries: MessageEntry[];
+  recovery: Recovery;
+  pending_approval: ApprovalDetails | null;
+  active_run_id: string | null;
+}
+
 declare global {
   interface Window {
     virtualmate: {
@@ -237,6 +349,7 @@ declare global {
       ) => Promise<unknown>;
       onChatUpdate: (listener: (update: ChatUpdate) => void) => () => void;
       onBackendFailure: (listener: (message: string) => void) => () => void;
+      pickDirectory?: () => Promise<string | null>;
     };
   }
 }
@@ -314,14 +427,33 @@ export const api = {
   deleteRole: (role_id: string) =>
     window.virtualmate.call("roles.delete", { role_id }) as Promise<null>,
   history: (role_id: string) =>
-    window.virtualmate.call("chat.history", { role_id }) as Promise<{
-      entries: MessageEntry[];
-      recovery: Recovery;
-    }>,
+    window.virtualmate.call("chat.history", {
+      role_id,
+    }) as Promise<ChatHistoryResponse>,
   send: (role_id: string, text: string) =>
     window.virtualmate.call("chat.send", { role_id, text }) as Promise<string>,
   recover: (role_id: string, action: "continue" | "retry") =>
     window.virtualmate.call(`chat.${action}`, { role_id }) as Promise<string>,
   stop: (run_id: string) =>
     window.virtualmate.call("chat.stop", { run_id }) as Promise<null>,
+  resolveApproval: (input: {
+    role_id: string;
+    run_id: string;
+    approval_id: string;
+    decision: ApprovalDecision;
+    reason?: string | null;
+  }) =>
+    window.virtualmate.call("chat.resolve_approval", {
+      ...input,
+    }) as Promise<null>,
+  pendingApprovals: () =>
+    window.virtualmate.call("chat.pending_approvals") as Promise<
+      Record<string, ApprovalDetails>
+    >,
+  getSettings: () =>
+    window.virtualmate.call("settings.get") as Promise<DesktopSettingsState>,
+  updateSettings: (settings: GlobalCapabilitySettings) =>
+    window.virtualmate.call("settings.update", {
+      ...settings,
+    }) as Promise<DesktopSettingsState>,
 };

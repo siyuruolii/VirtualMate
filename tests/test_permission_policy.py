@@ -1,0 +1,830 @@
+"""纯内存权限策略矩阵单测：覆盖元数据、6 能力域、intent 剥离、循环熔断、D11 底线与污点 URL 升级。"""
+
+import unittest
+from base64 import b64encode
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from pydantic import JsonValue
+
+from virtualmate.adapters.provider import ToolDefinition
+from virtualmate.agent import (
+    Tool,
+    ToolMetadata,
+    local_time_tool,
+    memory_tools,
+    workspace_tools,
+)
+from virtualmate.agent.memory import (
+    HistorySearchItem,
+    MemorySaveResult,
+    MemorySearchItem,
+)
+from virtualmate.agent.permission import (
+    Allow,
+    Deny,
+    RequireApproval,
+    RunPermissionPolicy,
+    RunSecurityState,
+    default_permission_policy,
+    evaluate_decision,
+    extract_user_urls,
+    normalize_url,
+)
+from virtualmate.agent.tool import with_intent_schema
+from virtualmate.agent.tools import (
+    delete_file_tool,
+    edit_tool,
+    find_files_tool,
+    read_tool,
+    search_files_tool,
+    write_tool,
+)
+from virtualmate.messages import ToolResult
+
+
+class _DummyMemoryStore:
+    """仅用于装配记忆工具以校验元数据的最小桩对象。"""
+
+    def save(self, **_kwargs: object) -> MemorySaveResult:
+        raise NotImplementedError
+
+    def archive(self, memory_id: str) -> str:
+        raise NotImplementedError
+
+    def search(self, *_args: object, **_kwargs: object) -> list[MemorySearchItem]:
+        raise NotImplementedError
+
+
+class _DummyHistoryReader:
+    """仅用于装配历史检索工具以校验元数据的最小桩对象。"""
+
+    def search_history(
+        self, *_args: object, **_kwargs: object
+    ) -> tuple[HistorySearchItem, ...]:
+        raise NotImplementedError
+
+
+async def _noop_exec(
+    _args: dict[str, JsonValue], _report: object, _stop: object
+) -> ToolResult:
+    return ToolResult.from_text("ok")
+
+
+def _stub_tool(
+    name: str, metadata: ToolMetadata, workspace: Path | None = None
+) -> Tool:
+    return Tool(
+        definition=ToolDefinition(
+            name=name,
+            description=f"stub {name}",
+            parameters={"type": "object", "properties": {}},
+        ),
+        execute=_noop_exec,
+        metadata=metadata,
+        workspace=workspace,
+    )
+
+
+def _all_13_tool_registry(workspace: Path) -> dict[str, Tool]:
+    builtin_9 = (
+        local_time_tool(),
+        *memory_tools(_DummyMemoryStore(), _DummyHistoryReader()),  # type: ignore[arg-type]
+        *workspace_tools(workspace.parent.parent),
+    )
+    registry = {tool.definition.name: tool for tool in builtin_9}
+    registry["find_files"] = _stub_tool(
+        "find_files",
+        ToolMetadata(
+            domain="workspace_read", risk_level="L0", content_trust="workspace"
+        ),
+    )
+    registry["search_files"] = _stub_tool(
+        "search_files",
+        ToolMetadata(
+            domain="workspace_read", risk_level="L0", content_trust="workspace"
+        ),
+    )
+    registry["delete_file"] = _stub_tool(
+        "delete_file",
+        ToolMetadata(
+            domain="workspace_write",
+            risk_level="L2",
+            requires_approval_always=True,
+            content_trust="trusted",
+            mutates_workspace=True,
+        ),
+    )
+    registry["web_fetch"] = _stub_tool(
+        "web_fetch",
+        ToolMetadata(domain="web", risk_level="L2", content_trust="external"),
+    )
+    return registry
+
+
+class PermissionPolicyMatrixTest(unittest.TestCase):
+    """验证纯同步策略内核的所有 6 个能力域与 D11 不可绕过安全底线。"""
+
+    def test_existing_nine_builtin_tools_have_accurate_metadata(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / ".virtualmate" / "workspace").mkdir(parents=True)
+            tools = {
+                tool.definition.name: tool
+                for tool in (
+                    local_time_tool(),
+                    *memory_tools(_DummyMemoryStore(), _DummyHistoryReader()),  # type: ignore[arg-type]
+                    *workspace_tools(project),
+                )
+            }
+        self.assertEqual(
+            set(tools),
+            {
+                "get_local_time",
+                "save_memory",
+                "archive_memory",
+                "search_memories",
+                "search_history",
+                "read",
+                "write",
+                "edit",
+                "bash",
+            },
+        )
+        expected = {
+            "get_local_time": ("core", "L0", False, "trusted", False),
+            "search_memories": ("memory", "L0", False, "trusted", False),
+            "search_history": ("memory", "L0", False, "trusted", False),
+            "save_memory": ("memory", "L1", False, "trusted", False),
+            "archive_memory": ("memory", "L1", False, "trusted", False),
+            "read": ("workspace_read", "L0", False, "workspace", False),
+            "write": ("workspace_write", "L2", False, "trusted", True),
+            "edit": ("workspace_write", "L2", False, "trusted", True),
+            "bash": ("host_command", "L3", True, "workspace", True),
+        }
+        for name, spec in expected.items():
+            meta = tools[name].metadata
+            self.assertEqual(
+                (
+                    meta.domain,
+                    meta.risk_level,
+                    meta.requires_approval_always,
+                    meta.content_trust,
+                    meta.mutates_workspace,
+                ),
+                spec,
+                msg=name,
+            )
+            self.assertEqual(meta.source, "builtin")
+            self.assertTrue(meta.always_on)
+            self.assertEqual(meta.search_hint, ())
+
+    def test_domain_external_unknown_and_workspace_gates(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+            tools["mcp_tool"] = _stub_tool(
+                "mcp_tool",
+                ToolMetadata(
+                    domain="core",
+                    risk_level="L2",
+                    source="external",
+                    requires_approval_always=True,
+                    content_trust="external",
+                ),
+            )
+
+            minimal_policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"core", "memory"}),
+                workspace_root=None,
+                allow_external_tools=False,
+            )
+            d_unknown, _ = evaluate_decision("missing", "c1", {}, tools, minimal_policy)
+            self.assertIsInstance(d_unknown, Deny)
+            assert isinstance(d_unknown, Deny)
+            self.assertEqual(d_unknown.code, "unknown_tool")
+
+            d_ext, _ = evaluate_decision("mcp_tool", "c2", {}, tools, minimal_policy)
+            self.assertIsInstance(d_ext, Deny)
+            assert isinstance(d_ext, Deny)
+            self.assertEqual(d_ext.code, "external_disabled")
+
+            cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
+                ("read", {"path": "a.txt"}),
+                ("write", {"path": "a.txt", "content": "hi"}),
+                ("web_fetch", {"url": "https://example.com"}),
+                ("bash", {"cwd": ".", "command": "echo hi", "timeout": 5}),
+            )
+            for name, args in cases:
+                d_dom, _ = evaluate_decision(name, "c3", args, tools, minimal_policy)
+                self.assertIsInstance(d_dom, Deny)
+                assert isinstance(d_dom, Deny)
+                self.assertEqual(d_dom.code, "domain_disabled")
+
+            no_ws_policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {"core", "workspace_read", "workspace_write", "host_command"}
+                ),
+                workspace_root=None,
+            )
+            ws_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
+                ("read", {"path": "a.txt"}),
+                ("bash", {"cwd": ".", "command": "echo hi", "timeout": 5}),
+            )
+            for name, args in ws_cases:
+                d_ws, _ = evaluate_decision(name, "c4", args, tools, no_ws_policy)
+                self.assertIsInstance(d_ws, Deny, msg=name)
+                assert isinstance(d_ws, Deny)
+                self.assertEqual(d_ws.code, "workspace_unconfigured")
+
+            ext_policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"core"}),
+                allow_external_tools=True,
+            )
+            d_ext_req, _ = evaluate_decision("mcp_tool", "c5", {}, tools, ext_policy)
+            self.assertIsInstance(d_ext_req, RequireApproval)
+
+    def test_six_domains_allow_and_intent_extraction_redaction_and_strict_schema(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {
+                        "core",
+                        "memory",
+                        "workspace_read",
+                        "workspace_write",
+                        "web",
+                        "host_command",
+                    }
+                ),
+                workspace_root=ws,
+            )
+
+            # intent is scrubbed, truncated to 60 chars, and stripped from normalized_args
+            long_intent = "读取配置文件 sk-ant-secret1234567890 " + ("甲" * 60)
+            d_read, _ = evaluate_decision(
+                "read",
+                "c1",
+                {"path": "notes.txt", "intent": long_intent},
+                tools,
+                policy,
+            )
+            self.assertIsInstance(d_read, Allow)
+            assert isinstance(d_read, Allow)
+            self.assertEqual(d_read.normalized_args, {"path": "notes.txt"})
+            assert d_read.intent is not None
+            self.assertNotIn("secret1234567890", d_read.intent)
+            self.assertLessEqual(len(d_read.intent), 60)
+
+            # Non-string intent fails strict schema stage as invalid_args
+            d_bad_intent, _ = evaluate_decision(
+                "get_local_time", "c2", {"intent": 123}, tools, policy
+            )
+            self.assertIsInstance(d_bad_intent, Deny)
+            assert isinstance(d_bad_intent, Deny)
+            self.assertEqual(d_bad_intent.error_type, "invalid_args")
+
+            # Strict schema rejects extra keys and non-strict types without advancing loop guard
+            state = RunSecurityState()
+            d_extra, state_after_bad = evaluate_decision(
+                "read", "c3", {"path": "a.txt", "extra": 1}, tools, policy, state
+            )
+            self.assertIsInstance(d_extra, Deny)
+            assert isinstance(d_extra, Deny)
+            self.assertEqual(d_extra.error_type, "invalid_args")
+            self.assertEqual(state_after_bad.consecutive_repeats, 0)
+
+            d_bad_type, _ = evaluate_decision(
+                "read", "c4", {"path": "a.txt", "offset": "1"}, tools, policy
+            )
+            self.assertIsInstance(d_bad_type, Deny)
+            assert isinstance(d_bad_type, Deny)
+            self.assertEqual(d_bad_type.error_type, "invalid_args")
+
+            # All 6 domains covered: core, memory, workspace_read, workspace_write, web, host_command
+            for name, args in (
+                ("get_local_time", {}),
+                ("save_memory", {"text": "偏好热茶", "category": "preference"}),
+                ("find_files", {"path": "."}),
+                ("search_files", {"query": "TODO"}),
+                ("write", {"path": "a.txt", "content": "hi"}),
+                ("web_fetch", {"url": "https://example.com/page"}),
+            ):
+                dec, _ = evaluate_decision(name, f"ok-{name}", args, tools, policy)
+                self.assertIsInstance(dec, Allow, msg=name)
+
+            d_del, _ = evaluate_decision(
+                "delete_file", "del-1", {"path": "old.txt"}, tools, policy
+            )
+            self.assertIsInstance(d_del, RequireApproval)
+
+            d_bash, _ = evaluate_decision(
+                "bash",
+                "bash-1",
+                {"cwd": ".", "command": "echo hi", "timeout": 5},
+                tools,
+                policy,
+            )
+            self.assertIsInstance(d_bash, RequireApproval)
+
+    def test_tool_loop_guard_ignores_intent_and_escalates_on_third_and_fourth(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"workspace_read"}),
+                workspace_root=ws,
+            )
+            sec = RunSecurityState()
+            for attempt in range(1, 5):
+                dec, sec = evaluate_decision(
+                    "read",
+                    f"c-{attempt}",
+                    {"path": "notes.txt", "intent": f"尝试第 {attempt} 次"},
+                    tools,
+                    policy,
+                    sec,
+                )
+                if attempt <= 2:
+                    self.assertIsInstance(dec, Allow)
+                elif attempt == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+                    self.assertEqual(dec.error_type, "denied")
+                    self.assertFalse(dec.finalize_turn)
+                else:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+                    self.assertTrue(dec.finalize_turn)
+
+            # Different arguments reset repeat count
+            dec_other, sec = evaluate_decision(
+                "read", "c-5", {"path": "other.txt"}, tools, policy, sec
+            )
+            self.assertIsInstance(dec_other, Allow)
+            self.assertEqual(sec.consecutive_repeats, 1)
+
+    def test_d11_sensitive_paths_and_trash_dir_blocked_across_case_and_slashes(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"workspace_read", "workspace_write"}),
+                workspace_root=ws,
+            )
+            blocked_paths = [
+                ".env",
+                ".ENV",
+                ".env.local",
+                r"config\.Env.Production",
+                "certs/server.PEM",
+                r"keys\private.KEY",
+                "store.p12",
+                "cert.PFX",
+                "keystore.jks",
+                "id_rsa",
+                "id_ed25519_work",
+                "id_ecdsa",
+                ".ssh/config",
+                r".SSH\id_rsa",
+                ".aws/credentials",
+                ".gnupg/secring.gpg",
+                ".npmrc",
+                ".pypirc",
+                ".netrc",
+                ".git/config",
+                r"sub\.GIT\Config",
+                "credentials.json",
+                "service-account-prod.json",
+                ".virtualmate_trash",
+                ".virtualmate_trash/item.txt",
+                r".VirtualMate_Trash\nested\a.txt",
+                "../outside.txt",
+                "/etc/passwd",
+                r"C:\Windows\win.ini",
+                "notes.txt:stream",
+                "CON",
+                "trailing.",
+                "trailing ",
+            ]
+            for tool_name, extra in (
+                ("read", {}),
+                ("write", {"content": "x"}),
+                ("delete_file", {}),
+                ("find_files", {}),
+                ("search_files", {"query": "SECRET"}),
+            ):
+                for raw_path in blocked_paths:
+                    with self.subTest(tool=tool_name, path=raw_path):
+                        dec, _ = evaluate_decision(
+                            tool_name,
+                            "c-sens",
+                            {"path": raw_path, **extra},
+                            tools,
+                            policy,
+                        )
+                        self.assertIsInstance(dec, Deny)
+                        assert isinstance(dec, Deny)
+                        self.assertEqual(dec.code, "sensitive_path")
+                        self.assertEqual(dec.error_type, "denied")
+
+    def test_d11_cwd_and_shell_guard_catastrophic_and_interactive_commands(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            sub = ws / "sub"
+            sub.mkdir(parents=True)
+            sample_file = ws / "file.txt"
+            sample_file.write_text("hi", encoding="utf-8")
+            tools = _all_13_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"host_command"}),
+                workspace_root=ws,
+            )
+
+            # Valid cwd normalized into normalized_args and display
+            dec_ok, _ = evaluate_decision(
+                "bash",
+                "b-ok",
+                {"cwd": "sub", "command": "echo hello", "timeout": 5},
+                tools,
+                policy,
+            )
+            self.assertIsInstance(dec_ok, RequireApproval)
+            assert isinstance(dec_ok, RequireApproval)
+            self.assertEqual(dec_ok.normalized_args["cwd"], str(sub.resolve()))
+            self.assertEqual(dec_ok.details.display["cwd"], str(sub.resolve()))
+            self.assertEqual(dec_ok.details.display["command"], "echo hello")
+
+            # Invalid cwd rejected with invalid_cwd before approval
+            for bad_cwd in ("../", "missing_dir", "file.txt", str(project), "a\0b"):
+                dec_cwd, _ = evaluate_decision(
+                    "bash",
+                    "b-cwd",
+                    {"cwd": bad_cwd, "command": "echo hi", "timeout": 5},
+                    tools,
+                    policy,
+                )
+                self.assertIsInstance(dec_cwd, Deny, msg=bad_cwd)
+                assert isinstance(dec_cwd, Deny)
+                self.assertEqual(dec_cwd.code, "invalid_cwd")
+
+            # Catastrophic commands including multi-segment & recursive subshell unpacking
+            ps_encoded = b64encode(
+                "Remove-Item -Recurse -Force C:\\".encode("utf-16-le")
+            ).decode("ascii")
+            catastrophic_cmds = [
+                "rm -rf /",
+                "rm -rf /*",
+                "rm -rf ~",
+                "rm -rf $HOME",
+                "rm -rf .",
+                "rm -rf ./",
+                f"rm -rf {ws}",
+                f"rm -rf {str(ws).replace(chr(92), '/')}",
+                "rm -rf C:\\",
+                "mkfs.ext4 /dev/sda1",
+                "dd if=/dev/zero of=/dev/sda",
+                "echo boom > /dev/nvme0n1",
+                r"echo boom > \\.\PhysicalDrive0",
+                "format C:",
+                "echo ok && rm -rf /",
+                'sh -c "rm -rf /"',
+                'bash -lc "rm -rf ~"',
+                'zsh -c "dd if=/dev/zero of=/dev/sda"',
+                r'cmd /c "rmdir /s /q C:\"',
+                'powershell -Command "Remove-Item -Recurse -Force C:\\"',
+                f"powershell -EncodedCommand {ps_encoded}",
+                "echo $(rm -rf /)",
+                'echo "don\'t $(rm -rf /)"',
+                "FOO=1 rm -rf /",
+                "(rm -rf /)",
+                "{ rm -rf / ; }",
+                "env -u PATH rm -rf /",
+                "nice -n 10 rm -rf /",
+                "rm -rf /etc/",
+                "rm -rf //",
+                "rm -rf $HOME/*",
+                "Remove-Item / -Recurse",
+                "echo x 2>/dev/sda",
+                ":(){ :|:& };:",
+            ]
+            for cmd in catastrophic_cmds:
+                with self.subTest(cmd=cmd):
+                    dec_cat, _ = evaluate_decision(
+                        "bash",
+                        "b-cat",
+                        {"cwd": ".", "command": cmd, "timeout": 5},
+                        tools,
+                        policy,
+                    )
+                    self.assertIsInstance(dec_cat, Deny)
+                    assert isinstance(dec_cat, Deny)
+                    self.assertEqual(dec_cat.code, "catastrophic_command")
+
+            # Interactive hanging commands rejected with self-healing hints
+            interactive_cmds = [
+                "vim notes.txt",
+                "nano notes.txt",
+                "less README.md",
+                "top",
+                "htop",
+                "crontab -e",
+                "sudo apt-get update",
+                "apt install -q curl",
+                "pacman -S git",
+                "pip uninstall requests",
+                "npm init",
+                "python",
+                "python3 -i",
+                "node",
+                "sqlite3 data.db",
+                "git rebase -i HEAD~2",
+                'sh -c "vim foo.txt"',
+                "LANG=C sudo vim a.txt",
+            ]
+            for cmd in interactive_cmds:
+                with self.subTest(cmd=cmd):
+                    dec_int, _ = evaluate_decision(
+                        "bash",
+                        "b-int",
+                        {"cwd": ".", "command": cmd, "timeout": 5},
+                        tools,
+                        policy,
+                    )
+                    self.assertIsInstance(dec_int, Deny)
+                    assert isinstance(dec_int, Deny)
+                    self.assertEqual(dec_int.code, "interactive_command")
+                    self.assertTrue(len(dec_int.reason) > 10)
+
+            # Non-interactive counterparts pass shell_guard into Stage 1C RequireApproval
+            for safe_cmd in (
+                "sudo -n ls",
+                "apt-get install -y curl",
+                "pacman -S --noconfirm git",
+                'python -c "print(1)"',
+                "node -e 'console.log(1)'",
+                'sqlite3 data.db "SELECT 1;"',
+                "rm -rf ./build",
+            ):
+                with self.subTest(safe_cmd=safe_cmd):
+                    dec_safe, _ = evaluate_decision(
+                        "bash",
+                        "b-safe",
+                        {"cwd": ".", "command": safe_cmd, "timeout": 5},
+                        tools,
+                        policy,
+                    )
+                    self.assertIsInstance(dec_safe, RequireApproval)
+
+    def test_web_fetch_ssrf_precheck_and_taint_exact_url_matching(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+
+            user_urls = extract_user_urls(
+                "请帮我总结 https://Example.COM:443/docs?page=2#intro 和 http://example.org:80/a，谢谢！"
+            )
+            self.assertEqual(
+                user_urls,
+                frozenset(
+                    {
+                        "https://example.com/docs?page=2",
+                        "http://example.org/a",
+                    }
+                ),
+            )
+            self.assertEqual(
+                normalize_url("HTTPS://EXAMPLE.COM:443/docs?page=2#frag"),
+                "https://example.com/docs?page=2",
+            )
+
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"web", "host_command"}),
+                workspace_root=ws,
+                user_provided_urls=user_urls,
+            )
+
+            # SSRF blocked at 1B regardless of clean/tainted state
+            for bad_url in (
+                "file:///etc/passwd",
+                "ftp://example.com/a",
+                "https://user:pass@example.com/a",
+                "http://127.0.0.1/admin",
+                "http://localhost:8080/api",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.1/",
+                "http://172.16.0.5/",
+                "http://192.168.1.1/",
+                "http://100.64.0.1/",
+                "http://[::1]/",
+                "http://[::ffff:127.0.0.1]/",
+                "http://metadata.google.internal/computeMetadata/v1/",
+                "http://nas.local/",
+            ):
+                with self.subTest(url=bad_url):
+                    dec, _ = evaluate_decision(
+                        "web_fetch",
+                        "w-ssrf",
+                        {"url": bad_url},
+                        tools,
+                        policy,
+                        RunSecurityState(tainted=True, taint_sources=("read",)),
+                    )
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "ssrf_blocked")
+
+            # Clean turn: any public URL auto-allowed
+            dec_clean, _ = evaluate_decision(
+                "web_fetch",
+                "w-clean",
+                {"url": "https://other-public.example/guide"},
+                tools,
+                policy,
+                RunSecurityState(tainted=False),
+            )
+            self.assertIsInstance(dec_clean, Allow)
+
+            # Tainted turn: exact normalized match (ignoring #fragment) allowed without approval
+            tainted = RunSecurityState(tainted=True, taint_sources=("read",))
+            dec_match, _ = evaluate_decision(
+                "web_fetch",
+                "w-match",
+                {"url": "https://example.com/docs?page=2#other-section"},
+                tools,
+                policy,
+                tainted,
+            )
+            self.assertIsInstance(dec_match, Allow)
+
+            # Tainted turn: same domain with extra query param (exfiltration) requires approval + taint_warning
+            for exfil_url in (
+                "https://example.com/docs?page=2&leak=secret",
+                "https://example.com/docs",
+                "https://attacker.example/collect",
+            ):
+                with self.subTest(url=exfil_url):
+                    dec_esc, _ = evaluate_decision(
+                        "web_fetch",
+                        "w-esc",
+                        {"url": exfil_url},
+                        tools,
+                        policy,
+                        tainted,
+                    )
+                    self.assertIsInstance(dec_esc, RequireApproval)
+                    assert isinstance(dec_esc, RequireApproval)
+                    self.assertTrue(dec_esc.details.tainted)
+                    assert dec_esc.details.taint_warning is not None
+                    self.assertIn("read", dec_esc.details.taint_warning)
+                    self.assertEqual(
+                        dec_esc.details.display,
+                        {"url": normalize_url(exfil_url)},
+                    )
+
+            # Tainted bash approval includes taint_warning and raw command display + claimed_intent
+            dec_bash, _ = evaluate_decision(
+                "bash",
+                "b-taint",
+                {"cwd": ".", "command": "echo hi", "timeout": 5, "intent": "打印问候"},
+                tools,
+                policy,
+                tainted,
+            )
+            self.assertIsInstance(dec_bash, RequireApproval)
+            assert isinstance(dec_bash, RequireApproval)
+            self.assertTrue(dec_bash.details.tainted)
+            assert dec_bash.details.taint_warning is not None
+            self.assertIn("read", dec_bash.details.taint_warning)
+            self.assertEqual(dec_bash.details.claimed_intent, "打印问候")
+            self.assertEqual(dec_bash.details.display["command"], "echo hi")
+
+    def test_with_intent_schema_projects_optional_intent_without_mutating_source(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            bash = next(
+                tool for tool in workspace_tools(ws) if tool.definition.name == "bash"
+            )
+            raw_props = bash.definition.parameters["properties"]
+            raw_required = bash.definition.parameters["required"]
+            assert isinstance(raw_props, dict)
+            assert isinstance(raw_required, list)
+            original_props = dict(raw_props)
+            original_required = list(raw_required)
+            projected = with_intent_schema(bash.definition)
+
+            self.assertNotIn("intent", original_props)
+            current_props = bash.definition.parameters["properties"]
+            assert isinstance(current_props, dict)
+            self.assertEqual(list(current_props), list(original_props))
+            self.assertEqual(projected.parameters["required"], original_required)
+            projected_props = projected.parameters["properties"]
+            assert isinstance(projected_props, dict)
+            self.assertIn("intent", projected_props)
+
+    def test_loop_guard_canonicalizes_defaults_paths_and_urls(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            (ws / "dir").mkdir(parents=True)
+            tools = _all_13_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {"workspace_read", "workspace_write", "web", "host_command"}
+                ),
+                workspace_root=ws,
+                user_provided_urls=frozenset({"https://example.com/docs"}),
+            )
+
+            # Equivalent paths with different slashes still trigger loop_guard
+            sec = RunSecurityState()
+            for idx, path_arg in enumerate(
+                ("dir/a.txt", r"dir\a.txt", "dir/a.txt"), start=1
+            ):
+                dec, sec = evaluate_decision(
+                    "read", f"r-{idx}", {"path": path_arg}, tools, policy, sec
+                )
+                self.assertEqual(sec.consecutive_repeats, idx)
+                if idx == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+
+            # Omitted defaults vs explicit defaults on find_files still trigger loop_guard
+            sec_find = RunSecurityState()
+            find_variants: tuple[dict[str, JsonValue], ...] = (
+                {},
+                {"path": "./"},
+                {"path": ".", "pattern": "*", "max_results": 200},
+            )
+            for idx, args in enumerate(find_variants, start=1):
+                dec, sec_find = evaluate_decision(
+                    "find_files", f"f-{idx}", args, tools, policy, sec_find
+                )
+                self.assertEqual(sec_find.consecutive_repeats, idx)
+                if idx == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+
+            # Equivalent URLs on web_fetch still trigger loop_guard
+            sec_web = RunSecurityState()
+            web_variants: tuple[dict[str, JsonValue], ...] = (
+                {"url": "https://Example.COM:443/docs#part1"},
+                {"url": "https://example.com/docs", "max_chars": 20000},
+                {"url": "https://example.com/docs#part2"},
+            )
+            for idx, args in enumerate(web_variants, start=1):
+                dec, sec_web = evaluate_decision(
+                    "web_fetch", f"w-{idx}", args, tools, policy, sec_web
+                )
+                self.assertEqual(sec_web.consecutive_repeats, idx)
+                if idx == 3:
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "loop_guard")
+
+    def test_workspace_file_tool_factories_bind_workspace_root_for_default_policy(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            file_tools = (
+                read_tool(ws),
+                write_tool(ws),
+                edit_tool(ws),
+                find_files_tool(ws),
+                search_files_tool(ws),
+                delete_file_tool(ws),
+            )
+            for tool in file_tools:
+                self.assertEqual(tool.workspace, ws, msg=tool.definition.name)
+            policy = default_permission_policy(file_tools)
+            self.assertEqual(policy.workspace_root, ws)
+            self.assertIn("workspace_read", policy.enabled_domains)
+            self.assertIn("workspace_write", policy.enabled_domains)

@@ -38,6 +38,7 @@ type SpanOperation = Literal[
     "memory_flush",
     "memory_consolidation",
     "chat",
+    "tool_approval",
     "execute_tool",
     "persistence",
 ]

@@ -5,15 +5,23 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from ..session import EvalCase
-from . import context, memory, role, tool_loop
+from . import context, memory, role, tool_loop, tools
 
-SUITE_NAMES: tuple[str, ...] = ("memory", "role", "tool-loop", "context", "all")
+SUITE_NAMES: tuple[str, ...] = (
+    "memory",
+    "role",
+    "tool-loop",
+    "context",
+    "tools",
+    "all",
+)
 
 SUITE_VERSIONS: dict[str, str] = {
     memory.SUITE_NAME: memory.SUITE_VERSION,
     role.SUITE_NAME: role.SUITE_VERSION,
     tool_loop.SUITE_NAME: tool_loop.SUITE_VERSION,
     context.SUITE_NAME: context.SUITE_VERSION,
+    tools.SUITE_NAME: tools.SUITE_VERSION,
 }
 
 _SUITE_MAP: dict[str, tuple[EvalCase, ...]] = {
@@ -21,6 +29,7 @@ _SUITE_MAP: dict[str, tuple[EvalCase, ...]] = {
     role.SUITE_NAME: role.CASES,
     tool_loop.SUITE_NAME: tool_loop.CASES,
     context.SUITE_NAME: context.CASES,
+    tools.SUITE_NAME: tools.CASES,
 }
 
 
@@ -34,6 +43,7 @@ def get_cases(
             *role.CASES,
             *tool_loop.CASES,
             *context.CASES,
+            *tools.CASES,
         )
     elif suite in _SUITE_MAP:
         selected = _SUITE_MAP[suite]
