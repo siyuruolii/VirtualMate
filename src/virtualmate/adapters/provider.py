@@ -32,14 +32,14 @@ class InlineUserNotice:
 
 @dataclass(frozen=True)
 class ModelInput:
-    """向模型适配器提供系统指令、历史、可选压缩摘要、按需召回记忆、人设过渡提示、输出上限与工具声明。"""
+    """向模型适配器提供系统指令、历史、可选压缩摘要、按需召回记忆、内联用户提醒、输出上限与工具声明。"""
 
     instructions: str
     messages: tuple[Message, ...]
     tools: tuple[ToolDefinition, ...] = ()
     compaction_summary: str | None = None
     recalled_memories: str | None = None
-    persona_update: InlineUserNotice | None = None
+    inline_notices: tuple[InlineUserNotice, ...] = ()
     max_output_tokens: int | None = None
 
 

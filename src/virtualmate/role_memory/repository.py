@@ -192,6 +192,15 @@ class RoleMemories:
         ).fetchall()
         return [row_to_memory(row) for row in rows]
 
+    def get_for_role(self, role_id: str, memory_id: str) -> RoleMemory | None:
+        """按角色与记忆标识精确查询单条记忆（含已归档），不存在或不属于该角色时返回 None。"""
+        normalized_id = normalize_id(memory_id)
+        row = self.connection.execute(
+            f"SELECT {MEMORY_SELECT_COLUMNS} FROM role_memories WHERE id = ? AND role_id = ?",
+            (normalized_id, role_id),
+        ).fetchone()
+        return row_to_memory(row) if row is not None else None
+
     def update(
         self,
         role_id: str,

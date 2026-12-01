@@ -20,6 +20,7 @@ from virtualmate.agent import (
     Model,
     run_memory_consolidation,
 )
+from virtualmate.conversations import Conversations, MemoryUpdateAction
 from virtualmate.role_memory import (
     ConsolidationArchiveOp,
     ConsolidationMergeOp,
@@ -154,6 +155,7 @@ class RoleMemoryLifecycle:
         memories: RoleMemories,
         runs: RoleRunGuard,
         *,
+        conversations: Conversations | None = None,
         model: Model | None = None,
         on_run_started: Callable[[str, str], None] | None = None,
         on_run_finished: Callable[[str, str], None] | None = None,
@@ -161,18 +163,46 @@ class RoleMemoryLifecycle:
         | None = None,
         on_consolidation_trace: Callable[[str, MemoryConsolidationRecorded], object]
         | None = None,
+        on_invalidate_memory_snapshot: Callable[[str], None] | None = None,
     ) -> None:
-        """接收仓储、运行守卫以及可选模型、外部运行登记、轨迹与整理完成通知回调。"""
+        """接收仓储、运行守卫以及可选会话仓储、模型、运行登记、轨迹、整理通知与热窗失效回调。"""
         self.roles = roles
         self.memories = memories
         self.runs = runs
+        self.conversations = conversations
         self.model = model
         self._on_run_started = on_run_started
         self._on_run_finished = on_run_finished
         self._on_consolidation = on_consolidation
         self._on_consolidation_trace = on_consolidation_trace
+        self._on_invalidate_memory_snapshot = on_invalidate_memory_snapshot
         self._active_by_role: dict[str, _ActiveConsolidation] = {}
         self._active_by_run_id: dict[str, _ActiveConsolidation] = {}
+
+    def _record_memory_update(
+        self,
+        role_id: str,
+        *,
+        action: MemoryUpdateAction,
+        memory: RoleMemory,
+    ) -> None:
+        """若已注入会话仓储且角色已有对话消息，则记录非删除类带外记忆变更事件。"""
+        if self.conversations is None:
+            return
+        self.conversations.append_memory_updated_if_has_history(
+            role_id,
+            action=action,
+            memory_id=memory.id,
+            category=memory.category,
+            text=memory.text,
+            pinned=memory.pinned,
+            expires_at=memory.expires_at,
+        )
+
+    def _invalidate_snapshot(self, role_id: str) -> None:
+        """通知聊天协调器立即失效指定角色的内存热窗记忆快照。"""
+        if self._on_invalidate_memory_snapshot is not None:
+            self._on_invalidate_memory_snapshot(role_id)
 
     def has_active_consolidation(self, role_id: str) -> bool:
         """判断指定角色当前是否存在尚未结束的记忆整理任务。"""
@@ -222,9 +252,9 @@ class RoleMemoryLifecycle:
         expires_at: str | None = None,
         ttl_days: int | None = None,
     ) -> RoleMemory:
-        """在角色空闲时校验并新增一条记忆。"""
+        """在角色空闲时校验并新增一条记忆，并在已有历史对话时记录带外新增提醒。"""
         self._require_idle(role_id)
-        return self.memories.add(
+        created = self.memories.add(
             role_id,
             text,
             category=category,
@@ -233,6 +263,8 @@ class RoleMemoryLifecycle:
             expires_at=expires_at,
             ttl_days=ttl_days,
         )
+        self._record_memory_update(role_id, action="added", memory=created)
+        return created
 
     def update(
         self,
@@ -246,7 +278,7 @@ class RoleMemoryLifecycle:
         expires_at: str | None | object = _UNSET,
         ttl_days: int | None | object = _UNSET,
     ) -> RoleMemory:
-        """在角色空闲时更新指定记忆的文本、分类、关键词、置顶与过期日期。"""
+        """在角色空闲时更新指定记忆的文本、分类、关键词、置顶与过期日期；活跃记忆提示词可见字段变化时记录带外 memory_updated。"""
         self._require_idle(role_id)
         if (
             expires_at is not _UNSET
@@ -261,8 +293,9 @@ class RoleMemoryLifecycle:
         ):
             raise ValueError("ttl_days 必须为整数或 None。")
 
+        before = self.memories.get_for_role(role_id, memory_id)
         if expires_at is _UNSET and ttl_days is _UNSET:
-            return self.memories.update(
+            updated = self.memories.update(
                 role_id,
                 memory_id,
                 text,
@@ -270,8 +303,8 @@ class RoleMemoryLifecycle:
                 keywords=keywords,
                 pinned=pinned,
             )
-        if expires_at is not _UNSET and ttl_days is not _UNSET:
-            return self.memories.update(
+        elif expires_at is not _UNSET and ttl_days is not _UNSET:
+            updated = self.memories.update(
                 role_id,
                 memory_id,
                 text,
@@ -281,8 +314,8 @@ class RoleMemoryLifecycle:
                 expires_at=expires_at,
                 ttl_days=ttl_days,
             )
-        if expires_at is not _UNSET:
-            return self.memories.update(
+        elif expires_at is not _UNSET:
+            updated = self.memories.update(
                 role_id,
                 memory_id,
                 text,
@@ -291,35 +324,84 @@ class RoleMemoryLifecycle:
                 pinned=pinned,
                 expires_at=expires_at,
             )
-        return self.memories.update(
-            role_id,
-            memory_id,
-            text,
-            category=category,
-            keywords=keywords,
-            pinned=pinned,
-            ttl_days=ttl_days,
-        )
+        else:
+            updated = self.memories.update(
+                role_id,
+                memory_id,
+                text,
+                category=category,
+                keywords=keywords,
+                pinned=pinned,
+                ttl_days=ttl_days,
+            )
+        if (
+            before is not None
+            and before.status == "active"
+            and (
+                before.category,
+                before.text,
+                before.pinned,
+                before.expires_at,
+            )
+            != (
+                updated.category,
+                updated.text,
+                updated.pinned,
+                updated.expires_at,
+            )
+        ):
+            self._record_memory_update(role_id, action="updated", memory=updated)
+        return updated
 
     def set_pinned(self, role_id: str, memory_id: str, pinned: bool) -> RoleMemory:
-        """在角色空闲时切换指定记忆的置顶标记。"""
+        """在角色空闲时切换指定记忆的置顶标记，活跃记忆状态变化时记录带外置顶提醒。"""
         self._require_idle(role_id)
-        return self.memories.set_pinned(role_id, memory_id, pinned)
+        before = self.memories.get_for_role(role_id, memory_id)
+        updated = self.memories.set_pinned(role_id, memory_id, pinned)
+        if (
+            before is not None
+            and before.status == "active"
+            and before.pinned != updated.pinned
+        ):
+            self._record_memory_update(
+                role_id,
+                action="pinned" if updated.pinned else "unpinned",
+                memory=updated,
+            )
+        return updated
 
     def archive(self, role_id: str, memory_id: str) -> RoleMemory:
-        """在角色空闲时将指定活跃记忆温和转入已归档。"""
+        """在角色空闲时将指定活跃记忆温和转入已归档并记录带外归档提醒。"""
         self._require_idle(role_id)
-        return self.memories.archive(role_id, memory_id)
+        archived = self.memories.archive(role_id, memory_id)
+        self._record_memory_update(role_id, action="archived", memory=archived)
+        return archived
 
     def restore(self, role_id: str, memory_id: str) -> RoleMemory:
-        """在角色空闲时恢复已归档记忆并清理过期截止日期。"""
+        """在角色空闲时恢复已归档记忆并清理过期截止日期，必要时记录带外恢复提醒。"""
         self._require_idle(role_id)
-        return self.memories.restore(role_id, memory_id)
+        before = self.memories.get_for_role(role_id, memory_id)
+        restored = self.memories.restore(role_id, memory_id)
+        if before is None or before.status != "active":
+            self._record_memory_update(role_id, action="restored", memory=restored)
+        return restored
 
     def delete(self, role_id: str, memory_id: str) -> None:
-        """在角色空闲时物理删除指定记忆。"""
+        """在角色空闲时物理删除指定记忆、擦除历史提醒原文并立即失效热窗记忆快照。"""
         self._require_idle(role_id)
+        existing = self.memories.get_for_role(role_id, memory_id)
+        was_active = existing.status == "active" if existing is not None else True
+        canonical_id = existing.id if existing is not None else memory_id
         self.memories.delete(role_id, memory_id)
+        try:
+            if self.conversations is not None:
+                self.conversations.record_memory_deleted_if_has_history(
+                    role_id,
+                    memory_id=canonical_id,
+                    was_active=was_active,
+                )
+        finally:
+            self._invalidate_snapshot(role_id)
 
     def start_consolidation(self, role_id: str) -> str:
         """校验模型与空闲状态后非阻塞启动异步记忆整理任务，立即返回 run_id。"""
@@ -452,6 +534,9 @@ class RoleMemoryLifecycle:
                     self._on_run_finished(role_id, run_id)
                 except Exception:
                     pass
+
+        if memories_changed:
+            self._invalidate_snapshot(role_id)
 
         if self._on_consolidation_trace is not None:
             try:

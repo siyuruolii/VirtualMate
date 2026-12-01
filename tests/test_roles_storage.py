@@ -13,6 +13,7 @@ from virtualmate.conversations import (
     CompactionEntryTrigger,
     ConversationEntry,
     Conversations,
+    MemoryUpdatedEntry,
     MessageEntry,
     PersonaUpdatedEntry,
     ToolResultPrunedEntry,
@@ -954,3 +955,188 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 )
                 with self.assertRaises(ValueError):
                     reopened_conv.timeline_for_role(role.id)
+
+    def test_memory_updated_entry_roundtrip_scrubbing_isolation_and_get_for_role(
+        self,
+    ) -> None:
+        """验证 MemoryUpdatedEntry 仅在有历史消息时写入、物理删除单事务擦除旧原文、隔离展示/检索及 get_for_role。"""
+        entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "virtualmate.sqlite3"
+            with closing(connect(db_path)) as conn:
+                roles = Roles(conn)
+                conversations = Conversations(conn)
+                memories = RoleMemories(conn)
+                role = roles.create("小岚", "温和务实")
+                other_role = roles.create("阿衡", "冷静")
+
+                m1 = memories.add(role.id, "敏感偏好内容：忌辣", category="preference")
+                m2 = memories.add(
+                    role.id, "保留偏好内容：喜欢乌龙茶", category="preference"
+                )
+                self.assertEqual(memories.get_for_role(role.id, m1.id), m1)
+                self.assertEqual(memories.get_for_role(role.id, f"#{m1.id}"), m1)
+                self.assertIsNone(memories.get_for_role(other_role.id, m1.id))
+                self.assertIsNone(memories.get_for_role(role.id, "m_missing"))
+
+                # 无对话或无 message 时均返回 None
+                self.assertIsNone(
+                    conversations.append_memory_updated_if_has_history(
+                        role.id,
+                        action="added",
+                        memory_id=m1.id,
+                        category="preference",
+                        text=m1.text,
+                        pinned=False,
+                    )
+                )
+                self.assertIsNone(
+                    conversations.record_memory_deleted_if_has_history(
+                        role.id, memory_id=m1.id, was_active=True
+                    )
+                )
+                conv = conversations.for_role(role.id)
+                self.assertIsNone(
+                    conversations.append_memory_updated_if_has_history(
+                        role.id,
+                        action="added",
+                        memory_id=m1.id,
+                        category="preference",
+                        text=m1.text,
+                    )
+                )
+
+                # 模型不变量校验
+                with self.assertRaises(ValidationError):
+                    MemoryUpdatedEntry(
+                        entry_id="e-del",
+                        conversation_id=conv.id,
+                        position=1,
+                        created_at="2026-11-30T00:00:00+00:00",
+                        action="deleted",
+                        memory_id=m1.id,
+                        text="不能带正文",
+                    )
+                with self.assertRaises(ValidationError):
+                    MemoryUpdatedEntry(
+                        entry_id="e-add",
+                        conversation_id=conv.id,
+                        position=1,
+                        created_at="2026-11-30T00:00:00+00:00",
+                        action="added",
+                        memory_id=m1.id,
+                        text="   ",
+                    )
+                with self.assertRaises(ValidationError):
+                    MemoryUpdatedEntry(
+                        entry_id="e-exp",
+                        conversation_id=conv.id,
+                        position=1,
+                        created_at="2026-11-30T00:00:00+00:00",
+                        action="updated",
+                        memory_id=m1.id,
+                        text="正文",
+                        expires_at="  ",
+                    )
+
+                conversations.append(
+                    conv.id,
+                    UserMessage(message_id="u1", content=(TextContent(text="你好"),)),
+                )
+                with self.assertRaises(ValueError):
+                    conversations.append_memory_updated_if_has_history(
+                        role.id,
+                        action="deleted",
+                        memory_id=m1.id,
+                        text="不应允许",
+                    )
+
+                e_add_1 = conversations.append_memory_updated_if_has_history(
+                    role.id,
+                    action="added",
+                    memory_id=m1.id,
+                    category="preference",
+                    text="敏感偏好内容：忌辣",
+                    pinned=False,
+                )
+                e_upd_1 = conversations.append_memory_updated_if_has_history(
+                    role.id,
+                    action="updated",
+                    memory_id=m1.id,
+                    category="preference",
+                    text="敏感偏好更新：完全不吃辣椒",
+                    pinned=True,
+                )
+                e_add_2 = conversations.append_memory_updated_if_has_history(
+                    role.id,
+                    action="added",
+                    memory_id=m2.id,
+                    category="preference",
+                    text="保留偏好内容：喜欢乌龙茶",
+                    pinned=False,
+                )
+                assert (
+                    e_add_1 is not None and e_upd_1 is not None and e_add_2 is not None
+                )
+                self.assertEqual(e_add_1.type, "memory_updated")
+
+                # entries_for_role 与 search_history_for_role 完全隔离
+                self.assertEqual(
+                    [
+                        e.message.message_id
+                        for e in conversations.entries_for_role(role.id)
+                    ],
+                    ["u1"],
+                )
+                self.assertEqual(
+                    conversations.search_history_for_role(role.id, "忌辣"), []
+                )
+
+                # 单事务物理删除：擦除 m1 的历史 memory_updated 原文，保留 m2，并追加零正文 deleted 记录
+                deleted_entry = conversations.record_memory_deleted_if_has_history(
+                    role.id, memory_id=m1.id, was_active=True
+                )
+                assert deleted_entry is not None
+                self.assertEqual(deleted_entry.action, "deleted")
+                self.assertEqual(deleted_entry.memory_id, m1.id)
+                self.assertIsNone(deleted_entry.category)
+                self.assertIsNone(deleted_entry.text)
+                self.assertIsNone(deleted_entry.pinned)
+                self.assertIsNone(deleted_entry.expires_at)
+
+                # 已归档且无历史提醒的记忆删除不追加多余 deleted 记录
+                m3 = memories.add(role.id, "直接归档的旧条目")
+                memories.archive(role.id, m3.id)
+                self.assertIsNotNone(memories.get_for_role(role.id, m3.id))
+                self.assertIsNone(
+                    conversations.record_memory_deleted_if_has_history(
+                        role.id, memory_id=m3.id, was_active=False
+                    )
+                )
+
+            with closing(connect(db_path)) as reopened:
+                reopened_conv = Conversations(reopened)
+                timeline = reopened_conv.timeline_for_role(role.id)
+                self.assertEqual(
+                    [e.type for e in timeline],
+                    ["message", "memory_updated", "memory_updated"],
+                )
+                memory_events = [
+                    e for e in timeline if isinstance(e, MemoryUpdatedEntry)
+                ]
+                self.assertEqual([e.memory_id for e in memory_events], [m2.id, m1.id])
+                self.assertEqual(memory_events[1], deleted_entry)
+                self.assertEqual(
+                    entry_adapter.validate_json(memory_events[1].model_dump_json()),
+                    memory_events[1],
+                )
+                raw_payloads = [
+                    str(row["payload"])
+                    for row in reopened.execute(
+                        "SELECT payload FROM conversation_entries WHERE conversation_id = ?",
+                        (conv.id,),
+                    ).fetchall()
+                ]
+                for payload in raw_payloads:
+                    self.assertNotIn("忌辣", payload)
+                    self.assertNotIn("完全不吃辣椒", payload)

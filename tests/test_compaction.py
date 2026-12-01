@@ -16,7 +16,7 @@ from virtualmate.adapters._provider_events import (
     ProviderTextDeltaEvent,
     ProviderToolCallEvent,
 )
-from virtualmate.adapters.provider import ModelInput, ToolDefinition
+from virtualmate.adapters.provider import InlineUserNotice, ModelInput, ToolDefinition
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     COMPACTION_INITIAL_SYSTEM_PROMPT,
@@ -977,6 +977,93 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
         root_span = trace.spans[0]
         self.assertEqual(root_span.operation, "invoke_agent")
         self.assertEqual(root_span.context_budget, chat_spans[1].context_budget)
+
+    async def test_fallback_truncation_refreshes_instructions_and_failed_overflow_does_not(
+        self,
+    ) -> None:
+        refresh_calls = 0
+
+        def refresh_instructions() -> str:
+            nonlocal refresh_calls
+            refresh_calls += 1
+            return "刷新后的系统指令（含新记忆）"
+
+        class ErrorSummaryModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderErrorEvent(error_kind="provider_error")
+
+        messages = (
+            _user("u-1", "甲" * 160),
+            _assistant("a-1", "乙" * 160),
+            _user("u-2", "丙" * 160),
+            _assistant("a-2", "丁" * 160),
+            _user("u-3", "戊" * 160),
+        )
+        dropped_notice = InlineUserNotice(
+            target_message_id="u-1", content="<memory_update>将被截断</memory_update>"
+        )
+        kept_tail_notice = InlineUserNotice(
+            target_message_id="u-3", content="<memory_update>保留区</memory_update>"
+        )
+
+        # 1) 主动压缩失败触发 fallback_truncated：调用 on_refresh_instructions 并仅保留 kept[1:] 提醒
+        governor_fallback = ContextGovernor(
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=1,
+                keep_recent_tokens=1,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=1,
+            ),
+            on_refresh_instructions=refresh_instructions,
+        )
+        init = governor_fallback.prepare_initial_context(
+            "初始系统指令",
+            messages,
+            inline_notices=(dropped_notice, kept_tail_notice),
+        )
+        fallback_step = await governor_fallback.compact_before_round(
+            init.context,
+            model=ErrorSummaryModel(),
+            stop=asyncio.Event(),
+            round_number=None,
+        )
+        self.assertEqual(fallback_step.event_status, "fallback")
+        self.assertEqual(refresh_calls, 1)
+        self.assertEqual(
+            fallback_step.request.instructions, "刷新后的系统指令（含新记忆）"
+        )
+        self.assertEqual(fallback_step.request.inline_notices, (kept_tail_notice,))
+
+        # 2) overflow 应急压缩失败：保持 instructions 与 inline_notices 原样不动
+        refresh_calls = 0
+        governor_overflow = ContextGovernor(
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=50_000,
+                keep_recent_tokens=1,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=1,
+            ),
+            on_refresh_instructions=refresh_instructions,
+        )
+        init_ov = governor_overflow.prepare_initial_context(
+            "初始系统指令",
+            messages,
+            inline_notices=(dropped_notice, kept_tail_notice),
+        )
+        overflow_step = await governor_overflow.recover_overflow(
+            init_ov.context,
+            model=ErrorSummaryModel(),
+            stop=asyncio.Event(),
+            round_number=1,
+        )
+        self.assertEqual(overflow_step.event_status, "error")
+        self.assertEqual(refresh_calls, 0)
+        self.assertEqual(overflow_step.request.instructions, "初始系统指令")
+        self.assertEqual(
+            overflow_step.request.inline_notices, (dropped_notice, kept_tail_notice)
+        )
 
 
 if __name__ == "__main__":

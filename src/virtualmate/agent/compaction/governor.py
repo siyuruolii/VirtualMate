@@ -52,16 +52,18 @@ _OVERFLOW_COMPACTION_FAILED_ERROR = (
 )
 
 
-def _retain_persona_update(
+def _retain_inline_notices(
     request: ModelInput, kept: Sequence[Message]
-) -> InlineUserNotice | None:
-    """仅当人设过渡提示锚定的 UserMessage 位于 kept[1:]（即仍有编辑前消息保留）时才继续保留该提示。"""
-    if request.persona_update is None:
-        return None
-    target_id = request.persona_update.target_message_id
-    if any(msg.message_id == target_id for msg in kept[1:]):
-        return request.persona_update
-    return None
+) -> tuple[InlineUserNotice, ...]:
+    """仅当内联提醒锚定的 UserMessage 位于 kept[1:]（仍有变更前消息保留）时才继续保留。"""
+    if not request.inline_notices:
+        return ()
+    retained_target_ids = {msg.message_id for msg in kept[1:]}
+    return tuple(
+        notice
+        for notice in request.inline_notices
+        if notice.target_message_id in retained_target_ids
+    )
 
 
 class ContextGovernor:
@@ -81,6 +83,7 @@ class ContextGovernor:
         on_compaction_recorded: Callable[[CompactionAttempt], None] | None = None,
         on_budget_updated: Callable[[BudgetRebaseSnapshot], None] | None = None,
         before_compaction: BeforeCompactionHook | None = None,
+        on_refresh_instructions: Callable[[], str] | None = None,
     ) -> None:
         """初始化基线摘要状态、已裁剪集合、双层策略、前置钩子与持久化/轨迹回调。"""
         self._already_pruned_ids = already_pruned_ids
@@ -94,6 +97,7 @@ class ContextGovernor:
         self._on_compaction_recorded = on_compaction_recorded
         self._on_budget_updated = on_budget_updated
         self._before_compaction = before_compaction
+        self._on_refresh_instructions = on_refresh_instructions
 
         self._summary_section: str | None = None
         self._summary_token_units = 0
@@ -116,6 +120,32 @@ class ContextGovernor:
     def _effective_base_token_units(self) -> int:
         """返回包含系统指令、工具声明与当前活跃摘要段的基准 token 单位数。"""
         return self._effective_prompt_base_units() + self._summary_token_units
+
+    def _refresh_after_context_shift(
+        self, request: ModelInput, kept: Sequence[Message]
+    ) -> tuple[str, tuple[InlineUserNotice, ...]]:
+        """在压缩切分或尾部截断后清理失效内联提醒、可选重建系统指令并按精确差值更新基线单位数。"""
+        retained_notices = _retain_inline_notices(request, kept)
+        next_instructions = (
+            self._on_refresh_instructions()
+            if self._on_refresh_instructions is not None
+            else request.instructions
+        )
+        if self._prompt_base_token_units is not None:
+            old_notice_units = sum(
+                text_token_units(notice.content) for notice in request.inline_notices
+            )
+            new_notice_units = sum(
+                text_token_units(notice.content) for notice in retained_notices
+            )
+            delta_units = (
+                text_token_units(next_instructions)
+                - text_token_units(request.instructions)
+            ) + (new_notice_units - old_notice_units)
+            self._prompt_base_token_units = max(
+                0, self._prompt_base_token_units + delta_units
+            )
+        return next_instructions, retained_notices
 
     def _estimate_request_tokens(
         self, messages: Sequence[Message], *, summary_units: int
@@ -279,11 +309,14 @@ class ContextGovernor:
         normalized_messages: Sequence[Message],
         *,
         recalled_memories: str | None = None,
-        persona_update: InlineUserNotice | None = None,
+        inline_notices: Sequence[InlineUserNotice] = (),
     ) -> InitialContextResult:
-        """包装既有摘要与按需召回记忆，并执行轮前 Layer 1 历史裁剪。"""
+        """包装既有摘要、内联提醒与按需召回记忆，并执行轮前 Layer 1 历史裁剪。"""
+        notices_tuple = tuple(inline_notices)
         if self._prompt_base_token_units is None:
-            self._prompt_base_token_units = text_token_units(instructions)
+            self._prompt_base_token_units = text_token_units(instructions) + sum(
+                text_token_units(notice.content) for notice in notices_tuple
+            )
 
         if self._active_state is not None:
             summary_section = format_compaction_summary_section(
@@ -330,7 +363,7 @@ class ContextGovernor:
             messages=pruned.messages,
             compaction_summary=self._summary_section,
             recalled_memories=recalled_memories,
-            persona_update=persona_update,
+            inline_notices=notices_tuple,
         )
         total_units = effective_base_units + sum(
             estimate_message_token_units(msg) for msg in pruned.messages
@@ -747,14 +780,32 @@ class ContextGovernor:
         self._summary_token_units = summary_result.summary_token_units
         self._usage_anchor_min_index = len(kept)
 
-        final_attempt = replace(base_attempt, compaction_entry_id=persisted_entry_id)
+        next_instructions, retained_notices = self._refresh_after_context_shift(
+            request, kept
+        )
+        after_tokens = self._estimate_request_tokens(
+            kept, summary_units=summary_result.summary_token_units
+        )
+        total_units = (
+            self._effective_prompt_base_units()
+            + summary_result.summary_token_units
+            + sum(estimate_message_token_units(msg) for msg in kept)
+        )
+
+        final_attempt = replace(
+            base_attempt,
+            compaction_entry_id=persisted_entry_id,
+            after_estimated_tokens=after_tokens,
+            base_token_units=total_units,
+        )
         self._record_attempt(final_attempt)
         return CompactionStepResult(
             request=replace(
                 request,
+                instructions=next_instructions,
                 messages=kept,
                 compaction_summary=summary_result.summary_section,
-                persona_update=_retain_persona_update(request, kept),
+                inline_notices=retained_notices,
             ),
             event_status="ok",
             attempt=final_attempt,
@@ -826,6 +877,9 @@ class ContextGovernor:
         self._usage_anchor_min_index = len(kept)
         self._dropped_message_count += dropped_count
         self._refresh_pruned_stats(kept)
+        next_instructions, retained_notices = self._refresh_after_context_shift(
+            request, kept
+        )
         after_tokens = self._estimate_request_tokens(
             kept, summary_units=self._summary_token_units
         )
@@ -873,8 +927,9 @@ class ContextGovernor:
         return CompactionStepResult(
             request=replace(
                 request,
+                instructions=next_instructions,
                 messages=kept,
-                persona_update=_retain_persona_update(request, kept),
+                inline_notices=retained_notices,
             ),
             event_status="fallback",
             warning=warning,

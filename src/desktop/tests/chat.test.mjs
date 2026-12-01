@@ -159,18 +159,24 @@ test(
       await page.getByLabel("消息", { exact: true }).fill("今天有点累");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
-        .getByText("温和而务实 · 已收到 1 条消息。", { exact: false })
+        .locator(".message.assistant")
+        .filter({ hasText: "温和而务实" })
+        .filter({ hasText: "已收到 1 条消息。" })
         .waitFor();
       await page.getByLabel("消息", { exact: true }).fill("然后呢");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
-        .getByText("温和而务实 · 已收到 3 条消息。", { exact: false })
+        .locator(".message.assistant")
+        .filter({ hasText: "温和而务实" })
+        .filter({ hasText: "已收到 3 条消息。" })
         .waitFor();
       await application.close();
       application = await launch();
       page = await application.firstWindow();
       await page
-        .getByText("温和而务实 · 已收到 3 条消息。", { exact: false })
+        .locator(".message.assistant")
+        .filter({ hasText: "温和而务实" })
+        .filter({ hasText: "已收到 3 条消息。" })
         .waitFor();
       assert.equal(
         await page.getByRole("button", { name: "新对话", exact: true }).count(),
@@ -179,7 +185,9 @@ test(
       await page.getByLabel("消息", { exact: true }).fill("你好");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
-        .getByText("温和而务实 · 已收到 5 条消息。", { exact: false })
+        .locator(".message.assistant")
+        .filter({ hasText: "温和而务实" })
+        .filter({ hasText: "已收到 5 条消息。" })
         .waitFor();
       assert.deepEqual(
         await page.locator(".message.user p").allTextContents(),
@@ -196,7 +204,9 @@ test(
       await page.getByLabel("消息", { exact: true }).fill("第一次见面");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page
-        .getByText("直率而简洁 · 已收到 1 条消息。", { exact: false })
+        .locator(".message.assistant")
+        .filter({ hasText: "直率而简洁" })
+        .filter({ hasText: "已收到 1 条消息。" })
         .waitFor();
       await page
         .getByRole("navigation", { name: "角色" })
@@ -204,7 +214,9 @@ test(
         .filter({ hasText: "小岚" })
         .click();
       await page
-        .getByText("温和而务实 · 已收到 3 条消息。", { exact: false })
+        .locator(".message.assistant")
+        .filter({ hasText: "温和而务实" })
+        .filter({ hasText: "已收到 3 条消息。" })
         .waitFor();
       await application.close();
       environment.VIRTUALMATE_MODEL_MODE = "fixture-error";

@@ -10,6 +10,7 @@ from virtualmate.agent import CompactionState
 from virtualmate.conversations import (
     CompactionEntry,
     ConversationEntry,
+    MemoryUpdatedEntry,
     MessageEntry,
     PersonaChangedField,
     PersonaUpdatedEntry,
@@ -43,8 +44,16 @@ class _TimelinePersonaUpdate:
 
 
 @dataclass(frozen=True)
+class _TimelineMemoryUpdateGroup:
+    """汇总锚定到同一目标用户消息的一组活跃窗口记忆变更记录。"""
+
+    entries: tuple[MemoryUpdatedEntry, ...]
+    target_message_id: str | None = None
+
+
+@dataclass(frozen=True)
 class _RuntimeTimelineProjection:
-    """从完整会话时间线投影出的运行时活跃历史、裁剪集合、摘要状态、人设过渡与用量锚点可用性。"""
+    """从完整会话时间线投影出的运行时活跃历史、裁剪集合、摘要状态、过渡提醒与用量锚点可用性。"""
 
     full_history: tuple[Message, ...]
     active_history: tuple[Message, ...]
@@ -52,6 +61,7 @@ class _RuntimeTimelineProjection:
     allow_usage_anchor: bool
     initial_compaction: CompactionState | None = None
     persona_update: _TimelinePersonaUpdate | None = None
+    memory_updates: tuple[_TimelineMemoryUpdateGroup, ...] = ()
 
 
 def _project_runtime_timeline(
@@ -118,7 +128,13 @@ def _project_runtime_timeline(
             entry.position
             for entry in timeline
             if isinstance(
-                entry, (ToolResultPrunedEntry, CompactionEntry, PersonaUpdatedEntry)
+                entry,
+                (
+                    ToolResultPrunedEntry,
+                    CompactionEntry,
+                    PersonaUpdatedEntry,
+                    MemoryUpdatedEntry,
+                ),
             )
         ),
         default=0,
@@ -133,6 +149,7 @@ def _project_runtime_timeline(
 
     first_active_pos = active_entries[0].position if active_entries else None
     persona_update: _TimelinePersonaUpdate | None = None
+    memory_updates: tuple[_TimelineMemoryUpdateGroup, ...] = ()
     if first_active_pos is not None:
         active_persona_entries = [
             entry
@@ -179,6 +196,50 @@ def _project_runtime_timeline(
                 ),
             )
 
+        active_memory_entries = sorted(
+            (
+                entry
+                for entry in timeline
+                if isinstance(entry, MemoryUpdatedEntry)
+                and entry.position > first_active_pos
+            ),
+            key=lambda entry: entry.position,
+        )
+        if active_memory_entries:
+            grouped_memory_entries: dict[str | None, list[MemoryUpdatedEntry]] = {}
+            for mem_entry in active_memory_entries:
+                first_user_after = next(
+                    (
+                        msg_entry
+                        for msg_entry in active_entries
+                        if msg_entry.position > mem_entry.position
+                        and isinstance(msg_entry.message, UserMessage)
+                    ),
+                    None,
+                )
+                target_id = (
+                    first_user_after.message.message_id
+                    if first_user_after is not None
+                    else None
+                )
+                grouped_memory_entries.setdefault(target_id, []).append(mem_entry)
+            ordered_groups: list[_TimelineMemoryUpdateGroup] = [
+                _TimelineMemoryUpdateGroup(
+                    entries=tuple(group_entries),
+                    target_message_id=target_id,
+                )
+                for target_id, group_entries in grouped_memory_entries.items()
+                if target_id is not None
+            ]
+            if None in grouped_memory_entries:
+                ordered_groups.append(
+                    _TimelineMemoryUpdateGroup(
+                        entries=tuple(grouped_memory_entries[None]),
+                        target_message_id=None,
+                    )
+                )
+            memory_updates = tuple(ordered_groups)
+
     return _RuntimeTimelineProjection(
         full_history=full_history,
         active_history=active_history,
@@ -186,6 +247,7 @@ def _project_runtime_timeline(
         allow_usage_anchor=allow_usage_anchor,
         initial_compaction=initial_compaction,
         persona_update=persona_update,
+        memory_updates=memory_updates,
     )
 
 

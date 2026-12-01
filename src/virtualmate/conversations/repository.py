@@ -18,6 +18,9 @@ from .entry import (
     CompactionEntryTrigger,
     ConversationEntry,
     HistorySearchHit,
+    MemoryUpdateAction,
+    MemoryUpdateCategory,
+    MemoryUpdatedEntry,
     MessageEntry,
     PersonaChangedField,
     PersonaUpdatedEntry,
@@ -40,6 +43,9 @@ _COMPACTION_PAYLOAD_KEYS = frozenset(
     }
 )
 _PERSONA_UPDATED_PAYLOAD_KEYS = frozenset({"changed_fields", "name", "relationship"})
+_MEMORY_UPDATED_PAYLOAD_KEYS = frozenset(
+    {"action", "memory_id", "category", "text", "pinned", "expires_at"}
+)
 _PERSONA_FIELD_ORDER: tuple[PersonaChangedField, ...] = (
     "name",
     "soul",
@@ -204,6 +210,80 @@ def _deserialize_persona_updated_entry(row: sqlite3.Row) -> PersonaUpdatedEntry:
     )
 
 
+def _parse_memory_update_action(value: object) -> MemoryUpdateAction:
+    """校验并返回合法的用户记忆面板变更动作枚举值。"""
+    if value == "added":
+        return "added"
+    if value == "updated":
+        return "updated"
+    if value == "archived":
+        return "archived"
+    if value == "restored":
+        return "restored"
+    if value == "pinned":
+        return "pinned"
+    if value == "unpinned":
+        return "unpinned"
+    if value == "deleted":
+        return "deleted"
+    raise ValueError(f"不支持的记忆变更动作：{value!r}。")
+
+
+def _parse_memory_update_category(value: object) -> MemoryUpdateCategory:
+    """校验并返回合法的记忆分类枚举值。"""
+    if value == "preference":
+        return "preference"
+    if value == "profile":
+        return "profile"
+    if value == "relationship":
+        return "relationship"
+    if value == "project":
+        return "project"
+    if value == "note":
+        return "note"
+    raise ValueError(f"不支持的记忆分类：{value!r}。")
+
+
+def _deserialize_memory_updated_entry(row: sqlite3.Row) -> MemoryUpdatedEntry:
+    """校验记忆变更记录载荷并反序列化为 MemoryUpdatedEntry 模型。"""
+    payload = json.loads(row["payload"])
+    if (
+        not isinstance(payload, dict)
+        or set(payload.keys()) != _MEMORY_UPDATED_PAYLOAD_KEYS
+    ):
+        raise ValueError("记忆变更记录载荷格式无效。")
+    action = _parse_memory_update_action(payload["action"])
+    memory_id = payload["memory_id"]
+    raw_category = payload["category"]
+    category = (
+        _parse_memory_update_category(raw_category)
+        if raw_category is not None
+        else None
+    )
+    text = payload["text"]
+    pinned = payload["pinned"]
+    expires_at = payload["expires_at"]
+    if (
+        not isinstance(memory_id, str)
+        or (text is not None and not isinstance(text, str))
+        or (pinned is not None and not isinstance(pinned, bool))
+        or (expires_at is not None and not isinstance(expires_at, str))
+    ):
+        raise ValueError("记忆变更记录字段类型无效。")
+    return MemoryUpdatedEntry(
+        entry_id=row["entry_id"],
+        conversation_id=row["conversation_id"],
+        position=row["position"],
+        created_at=row["created_at"],
+        action=action,
+        memory_id=memory_id,
+        category=category,
+        text=text,
+        pinned=pinned,
+        expires_at=expires_at,
+    )
+
+
 def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
     """按记录种类将数据库行反序列化为对应的会话记录项模型。"""
     kind = row["kind"]
@@ -237,6 +317,8 @@ def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
         return _deserialize_compaction_entry(row)
     if kind == "persona_updated":
         return _deserialize_persona_updated_entry(row)
+    if kind == "memory_updated":
+        return _deserialize_memory_updated_entry(row)
     raise ValueError(f"不支持的会话记录种类：{kind!r}。")
 
 
@@ -622,4 +704,169 @@ class Conversations:
             changed_fields=ordered_fields,
             name=name,
             relationship=relationship,
+        )
+
+    def append_memory_updated_if_has_history(
+        self,
+        role_id: str,
+        *,
+        action: MemoryUpdateAction,
+        memory_id: str,
+        category: MemoryUpdateCategory | None = None,
+        text: str | None = None,
+        pinned: bool | None = None,
+        expires_at: str | None = None,
+    ) -> MemoryUpdatedEntry | None:
+        """若角色已有对话消息，则写入非删除类用户记忆变更记录并返回；否则返回 None。"""
+        validated_action = _parse_memory_update_action(action)
+        if validated_action == "deleted":
+            raise ValueError("物理删除请调用 record_memory_deleted_if_has_history。")
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise ValueError("记忆标识不能为空。")
+        validated_category = (
+            _parse_memory_update_category(category) if category is not None else None
+        )
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("非删除记忆变更记录必须提供非空白正文。")
+        if pinned is not None and not isinstance(pinned, bool):
+            raise ValueError("置顶标记必须为布尔值或 None。")
+        if expires_at is not None and (
+            not isinstance(expires_at, str) or not expires_at.strip()
+        ):
+            raise ValueError("记忆过期时间不能为空白字符串。")
+
+        entry_id = uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
+        payload = json.dumps(
+            {
+                "action": validated_action,
+                "memory_id": memory_id,
+                "category": validated_category,
+                "text": text,
+                "pinned": pinned,
+                "expires_at": expires_at,
+            },
+            ensure_ascii=False,
+        )
+        with self.connection:
+            conv_row = self.connection.execute(
+                "SELECT id FROM conversations WHERE role_id = ?", (role_id,)
+            ).fetchone()
+            if conv_row is None:
+                return None
+            conversation_id = str(conv_row["id"])
+            has_message = self.connection.execute(
+                """SELECT 1 FROM conversation_entries
+                   WHERE conversation_id = ? AND kind = 'message'
+                   LIMIT 1""",
+                (conversation_id,),
+            ).fetchone()
+            if has_message is None:
+                return None
+            row = self.connection.execute(
+                """INSERT INTO conversation_entries
+                   (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                   SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'memory_updated', ?, NULL, ?
+                   FROM conversation_entries WHERE conversation_id = ?
+                   RETURNING position""",
+                (
+                    entry_id,
+                    conversation_id,
+                    created_at,
+                    payload,
+                    conversation_id,
+                ),
+            ).fetchone()
+        return MemoryUpdatedEntry(
+            entry_id=entry_id,
+            conversation_id=conversation_id,
+            position=row["position"],
+            created_at=created_at,
+            action=validated_action,
+            memory_id=memory_id,
+            category=validated_category,
+            text=text,
+            pinned=pinned,
+            expires_at=expires_at,
+        )
+
+    def record_memory_deleted_if_has_history(
+        self,
+        role_id: str,
+        *,
+        memory_id: str,
+        was_active: bool = True,
+    ) -> MemoryUpdatedEntry | None:
+        """单事务擦除同 memory_id 历史记忆提醒原文，并在存在历史消息且必要时追加零正文删除提醒。"""
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise ValueError("记忆标识不能为空。")
+        if not isinstance(was_active, bool):
+            raise ValueError("was_active 必须为布尔值。")
+
+        entry_id = uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
+        payload = json.dumps(
+            {
+                "action": "deleted",
+                "memory_id": memory_id,
+                "category": None,
+                "text": None,
+                "pinned": None,
+                "expires_at": None,
+            },
+            ensure_ascii=False,
+        )
+        with self.connection:
+            conv_row = self.connection.execute(
+                "SELECT id FROM conversations WHERE role_id = ?", (role_id,)
+            ).fetchone()
+            if conv_row is None:
+                return None
+            conversation_id = str(conv_row["id"])
+            existing_rows = self.connection.execute(
+                """SELECT entry_id, payload
+                   FROM conversation_entries
+                   WHERE conversation_id = ? AND kind = 'memory_updated'""",
+                (conversation_id,),
+            ).fetchall()
+            scrubbed_entry_ids: list[str] = []
+            for existing_row in existing_rows:
+                parsed = json.loads(existing_row["payload"])
+                if isinstance(parsed, dict) and parsed.get("memory_id") == memory_id:
+                    scrubbed_entry_ids.append(str(existing_row["entry_id"]))
+            if scrubbed_entry_ids:
+                placeholders = ", ".join("?" for _ in scrubbed_entry_ids)
+                self.connection.execute(
+                    f"DELETE FROM conversation_entries WHERE entry_id IN ({placeholders})",
+                    tuple(scrubbed_entry_ids),
+                )
+            has_message = self.connection.execute(
+                """SELECT 1 FROM conversation_entries
+                   WHERE conversation_id = ? AND kind = 'message'
+                   LIMIT 1""",
+                (conversation_id,),
+            ).fetchone()
+            if has_message is None or (not was_active and not scrubbed_entry_ids):
+                return None
+            row = self.connection.execute(
+                """INSERT INTO conversation_entries
+                   (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                   SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'memory_updated', ?, NULL, ?
+                   FROM conversation_entries WHERE conversation_id = ?
+                   RETURNING position""",
+                (
+                    entry_id,
+                    conversation_id,
+                    created_at,
+                    payload,
+                    conversation_id,
+                ),
+            ).fetchone()
+        return MemoryUpdatedEntry(
+            entry_id=entry_id,
+            conversation_id=conversation_id,
+            position=row["position"],
+            created_at=created_at,
+            action="deleted",
+            memory_id=memory_id,
         )

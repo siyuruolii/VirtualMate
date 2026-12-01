@@ -43,9 +43,14 @@ from .events import TurnEndEvent as TurnEndEvent
 from .events import TurnStartEvent as TurnStartEvent
 from .harness import run_observed_turn as run_observed_turn
 from .harness import run_turn as run_turn
+from .instructions import MemoryUpdateAction as MemoryUpdateAction
+from .instructions import MemoryUpdateItem as MemoryUpdateItem
 from .instructions import PersonaUpdateField as PersonaUpdateField
 from .instructions import RoleProfile as RoleProfile
 from .instructions import build_instructions as build_instructions
+from .instructions import (
+    format_memory_update_section as format_memory_update_section,
+)
 from .instructions import (
     format_persona_update_section as format_persona_update_section,
 )

@@ -1,11 +1,12 @@
 """协调持续角色聊天，负责活动运行、消息持久化、恢复状态与桌面通知。"""
 
 import asyncio
+import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from time import perf_counter
+from time import monotonic, perf_counter
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -18,6 +19,7 @@ from virtualmate.agent import (
     InlineUserNotice,
     Memory,
     MemoryConsolidationRecorded,
+    MemoryUpdateItem,
     Model,
     PersistenceRecorded,
     RoleProfile,
@@ -30,6 +32,7 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     TraceObserver,
     TraceSink,
+    format_memory_update_section,
     format_persona_update_section,
     memory_tools,
     select_core_memories,
@@ -92,6 +95,15 @@ class ActiveRun:
     task: asyncio.Task[None]
 
 
+@dataclass(frozen=True)
+class _FrozenMemorySnapshot:
+    """缓存单角色热窗内冻结的 Tier 1 核心记忆、静态溢出目录与最近完成时间戳。"""
+
+    core_memories: tuple[Memory, ...]
+    overflow_memories: tuple[Memory, ...]
+    last_used_monotonic: float
+
+
 _TRACE_WRITE_WARNING = "运行轨迹写入失败，请检查数据目录权限。"
 
 type ObserverFactory = Callable[[str, str, RunTrigger], RunObserver]
@@ -114,8 +126,17 @@ class Chat:
         observer_factories: Sequence[ObserverFactory] = (),
         pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
         compaction_policy: CompactionPolicy = CompactionPolicy(),
+        memory_snapshot_ttl_seconds: float = 300.0,
+        clock: Callable[[], float] = monotonic,
     ) -> None:
-        """接收仓储、模型、轨迹写入器、双层治理策略与通知出口，初始化本进程运行状态。"""
+        """接收仓储、模型、轨迹写入器、双层治理策略、热窗快照配置与通知出口，初始化本进程运行状态。"""
+        if (
+            isinstance(memory_snapshot_ttl_seconds, bool)
+            or not isinstance(memory_snapshot_ttl_seconds, (int, float))
+            or math.isnan(memory_snapshot_ttl_seconds)
+            or memory_snapshot_ttl_seconds < 0
+        ):
+            raise ValueError("memory_snapshot_ttl_seconds 必须为非负数值。")
         self.roles = roles
         self.conversations = conversations
         self.memories = memories
@@ -126,9 +147,12 @@ class Chat:
         self.observer_factories = tuple(observer_factories)
         self.pruning_policy = pruning_policy
         self.compaction_policy = compaction_policy
+        self._memory_snapshot_ttl_seconds = float(memory_snapshot_ttl_seconds)
+        self._clock = clock
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
+        self._frozen_memories: dict[str, _FrozenMemorySnapshot] = {}
         self._close_hooks: list[Callable[[], Awaitable[None]]] = []
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
@@ -196,10 +220,40 @@ class Chat:
         trace = hub.finalize(fact.outcome, error_type=fact.error_type)
         return self.record(trace)
 
+    def invalidate_memory_snapshot(self, role_id: str) -> None:
+        """立即失效指定角色的热窗记忆快照，确保下次运行或刷新重读数据库最新记忆。"""
+        self._frozen_memories.pop(role_id, None)
+
+    def _load_sliced_memories(
+        self, role_id: str
+    ) -> tuple[tuple[Memory, ...], tuple[Memory, ...], int]:
+        """从数据库读取角色全部活跃记忆并按 Tier 1 预算切出核心区与静态溢出区。"""
+        all_active_role_memories = self.memories.list_for_role(role_id, status="active")
+        all_agent_memories = tuple(
+            _to_agent_memory(memory) for memory in all_active_role_memories
+        )
+        core_memories, overflow_memories = select_core_memories(
+            all_agent_memories, CoreMemoryPolicy()
+        )
+        return core_memories, overflow_memories, len(all_agent_memories)
+
+    def refresh_memory_snapshot(
+        self, role_id: str
+    ) -> tuple[tuple[Memory, ...], tuple[Memory, ...]]:
+        """重建并更新指定角色的纯内存 Tier 1 热窗记忆快照，供压缩后当轮立即合拢使用。"""
+        core_memories, overflow_memories, _ = self._load_sliced_memories(role_id)
+        self._frozen_memories[role_id] = _FrozenMemorySnapshot(
+            core_memories=core_memories,
+            overflow_memories=overflow_memories,
+            last_used_monotonic=self._clock(),
+        )
+        return core_memories, overflow_memories
+
     def clear_role_state(self, role_id: str) -> None:
-        """清理已删除角色在当前进程内缓存的恢复状态与外部运行标记。"""
+        """清理已删除角色在当前进程内缓存的恢复状态、热窗记忆快照与外部运行标记。"""
         self.recovery.pop(role_id, None)
         self.external_runs.pop(role_id, None)
+        self._frozen_memories.pop(role_id, None)
 
     def history(self, role_id: str) -> ChatHistory:
         """校验角色并读取有序历史，优先使用当前进程记下的恢复状态。"""
@@ -225,13 +279,29 @@ class Chat:
         timeline = self.conversations.timeline_for_role(role_id)
         projection = _project_runtime_timeline(timeline)
         history = projection.active_history
-        all_active_role_memories = self.memories.list_for_role(role_id, status="active")
-        all_agent_memories = tuple(
-            _to_agent_memory(memory) for memory in all_active_role_memories
+        has_pending_persona_edit = (
+            projection.persona_update is not None
+            and projection.persona_update.target_message_id is None
         )
-        core_memories, overflow_memories = select_core_memories(
-            all_agent_memories, CoreMemoryPolicy()
+        snapshot = self._frozen_memories.get(role_id)
+        hit_frozen_snapshot = (
+            bool(projection.full_history)
+            and snapshot is not None
+            and not has_pending_persona_edit
+            and (self._clock() - snapshot.last_used_monotonic)
+            <= self._memory_snapshot_ttl_seconds
         )
+        if hit_frozen_snapshot:
+            assert snapshot is not None
+            core_memories = snapshot.core_memories
+            overflow_memories = snapshot.overflow_memories
+            active_memory_total = len(
+                self.memories.list_for_role(role_id, status="active")
+            )
+        else:
+            core_memories, overflow_memories, active_memory_total = (
+                self._load_sliced_memories(role_id)
+            )
         available = self.recovery.get(
             role_id,
             recovery_for(
@@ -295,6 +365,13 @@ class Chat:
             )
             raise
 
+        if not hit_frozen_snapshot:
+            self._frozen_memories[role_id] = _FrozenMemorySnapshot(
+                core_memories=core_memories,
+                overflow_memories=overflow_memories,
+                last_used_monotonic=self._clock(),
+            )
+
         hub = _RunObserverHub(
             TraceObserver(
                 run_id,
@@ -320,30 +397,45 @@ class Chat:
             )
 
         recalled_memories: tuple[Memory, ...] = ()
-        if overflow_memories:
+        if overflow_memories or active_memory_total > len(core_memories):
             latest_user = text if text is not None else _latest_user_text(history)
             if latest_user and latest_user.strip():
+                excluded_ids = tuple(
+                    dict.fromkeys(
+                        [
+                            *(memory.id for memory in core_memories),
+                            *(
+                                mem_entry.memory_id
+                                for group in projection.memory_updates
+                                for mem_entry in group.entries
+                            ),
+                        ]
+                    )
+                )
                 recalled_rows = self.memories.recall_overflow(
                     role_id,
                     latest_user,
-                    exclude_ids=tuple(memory.id for memory in core_memories),
+                    exclude_ids=excluded_ids,
                     limit=5,
                 )
                 recalled_memories = tuple(
                     _to_agent_memory(row) for row in recalled_rows
                 )
 
-        persona_update: InlineUserNotice | None = None
+        fallback_target_id: str | None = (
+            user_entry.message.message_id if user_entry is not None else None
+        )
+        if fallback_target_id is None:
+            for message in reversed(history):
+                if isinstance(message, UserMessage):
+                    fallback_target_id = message.message_id
+                    break
+
+        inline_notices_list: list[InlineUserNotice] = []
         if projection.persona_update is not None:
-            target_id = projection.persona_update.target_message_id
-            if target_id is None:
-                if user_entry is not None:
-                    target_id = user_entry.message.message_id
-                else:
-                    for message in reversed(history):
-                        if isinstance(message, UserMessage):
-                            target_id = message.message_id
-                            break
+            target_id = (
+                projection.persona_update.target_message_id or fallback_target_id
+            )
             if target_id is not None:
                 notice_text = format_persona_update_section(
                     changed_fields=projection.persona_update.changed_fields,
@@ -351,9 +443,32 @@ class Chat:
                     relationship=projection.persona_update.relationship,
                 )
                 if notice_text is not None:
-                    persona_update = InlineUserNotice(
-                        target_message_id=target_id, content=notice_text
+                    inline_notices_list.append(
+                        InlineUserNotice(
+                            target_message_id=target_id, content=notice_text
+                        )
                     )
+
+        for group in projection.memory_updates:
+            target_id = group.target_message_id or fallback_target_id
+            if target_id is None:
+                continue
+            items = tuple(
+                MemoryUpdateItem(
+                    memory_id=mem_entry.memory_id,
+                    action=mem_entry.action,
+                    category=mem_entry.category,
+                    text=mem_entry.text,
+                    pinned=bool(mem_entry.pinned),
+                    expires_at=mem_entry.expires_at,
+                )
+                for mem_entry in group.entries
+            )
+            notice_text = format_memory_update_section(items)
+            if notice_text is not None:
+                inline_notices_list.append(
+                    InlineUserNotice(target_message_id=target_id, content=notice_text)
+                )
 
         entry_ids_by_message_id: dict[str, str] = {
             entry.message.message_id: entry.entry_id
@@ -402,8 +517,8 @@ class Chat:
             memories=core_memories,
             overflow_memories=overflow_memories,
             recalled_memories=recalled_memories,
-            persona_update=persona_update,
-            active_memory_total=len(all_agent_memories),
+            inline_notices=tuple(inline_notices_list),
+            active_memory_total=active_memory_total,
             expired_note_count=len(expired_ids),
             memory_store=memory_store,
             today_local=today_local,
@@ -437,10 +552,17 @@ class Chat:
             await asyncio.gather(*(hook() for hook in hooks), return_exceptions=True)
 
     async def drive(self, prepared: _PreparedTurn) -> None:
-        """驱动单次运行执行器，清理活动运行态并推送最终 ChatOutcome。"""
+        """驱动单次运行执行器，刷新成功轮次热窗时钟、清理活动运行态并推送最终 ChatOutcome。"""
         try:
             outcome = await _ChatTurnRunner(self, prepared).run()
             self.recovery[prepared.role_id] = outcome.recovery
+            if outcome.status == "ok" and prepared.role_id in self._frozen_memories:
+                snapshot = self._frozen_memories[prepared.role_id]
+                self._frozen_memories[prepared.role_id] = _FrozenMemorySnapshot(
+                    core_memories=snapshot.core_memories,
+                    overflow_memories=snapshot.overflow_memories,
+                    last_used_monotonic=self._clock(),
+                )
         finally:
             self.active.pop(prepared.role_id, None)
 

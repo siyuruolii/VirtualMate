@@ -81,7 +81,7 @@ def _classify_provider_error(exc: Exception) -> ProviderErrorKind:
 
 
 def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageParam]:
-    """组装协议层消息列表，保持 system 纯净，摘要前置首条 user，人设过渡锚定目标 user，按需召回前置末条 user。"""
+    """组装协议层消息列表，保持 system 纯净，按 summary -> inline_notices -> recalled -> user_text 注入。"""
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": request.instructions}
     ]
@@ -95,11 +95,12 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
         if request.recalled_memories and request.recalled_memories.strip()
         else None
     )
-    persona_update = (
-        request.persona_update
-        if request.persona_update is not None and request.persona_update.content.strip()
-        else None
-    )
+    notices_by_target: dict[str, list[str]] = {}
+    for notice in request.inline_notices:
+        if notice.content and notice.content.strip():
+            notices_by_target.setdefault(notice.target_message_id, []).append(
+                notice.content
+            )
 
     last_user_idx = next(
         (
@@ -127,11 +128,9 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
             prefixes: list[str] = []
             if index == 0 and summary_on_first_user and summary is not None:
                 prefixes.append(summary)
-            if (
-                persona_update is not None
-                and message.message_id == persona_update.target_message_id
-            ):
-                prefixes.append(persona_update.content)
+            target_notices = notices_by_target.get(message.message_id)
+            if target_notices:
+                prefixes.extend(target_notices)
             if index == last_user_idx and recalled is not None:
                 prefixes.append(recalled)
             if prefixes:

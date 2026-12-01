@@ -157,7 +157,8 @@ class DesktopTest(unittest.TestCase):
                 )
             )
             self.assertEqual(restored[2]["message"], reply)
-            self.assertIn("温和地回答 · 已收到 2 条消息", reply["content"][0]["text"])
+            self.assertIn("温和地回答", reply["content"][0]["text"])
+            self.assertIn("已收到 2 条消息。", reply["content"][0]["text"])
             self.assertEqual(
                 reply["usage"],
                 {"input_tokens": 10, "output_tokens": 5, "cached_tokens": None},

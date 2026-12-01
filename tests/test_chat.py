@@ -3,7 +3,7 @@ import base64
 import struct
 import unittest
 from collections.abc import AsyncGenerator
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +20,8 @@ from virtualmate.adapters._provider_events import (
 from virtualmate.adapters.provider import ModelInput, ToolDefinition
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
+    COMPACTION_INITIAL_SYSTEM_PROMPT,
+    COMPACTION_UPDATE_SYSTEM_PROMPT,
     AgentEndEvent,
     AgentEvent,
     ChatPayload,
@@ -47,10 +49,17 @@ from virtualmate.agent.provider_events import (
     AssistantSnapshot,
     TextEndEvent,
 )
-from virtualmate.application import Chat, ChatOutcome, ChatUpdate, RoleLifecycle
+from virtualmate.application import (
+    Chat,
+    ChatOutcome,
+    ChatUpdate,
+    RoleLifecycle,
+    RoleMemoryLifecycle,
+)
 from virtualmate.conversations import (
     CompactionEntry,
     Conversations,
+    MemoryUpdatedEntry,
     PersonaUpdatedEntry,
     ToolResultPrunedEntry,
 )
@@ -1120,8 +1129,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=2240,
-            low_watermark_tokens=1840,
+            high_watermark_tokens=2644,
+            low_watermark_tokens=2244,
             min_result_chars=500,
         )
 
@@ -1543,8 +1552,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             execute=read_log,
         )
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=2040,
-            low_watermark_tokens=1640,
+            high_watermark_tokens=2444,
+            low_watermark_tokens=2044,
             min_result_chars=500,
         )
 
@@ -1591,7 +1600,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderResponseEndEvent(
                             finish_reason="stop",
                             message=AssistantSnapshot(
-                                usage=Usage(input_tokens=2140, output_tokens=20)
+                                usage=Usage(input_tokens=2544, output_tokens=20)
                             ),
                         )
                         return
@@ -1603,7 +1612,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="stop",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=1660, output_tokens=15)
+                            usage=Usage(input_tokens=2064, output_tokens=15)
                         ),
                     )
 
@@ -1709,7 +1718,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderResponseEndEvent(
                             finish_reason="stop",
                             message=AssistantSnapshot(
-                                usage=Usage(input_tokens=2140, output_tokens=20)
+                                usage=Usage(input_tokens=2544, output_tokens=20)
                             ),
                         )
                         return
@@ -1722,7 +1731,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="stop",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=1670, output_tokens=15)
+                            usage=Usage(input_tokens=2074, output_tokens=15)
                         ),
                     )
 
@@ -2365,13 +2374,18 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     min_gain_ratio=0.05,
                 ),
             )
-            lifecycle = RoleLifecycle(roles, chat, conversations=conversations)
+            lifecycle = RoleLifecycle(
+                roles,
+                chat,
+                conversations=conversations,
+                on_persona_updated=chat.invalidate_memory_snapshot,
+            )
             try:
-                # Turn 1: initial chat (long enough so later compaction achieves net token gain) -> no persona_update
+                # Turn 1: initial chat (long enough so later compaction achieves net token gain) -> no inline_notices
                 chat.start(role.id, text="第1轮：你好。" + "详细背景记录。" * 60)
                 async with asyncio.timeout(5):
                     await ended.wait()
-                self.assertIsNone(captured_requests[-1].persona_update)
+                self.assertEqual(captured_requests[-1].inline_notices, ())
 
                 # Editing only summary does NOT emit PersonaUpdatedEntry
                 lifecycle.update(
@@ -2410,19 +2424,20 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(5):
                     await ended.wait()
                 req2 = captured_requests[-1]
-                assert req2.persona_update is not None
+                self.assertEqual(len(req2.inline_notices), 1)
+                notice2 = req2.inline_notices[0]
                 turn2_user_id = req2.messages[2].message_id
-                self.assertEqual(req2.persona_update.target_message_id, turn2_user_id)
+                self.assertEqual(notice2.target_message_id, turn2_user_id)
                 self.assertIn(
                     "角色名称、角色灵魂、与用户的关系与称呼",
-                    req2.persona_update.content,
+                    notice2.content,
                 )
-                self.assertIn("最新角色名称：林夕·搭档", req2.persona_update.content)
+                self.assertIn("最新角色名称：林夕·搭档", notice2.content)
                 self.assertIn(
                     r"最新关系与称呼：搭档，请称呼我为老板<\/persona_update>",
-                    req2.persona_update.content,
+                    notice2.content,
                 )
-                self.assertNotIn("干脆利落的书店搭档", req2.persona_update.content)
+                self.assertNotIn("干脆利落的书店搭档", notice2.content)
 
                 # Turn 3 (no edit): persona_update stays stably anchored on Turn 2's UserMessage
                 ended.clear()
@@ -2430,11 +2445,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(5):
                     await ended.wait()
                 req3 = captured_requests[-1]
-                assert req3.persona_update is not None
-                self.assertEqual(req3.persona_update.target_message_id, turn2_user_id)
-                self.assertEqual(
-                    req3.persona_update.content, req2.persona_update.content
-                )
+                self.assertEqual(len(req3.inline_notices), 1)
+                notice3 = req3.inline_notices[0]
+                self.assertEqual(notice3.target_message_id, turn2_user_id)
+                self.assertEqual(notice3.content, notice2.content)
 
                 # Second edit (clear relationship to None) supersedes Turn 2 anchor
                 lifecycle.update(
@@ -2453,15 +2467,12 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     await ended.wait()
                 self.assertEqual(outcomes[-1].recovery, "retry")
                 req4_fail = captured_requests[-1]
-                assert req4_fail.persona_update is not None
+                self.assertEqual(len(req4_fail.inline_notices), 1)
+                notice4_fail = req4_fail.inline_notices[0]
                 turn4_user_id = req4_fail.messages[-1].message_id
-                self.assertEqual(
-                    req4_fail.persona_update.target_message_id, turn4_user_id
-                )
-                self.assertIn(
-                    "已清除专属关系称呼设定", req4_fail.persona_update.content
-                )
-                self.assertNotIn("老板", req4_fail.persona_update.content)
+                self.assertEqual(notice4_fail.target_message_id, turn4_user_id)
+                self.assertIn("已清除专属关系称呼设定", notice4_fail.content)
+                self.assertNotIn("老板", notice4_fail.content)
 
                 fail_next = False
                 ended.clear()
@@ -2469,12 +2480,12 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(5):
                     await ended.wait()
                 req4_retry = captured_requests[-1]
-                assert req4_retry.persona_update is not None
+                self.assertEqual(len(req4_retry.inline_notices), 1)
                 self.assertEqual(
-                    req4_retry.persona_update.target_message_id, turn4_user_id
+                    req4_retry.inline_notices[0].target_message_id, turn4_user_id
                 )
 
-                # Lower compaction trigger so Turn 5 compacts past Turn 4's edit -> persona_update cleared
+                # Lower compaction trigger so Turn 5 compacts past Turn 4's edit -> inline_notices cleared
                 chat.compaction_policy = CompactionPolicy(
                     trigger_tokens=1,
                     keep_recent_tokens=1,
@@ -2487,7 +2498,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(5):
                     await ended.wait()
                 req5_final = captured_requests[-1]
-                self.assertIsNone(req5_final.persona_update)
+                self.assertEqual(req5_final.inline_notices, ())
                 self.assertTrue(
                     any(
                         isinstance(e, CompactionEntry)
@@ -2495,7 +2506,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     )
                 )
 
-                # Turn 6 after compaction also has persona_update=None
+                # Turn 6 after compaction also has empty inline_notices
                 chat.compaction_policy = CompactionPolicy(
                     trigger_tokens=10_000,
                     keep_recent_tokens=10,
@@ -2507,7 +2518,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 chat.start(role.id, text="第6轮：压缩之后")
                 async with asyncio.timeout(5):
                     await ended.wait()
-                self.assertIsNone(captured_requests[-1].persona_update)
+                self.assertEqual(captured_requests[-1].inline_notices, ())
 
                 # User-visible history still contains only messages
                 history = chat.history(role.id)
@@ -2515,3 +2526,366 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 await chat.close()
                 connection.close()
+
+    async def test_hot_window_memory_snapshot_ttl_invalidation_compaction_refresh_and_memory_updates(
+        self,
+    ) -> None:
+        """验证热窗冻结、滑动 TTL、带外 <memory_update> 锚定、物理删除擦除、整理与压缩刷新。"""
+        self.assertIn("最新系统指令", COMPACTION_INITIAL_SYSTEM_PROMPT)
+        self.assertIn("最新系统指令", COMPACTION_UPDATE_SYSTEM_PROMPT)
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "virtualmate.sqlite3"
+            connection = connect(db_path)
+
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            memories = RoleMemories(connection)
+            role = roles.create("小岚", "温和务实")
+
+            now_monotonic = 100.0
+
+            def fake_clock() -> float:
+                return now_monotonic
+
+            captured_requests: list[ModelInput] = []
+            pending_tool_save: str | None = None
+            tool_call_seq = 0
+
+            class HotWindowModel(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    nonlocal pending_tool_save, tool_call_seq
+                    captured_requests.append(request)
+                    if request.instructions.startswith("你是一位客观"):
+                        yield ProviderResponseStartEvent(model="m")
+                        yield ProviderTextDeltaEvent(
+                            delta=(
+                                "### 互动近况与约定\n无\n"
+                                "### 关键事实与用户决策\n已记录偏好。\n"
+                                "### 工作区与工具状态\n无\n"
+                                "### 当前待续事项\n无"
+                            )
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=40, output_tokens=20)
+                            ),
+                        )
+                        return
+                    if request.instructions.startswith("你是一位严谨的长期记忆提取器"):
+                        yield ProviderResponseStartEvent(model="m")
+                        yield ProviderTextDeltaEvent(delta='{"operations": []}')
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=20, output_tokens=10)
+                            ),
+                        )
+                        return
+                    if request.instructions.startswith(
+                        "你是一位谨慎、克制的角色长期记忆整理助手"
+                    ):
+                        yield ProviderResponseStartEvent(model="m")
+                        yield ProviderTextDeltaEvent(
+                            delta='{"merges": [], "archives": []}'
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=20, output_tokens=10)
+                            ),
+                        )
+                        return
+                    if pending_tool_save is not None:
+                        text_to_save = pending_tool_save
+                        pending_tool_save = None
+                        tool_call_seq += 1
+                        yield ProviderResponseStartEvent(model="m")
+                        yield ProviderToolCallEvent(
+                            tool_call=ToolCallContent(
+                                tool_call_id=f"tc-save-{tool_call_seq}",
+                                name="save_memory",
+                                arguments={
+                                    "text": text_to_save,
+                                    "category": "preference",
+                                },
+                            )
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="tool_calls",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=80, output_tokens=15)
+                            ),
+                        )
+                        return
+                    yield ProviderResponseStartEvent(model="m")
+                    yield ProviderTextDeltaEvent(delta="好的。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=100, output_tokens=10)
+                        ),
+                    )
+
+            ended = asyncio.Event()
+            updates: list[ChatUpdate] = []
+
+            def notify(update: ChatUpdate) -> None:
+                updates.append(update)
+                if update.outcome is not None:
+                    ended.set()
+
+            sink = RecordingTraceSink()
+            with self.assertRaises(ValueError):
+                Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    HotWindowModel(),
+                    sink,
+                    notify,
+                    memory_snapshot_ttl_seconds=-1.0,
+                )
+            with self.assertRaises(ValueError):
+                Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    HotWindowModel(),
+                    sink,
+                    notify,
+                    memory_snapshot_ttl_seconds=True,
+                )
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                HotWindowModel(),
+                sink,
+                notify,
+                compaction_policy=CompactionPolicy(
+                    trigger_tokens=10_000,
+                    keep_recent_tokens=10,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=5,
+                    min_gain_ratio=0.05,
+                ),
+                memory_snapshot_ttl_seconds=300.0,
+                clock=fake_clock,
+            )
+            memory_lifecycle = RoleMemoryLifecycle(
+                roles,
+                memories,
+                chat,
+                conversations=conversations,
+                on_invalidate_memory_snapshot=chat.invalidate_memory_snapshot,
+            )
+
+            try:
+                # 0) Cold start before any chat message: manual add/update/delete writes ZERO MemoryUpdatedEntry
+                cold_mem = memory_lifecycle.add(role.id, "冷启动基础偏好：早睡")
+                memory_lifecycle.update(
+                    role.id, cold_mem.id, "冷启动基础偏好：每天十一点睡"
+                )
+                cold_tmp = memory_lifecycle.add(role.id, "冷启动待删除")
+                memory_lifecycle.delete(role.id, cold_tmp.id)
+                self.assertEqual(conversations.timeline_for_role(role.id), [])
+
+                # Turn 1 (cold start): loads DB Tier 1
+                chat.start(role.id, text="第1轮：你好。" + ("长文本背景。" * 60))
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                sys_turn1 = captured_requests[-1].instructions
+                self.assertIn("冷启动基础偏好：每天十一点睡", sys_turn1)
+                self.assertEqual(captured_requests[-1].inline_notices, ())
+
+                # Advance 200s (within 300s TTL), manual add + update + archived-edit + keywords-only edit
+                now_monotonic = 300.0
+                manual_a = memory_lifecycle.add(
+                    role.id, "手动新增：讨厌香菜", category="preference", pinned=True
+                )
+                archived_m = memory_lifecycle.add(role.id, "将被归档的条目")
+                memory_lifecycle.archive(role.id, archived_m.id)
+                # Editing archived memory or keywords-only on active memory must NOT append MemoryUpdatedEntry
+                memory_lifecycle.update(role.id, archived_m.id, "已归档条目改文本")
+                memory_lifecycle.update(
+                    role.id,
+                    manual_a.id,
+                    "手动新增：讨厌香菜",
+                    keywords=("香菜", "忌口"),
+                )
+
+                # Turn 2: system MUST stay byte-identical; <memory_update> anchors to Turn 2 UserMessage
+                ended.clear()
+                chat.start(role.id, text="第2轮：香菜怎么样")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req2 = captured_requests[-1]
+                self.assertEqual(req2.instructions, sys_turn1)
+                self.assertEqual(len(req2.inline_notices), 1)
+                turn2_user_id = req2.messages[2].message_id
+                self.assertEqual(
+                    req2.inline_notices[0].target_message_id, turn2_user_id
+                )
+                self.assertIn("讨厌香菜", req2.inline_notices[0].content)
+                self.assertIn("将被归档的条目", req2.inline_notices[0].content)
+                self.assertNotIn("已归档条目改文本", req2.inline_notices[0].content)
+                # Drive on ok refreshed last_used_monotonic to 300.0; advance 200s -> 500.0 (still <= 300s sliding!)
+
+                # Model tool self-write during hot window: system stays frozen AND NO <memory_update>
+                now_monotonic = 500.0
+                pending_tool_save = "模型自写：周末喜欢爬山"
+                ended.clear()
+                chat.start(role.id, text="第3轮：周末想去爬山")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req3_round1 = captured_requests[-2]
+                req3_round2 = captured_requests[-1]
+                self.assertEqual(req3_round1.instructions, sys_turn1)
+                self.assertEqual(req3_round2.instructions, sys_turn1)
+                # Turn 2's <memory_update> stays stably anchored on turn2_user_id (not moved to Turn 3!)
+                self.assertEqual(req3_round2.inline_notices, req2.inline_notices)
+
+                # Pre-turn expired note: archived in DB immediately, system stays frozen, NO <memory_update>
+                memories.add(
+                    role.id,
+                    "已过期临时便签",
+                    category="note",
+                    expires_at="2000-01-01",
+                )
+                # Add a manual preference with unique keyword -> triggers Tier 2 recall_overflow
+                # because len(all_agent_memories) > len(core_memories), excluding active memory_updates!
+                manual_b = memory_lifecycle.add(
+                    role.id,
+                    "手动新增：最近对量子计算很感兴趣",
+                    category="project",
+                    keywords=("量子计算",),
+                )
+                ended.clear()
+                chat.start(role.id, text="第4轮：聊聊量子计算和爬山")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req4 = captured_requests[-1]
+                self.assertEqual(req4.instructions, sys_turn1)
+                # Turn 2 notice still at turn2_user_id, new notice at turn4_user_id (append-only!)
+                turn4_user_id = req4.messages[-1].message_id
+                self.assertEqual(len(req4.inline_notices), 2)
+                self.assertEqual(
+                    req4.inline_notices[0].target_message_id, turn2_user_id
+                )
+                self.assertEqual(
+                    req4.inline_notices[1].target_message_id, turn4_user_id
+                )
+                self.assertIn("量子计算", req4.inline_notices[1].content)
+                # manual_b is excluded from recalled_memories because it's already in active memory_updates
+                if req4.recalled_memories is not None:
+                    self.assertNotIn(manual_b.id, req4.recalled_memories)
+                # Expired note is archived in DB and never emitted a MemoryUpdatedEntry
+                self.assertFalse(
+                    any(
+                        isinstance(e, MemoryUpdatedEntry)
+                        and "已过期临时便签" in (e.text or "")
+                        for e in conversations.timeline_for_role(role.id)
+                    )
+                )
+
+                # Manual delete of manual_a: IMMEDIATELY invalidates snapshot, scrubs prior text, emits zero-text deleted
+                memory_lifecycle.delete(role.id, manual_a.id)
+                ended.clear()
+                chat.start(role.id, text="第5轮：刚刚删掉一条记忆")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req5 = captured_requests[-1]
+                self.assertNotEqual(req5.instructions, sys_turn1)
+                self.assertNotIn("讨厌香菜", req5.instructions)
+                self.assertIn("模型自写：周末喜欢爬山", req5.instructions)
+                # Prior <memory_update> for manual_a was scrubbed from timeline & notice content!
+                all_notice_text = "\n".join(n.content for n in req5.inline_notices)
+                self.assertNotIn("讨厌香菜", all_notice_text)
+                self.assertIn(
+                    f"物理删除了 1 条长期记忆 [{manual_a.id}]", all_notice_text
+                )
+
+                # TTL expiration collapses snapshot and loads fresh DB Tier 1
+                pending_tool_save = "热窗新写入：喜欢绿茶"
+                ended.clear()
+                chat.start(role.id, text="第6轮：记录绿茶")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                sys_before_ttl = captured_requests[-1].instructions
+                self.assertNotIn("喜欢绿茶", sys_before_ttl)
+
+                now_monotonic += 301.0
+                ended.clear()
+                chat.start(role.id, text="第7轮：TTL 过期后")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertIn(
+                    "热窗新写入：喜欢绿茶", captured_requests[-1].instructions
+                )
+
+                # Compaction in-turn refresh + clearing old inline_notices
+                pending_tool_save = "压缩前热窗写入：喜欢黑胶唱片"
+                ended.clear()
+                chat.start(role.id, text="第8轮：记下黑胶唱片")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertNotIn("黑胶唱片", captured_requests[-1].instructions)
+
+                chat.compaction_policy = CompactionPolicy(
+                    trigger_tokens=1,
+                    keep_recent_tokens=1,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=1,
+                    min_gain_ratio=0.05,
+                )
+                ended.clear()
+                chat.start(role.id, text="第9轮：触发压缩并当轮刷新")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req9_post_compaction = captured_requests[-1]
+                self.assertIn("喜欢黑胶唱片", req9_post_compaction.instructions)
+                self.assertEqual(req9_post_compaction.inline_notices, ())
+
+                # Restart (new Chat instance) preserves post-compaction MemoryUpdatedEntry if added after compaction
+                chat.compaction_policy = CompactionPolicy(
+                    trigger_tokens=10_000,
+                    keep_recent_tokens=10,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=5,
+                    min_gain_ratio=0.05,
+                )
+                manual_post = memory_lifecycle.add(role.id, "压缩后新增：周六学陶艺")
+                await chat.close()
+                connection.close()
+
+                reopened_conn = connect(db_path)
+                reopened_chat = Chat(
+                    Roles(reopened_conn),
+                    Conversations(reopened_conn),
+                    RoleMemories(reopened_conn),
+                    HotWindowModel(),
+                    RecordingTraceSink(),
+                    notify,
+                    clock=fake_clock,
+                )
+                try:
+                    ended.clear()
+                    reopened_chat.start(role.id, text="第10轮：重启后")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                    req10 = captured_requests[-1]
+                    self.assertIn("周六学陶艺", req10.instructions)
+                    self.assertEqual(len(req10.inline_notices), 1)
+                    self.assertIn(manual_post.id, req10.inline_notices[0].content)
+                finally:
+                    await reopened_chat.close()
+                    reopened_conn.close()
+            finally:
+                await chat.close()
+                with suppress(Exception):
+                    connection.close()

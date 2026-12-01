@@ -738,11 +738,11 @@ test(
       assert.deepEqual(queryRoleSnapshot(dataDir, role1.id, role1ConvId), {
         roles: 1,
         conversations: 1,
-        entries: 2,
+        entries: 3,
         memories: 1,
         totalRoles: 2,
         totalConversations: 2,
-        totalEntries: 4,
+        totalEntries: 6,
         totalMemories: 2,
       });
       assert.equal((await readdir(avatarsDir)).length, 2);
@@ -770,17 +770,17 @@ test(
         memories: 0,
         totalRoles: 1,
         totalConversations: 1,
-        totalEntries: 2,
+        totalEntries: 3,
         totalMemories: 1,
       });
       assert.deepEqual(queryRoleSnapshot(dataDir, role2.id, role2ConvId), {
         roles: 1,
         conversations: 1,
-        entries: 2,
+        entries: 3,
         memories: 1,
         totalRoles: 1,
         totalConversations: 1,
-        totalEntries: 2,
+        totalEntries: 3,
         totalMemories: 1,
       });
       assert.deepEqual(await readdir(avatarsDir), [role2.avatar]);

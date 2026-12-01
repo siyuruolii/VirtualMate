@@ -1,5 +1,6 @@
 """编排角色生命周期操作，并在编辑或删除前校验角色是否正在回复。"""
 
+from collections.abc import Callable
 from typing import Literal, Protocol, assert_never
 
 from virtualmate.conversations import Conversations, PersonaChangedField
@@ -43,28 +44,31 @@ class RoleLifecycle:
         runs: RoleRunGuard,
         avatars: AvatarStore | None = None,
         conversations: Conversations | None = None,
+        on_persona_updated: Callable[[str], None] | None = None,
     ) -> None:
-        """接收角色仓储、运行状态守卫、可选的本机头像存储以及用于记录人设过渡的会话仓储。"""
+        """接收角色仓储、运行状态守卫、可选头像存储、会话仓储以及人设变更失效回调。"""
         self.roles = roles
         self.runs = runs
         self.avatars = avatars
         self.conversations = conversations
+        self._on_persona_updated = on_persona_updated
 
     def _record_persona_update_if_needed(
         self, role_id: str, existing: Role, updated: Role
     ) -> None:
-        """若本次编辑改变了提示词可见人设字段，则按需写入内部人设过渡记录。"""
-        if self.conversations is None:
-            return
+        """若本次编辑改变了提示词可见人设字段，则按需写入人设过渡记录并失效内存记忆快照。"""
         changed = _diff_persona_fields(existing, updated)
         if not changed:
             return
-        self.conversations.append_persona_updated_if_has_history(
-            role_id,
-            changed_fields=changed,
-            name=updated.name,
-            relationship=updated.relationship,
-        )
+        if self.conversations is not None:
+            self.conversations.append_persona_updated_if_has_history(
+                role_id,
+                changed_fields=changed,
+                name=updated.name,
+                relationship=updated.relationship,
+            )
+        if self._on_persona_updated is not None:
+            self._on_persona_updated(role_id)
 
     def list(self) -> list[Role]:
         """按存储顺序返回全部角色。"""

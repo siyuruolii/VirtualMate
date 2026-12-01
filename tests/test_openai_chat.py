@@ -702,10 +702,10 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received[0]["compaction_summary"], "summary-text")
         self.assertEqual(received[0]["max_output_tokens"], 1500)
 
-    async def test_persona_update_attaches_only_to_target_user_with_ordering_and_immutability(
+    async def test_inline_notices_attach_only_to_target_user_with_ordering_and_immutability(
         self,
     ) -> None:
-        """验证 persona_update 仅附着到目标 UserMessage，保持 summary -> persona_update -> recalled -> user_text 顺序。"""
+        """验证 inline_notices 仅附着到目标 UserMessage，保持 summary -> inline_notices -> recalled -> user_text 顺序。"""
         sse = (
             chunk({"role": "assistant", "content": "明白。"})
             + chunk({}, finish="stop")
@@ -731,13 +731,18 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
             target_message_id="u1",
             content="<persona_update>人设切换锚点</persona_update>",
         )
+        memory_notice = InlineUserNotice(
+            target_message_id="u1",
+            content="<memory_update>记忆变更提醒</memory_update>",
+        )
+        blank_notice = InlineUserNotice(target_message_id="u2", content="   ")
         recalled = "<recalled_memories>召回记忆</recalled_memories>"
 
         model_input = ModelInput(
             instructions="最新系统指令",
             messages=(u1, a1, u2),
             compaction_summary=summary,
-            persona_update=persona_notice,
+            inline_notices=(persona_notice, memory_notice, blank_notice),
             recalled_memories=recalled,
         )
 
@@ -760,7 +765,10 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 {"role": "system", "content": "最新系统指令"},
                 {
                     "role": "user",
-                    "content": f"{summary}\n\n{persona_notice.content}\n\n首轮问题",
+                    "content": (
+                        f"{summary}\n\n{persona_notice.content}\n\n"
+                        f"{memory_notice.content}\n\n首轮问题"
+                    ),
                 },
                 {"role": "assistant", "content": "首轮回答"},
                 {"role": "user", "content": f"{recalled}\n\n次轮问题"},
@@ -769,13 +777,13 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message_text(u1), "首轮问题")
         self.assertEqual(message_text(u2), "次轮问题")
 
-        # 若 summary、persona_update 与 recalled 落在同一条 UserMessage 上，顺序严格为 summary -> persona_update -> recalled -> user_text
+        # 若 summary、inline_notices 与 recalled 落在同一条 UserMessage 上，顺序严格为 summary -> inline_notices -> recalled -> user_text
         requests.clear()
         same_target_input = ModelInput(
             instructions="最新系统指令",
             messages=(u1,),
             compaction_summary=summary,
-            persona_update=persona_notice,
+            inline_notices=(persona_notice, memory_notice),
             recalled_memories=recalled,
         )
         async with AsyncOpenAI(
@@ -794,7 +802,10 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 {"role": "system", "content": "最新系统指令"},
                 {
                     "role": "user",
-                    "content": f"{summary}\n\n{persona_notice.content}\n\n{recalled}\n\n首轮问题",
+                    "content": (
+                        f"{summary}\n\n{persona_notice.content}\n\n"
+                        f"{memory_notice.content}\n\n{recalled}\n\n首轮问题"
+                    ),
                 },
             ],
         )

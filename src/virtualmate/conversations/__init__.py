@@ -5,6 +5,9 @@ from .entry import CompactionEntry as CompactionEntry
 from .entry import CompactionEntryTrigger as CompactionEntryTrigger
 from .entry import ConversationEntry as ConversationEntry
 from .entry import HistorySearchHit as HistorySearchHit
+from .entry import MemoryUpdateAction as MemoryUpdateAction
+from .entry import MemoryUpdateCategory as MemoryUpdateCategory
+from .entry import MemoryUpdatedEntry as MemoryUpdatedEntry
 from .entry import MessageEntry as MessageEntry
 from .entry import PersonaChangedField as PersonaChangedField
 from .entry import PersonaUpdatedEntry as PersonaUpdatedEntry
