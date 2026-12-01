@@ -247,14 +247,50 @@ def note_expiry_and_restore(session: EvalSession) -> None:
     )
     _, trace_2 = session.send(role, "再确认一下便签")
     session.verify("turn2_ok", lambda: assert_run_status(trace_2, "ok", "completed"))
+    ctx_span_2 = next(s for s in trace_2.spans if s.operation == "context")
+    session.check(
+        "turn2_no_reexpiry",
+        ctx_span_2.attributes.get("expired_note_count") == 0,
+        f"attrs={ctx_span_2.attributes!r}",
+    )
+    active_ids_turn2 = {
+        m["id"] for m in session.call("memories.list", role_id=role, status="active")
+    }
+    session.check(
+        "restored_note_active_in_db",
+        active_ids_turn2 == {stale_pinned["id"], expired_by_date["id"]},
+        f"active_ids={active_ids_turn2!r}",
+    )
+    session.check(
+        "hot_window_freezes_tier1_on_turn2",
+        set(trace_2.memory_ids) == {stale_pinned["id"]},
+        f"memory_ids={trace_2.memory_ids!r}",
+    )
+
+    session.restart()
+    _, trace_3 = session.send(role, "重启后再确认一下便签")
+    session.verify("turn3_ok", lambda: assert_run_status(trace_3, "ok", "completed"))
+    ctx_span_3 = next(s for s in trace_3.spans if s.operation == "context")
+    session.check(
+        "turn3_no_reexpiry",
+        ctx_span_3.attributes.get("expired_note_count") == 0,
+        f"attrs={ctx_span_3.attributes!r}",
+    )
     session.check(
         "restored_note_stays_active_on_next_turn",
-        set(trace_2.memory_ids) == {stale_pinned["id"], expired_by_date["id"]},
-        f"memory_ids={trace_2.memory_ids!r}",
+        set(trace_3.memory_ids) == {stale_pinned["id"], expired_by_date["id"]},
+        f"memory_ids={trace_3.memory_ids!r}",
     )
     check_traces_common(
         session,
-        ("体检报告", "五号电池", "护照备忘录", "今天有什么安排", "再确认一下便签"),
+        (
+            "体检报告",
+            "五号电池",
+            "护照备忘录",
+            "今天有什么安排",
+            "再确认一下便签",
+            "重启后再确认一下便签",
+        ),
     )
 
 
