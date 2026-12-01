@@ -110,6 +110,26 @@ def results(events: list[AgentEvent]) -> list[ToolResultMessage]:
     ]
 
 
+class _StubApprovalGate:
+    """仅用于工具执行阶段单测的可控内存审批门控。"""
+
+    def __init__(self, decision: ApprovalResolution) -> None:
+        self._decision = decision
+        self.opened: list[ApprovalDetails] = []
+        self.closed: list[str] = []
+
+    def open_request(self, details: ApprovalDetails) -> None:
+        self.opened.append(details)
+
+    async def wait_decision(
+        self, approval_id: str, stop: StopSignal
+    ) -> ApprovalResolution:
+        return self._decision
+
+    def close_request(self, approval_id: str) -> None:
+        self.closed.append(approval_id)
+
+
 class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
     def test_legacy_tool_result_message_defaults_to_empty_metadata(self) -> None:
         result = ToolResultMessage.model_validate_json(
@@ -189,6 +209,9 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                             (),
                             model=model,
                             tools=workspace_tools(project),
+                            approval_gate=_StubApprovalGate(
+                                ApprovalResolution(decision="approved")
+                            ),
                             stop=stop,
                         ):
                             events.append(event)
@@ -251,6 +274,9 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
+                    approval_gate=_StubApprovalGate(
+                        ApprovalResolution(decision="approved")
+                    ),
                 )
             ]
             (result,) = results(events)
@@ -301,11 +327,15 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
+                    approval_gate=_StubApprovalGate(
+                        ApprovalResolution(decision="approved")
+                    ),
                 )
             ]
             denied, executed = results(events)
             self.assertTrue(denied.is_error)
-            self.assertEqual(denied.metadata.get("error_type"), "tool_error")
+            self.assertEqual(denied.metadata.get("error_type"), "denied")
+            self.assertEqual(denied.metadata.get("veto_code"), "invalid_cwd")
             self.assertIn("工作区", message_text(denied))
             self.assertTrue(executed.is_error)
             self.assertEqual(executed.metadata["exit_code"], 7)
@@ -354,11 +384,34 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
             self.assertIn("新内容\r\n", message_text(tool_results[-1]))
             self.assertIn("第 3 行", message_text(tool_results[-1]))
-            self.assertEqual(tool_results[0].metadata, {"path": path, "characters": 3})
             self.assertEqual(
-                tool_results[2].metadata, {"path": path, "replacements": 1}
+                tool_results[0].metadata,
+                {
+                    "path": path,
+                    "characters": 3,
+                    "secrets_scrubbed": False,
+                    "content_trust": "trusted",
+                },
             )
-            self.assertEqual(tool_results[3].metadata, {"path": path, "next_offset": 3})
+            self.assertEqual(
+                tool_results[2].metadata,
+                {
+                    "path": path,
+                    "replacements": 1,
+                    "secrets_scrubbed": False,
+                    "content_trust": "trusted",
+                },
+            )
+            self.assertEqual(
+                tool_results[3].metadata,
+                {
+                    "path": path,
+                    "next_offset": 3,
+                    "secrets_scrubbed": False,
+                    "content_trust": "workspace",
+                    "untrusted": True,
+                },
+            )
             final = project / ".virtualmate/workspace" / path
             self.assertEqual(final.read_bytes(), "甲\r\n新内容\r\n丙".encode())
 
@@ -405,6 +458,9 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
+                    approval_gate=_StubApprovalGate(
+                        ApprovalResolution(decision="approved")
+                    ),
                 )
             ]
             self.assertEqual([item.is_error for item in results(events)], [True] * 5)
@@ -468,6 +524,9 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     (),
                     model=model,
                     tools=workspace_tools(project),
+                    approval_gate=_StubApprovalGate(
+                        ApprovalResolution(decision="approved")
+                    ),
                 )
             ]
             self.assertEqual(
@@ -635,13 +694,32 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_eighth_request_does_not_execute_unanswerable_calls(self) -> None:
-        model = ScriptedModel([(call(str(number)),) for number in range(8)])
+        async def tick(
+            args: dict[str, JsonValue], _report: object, _stop: object
+        ) -> ToolResult:
+            return ToolResult.from_text(f"step-{args.get('step')}")
+
+        tick_tool = Tool(
+            definition=ToolDefinition(
+                name="tick",
+                description="tick",
+                parameters={
+                    "type": "object",
+                    "properties": {"step": {"type": "integer"}},
+                },
+            ),
+            execute=tick,
+            metadata=ToolMetadata(domain="core", risk_level="L0"),
+        )
+        model = ScriptedModel(
+            [(file_call(str(number), "tick", step=number),) for number in range(8)]
+        )
         events: list[AgentEvent] = []
         trace = await run_observed_turn(
             RoleProfile(name="test", soul="soul"),
             (),
             model=model,
-            tools=(local_time_tool(),),
+            tools=(tick_tool,),
             on_event=events.append,
         )
         self.assertEqual(len(model.requests), 8)
@@ -774,7 +852,10 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(message_text(results(events)[0]), "final")
         end = next(event for event in events if event.type == "tool_execution_end")
-        self.assertEqual(end.result.details, {"count": 1})
+        self.assertEqual(
+            end.result.details,
+            {"count": 1, "secrets_scrubbed": False, "content_trust": "trusted"},
+        )
         tool_span = next(s for s in trace.spans if s.operation == "execute_tool")
         self.assertEqual(tool_span.attributes["progress_count"], 1)
         self.assertEqual(tool_span.attributes["result_chars"], len("final"))
@@ -894,26 +975,6 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(tool_spans[2].elapsed_ms, 0.0)
-
-
-class _StubApprovalGate:
-    """仅用于工具执行阶段单测的可控内存审批门控。"""
-
-    def __init__(self, decision: ApprovalResolution) -> None:
-        self._decision = decision
-        self.opened: list[ApprovalDetails] = []
-        self.closed: list[str] = []
-
-    def open_request(self, details: ApprovalDetails) -> None:
-        self.opened.append(details)
-
-    async def wait_decision(
-        self, approval_id: str, stop: StopSignal
-    ) -> ApprovalResolution:
-        return self._decision
-
-    def close_request(self, approval_id: str) -> None:
-        self.closed.append(approval_id)
 
 
 class ToolExecutionLifecycleTest(unittest.IsolatedAsyncioTestCase):

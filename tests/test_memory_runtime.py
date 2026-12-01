@@ -54,9 +54,9 @@ from virtualmate.agent import (
     select_core_memories,
 )
 from virtualmate.agent.memory import HistoryReader, MemoryStore
-from virtualmate.agent.permission import permits_tool
+from virtualmate.agent.permission import RunPermissionPolicy, permits_tool
 from virtualmate.agent.provider_events import AssistantSnapshot
-from virtualmate.agent.tool_execution import execute_tool
+from virtualmate.agent.tool_execution import ToolCallOutcome, execute_tool
 from virtualmate.application import (
     Chat,
     ChatUpdate,
@@ -490,14 +490,18 @@ class MemoryToolsAndChatRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 assert isinstance(props, dict)
                 self.assertNotIn("role_id", props)
 
+            memory_policy = RunPermissionPolicy(enabled_domains=frozenset({"memory"}))
+
             async def run_tool(name: str, **args: JsonValue) -> ToolResultMessage:
                 call = ToolCallContent(
                     tool_call_id=f"tc-{name}", name=name, arguments=args
                 )
                 final: ToolResultMessage | None = None
-                async for item in execute_tool(call, tool_map, asyncio.Event()):
-                    if isinstance(item, ToolResultMessage):
-                        final = item
+                async for item in execute_tool(
+                    call, tool_map, asyncio.Event(), policy=memory_policy
+                ):
+                    if isinstance(item, ToolCallOutcome):
+                        final = item.message
                 assert final is not None
                 return final
 
@@ -572,7 +576,13 @@ class MemoryToolsAndChatRuntimeTest(unittest.IsolatedAsyncioTestCase):
             r_arch = await run_tool(ARCHIVE_MEMORY_TOOL, memory_id=note_id)
             self.assertFalse(r_arch.is_error)
             self.assertEqual(
-                r_arch.metadata, {"action": "archived", "memory_id": note_id}
+                r_arch.metadata,
+                {
+                    "action": "archived",
+                    "memory_id": note_id,
+                    "secrets_scrubbed": False,
+                    "content_trust": "trusted",
+                },
             )
             self.assertGreaterEqual(len(mutations), 3)
 

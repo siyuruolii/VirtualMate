@@ -2,6 +2,7 @@ import asyncio
 import json
 import unittest
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -340,7 +341,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=_noop_execute,  # type: ignore[arg-type]
-            metadata=ToolMetadata(domain="core", risk_level="L0"),
+            metadata=ToolMetadata(domain="core", risk_level="L0", source="external"),
         )
 
         model = RecordingModel()
@@ -560,13 +561,14 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 description="查询中文笔记内容",
                 parameters={
                     "type": "object",
-                    "properties": {"query": {"type": "string"}},
+                    "properties": {"path": {"type": "string"}},
                 },
             ),
             execute=_execute_cjk,  # type: ignore[arg-type]
             metadata=ToolMetadata(
                 domain="workspace_read", risk_level="L0", content_trust="workspace"
             ),
+            workspace=Path.cwd(),
         )
 
         class TwoRoundToolModel(StreamingProvider):
@@ -583,7 +585,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                         tool_call=ToolCallContent(
                             tool_call_id="call-cjk",
                             name="read",
-                            arguments={"query": "周末露营计划"},
+                            arguments={"path": "camping.md"},
                         )
                     )
                     yield ProviderResponseEndEvent(

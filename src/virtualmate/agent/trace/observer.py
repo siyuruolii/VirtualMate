@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from time import perf_counter
 
@@ -22,12 +23,15 @@ from ..events import (
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
+    ToolApprovalRequestedEvent,
+    ToolApprovalResolvedEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
     TurnEndEvent,
     TurnStartEvent,
 )
+from ..permission import ApprovalOutcome
 from ..provider_events import AssistantSnapshot
 from ._inference import (
     build_chat_payload,
@@ -73,6 +77,24 @@ class _PendingChatSpan:
     context_budget: ContextBudget | None
     first_token_perf: float | None = None
     model: str | None = None
+
+
+@dataclass
+class _PendingApprovalSpan:
+    """跟踪进行中工具审批等待跨度的起止时间与零正文属性。"""
+
+    span_id: str
+    sequence: int
+    round_number: int | None
+    approval_id: str
+    tool_call_id: str
+    tool_name: str
+    domain: str
+    risk_level: str
+    source: str
+    tainted: bool
+    started_at: str
+    started_perf: float
 
 
 @dataclass
@@ -130,6 +152,7 @@ class TraceObserver:
         self._extra_token_units = 0
 
         self._pending_chat: _PendingChatSpan | None = None
+        self._pending_approval: _PendingApprovalSpan | None = None
         self._pending_tool: _PendingToolSpan | None = None
         self._started_tool_call_ids: set[str] = set()
 
@@ -286,6 +309,46 @@ class TraceObserver:
             )
         )
 
+    def _close_pending_approval(self, *, decision: ApprovalOutcome) -> None:
+        """闭合当前正在等待人工确认的 tool_approval 跨度，仅记录零正文元数据。"""
+        pending = self._pending_approval
+        if pending is None:
+            return
+        self._pending_approval = None
+
+        elapsed_ms = max(0.0, (perf_counter() - pending.started_perf) * 1000.0)
+        ended_at = advance_utc_iso(pending.started_at, elapsed_ms)
+        span_status: TraceStatus = "cancelled" if decision == "interrupted" else "ok"
+        error_type: ErrorType | None = (
+            "interrupted" if decision == "interrupted" else None
+        )
+        self._spans.append(
+            TraceSpan(
+                span_id=pending.span_id,
+                parent_span_id=self._root_span_id,
+                sequence=pending.sequence,
+                operation="tool_approval",
+                name=f"tool_approval:{pending.tool_name}",
+                status=span_status,
+                error_type=error_type,
+                round_number=pending.round_number,
+                started_at=pending.started_at,
+                ended_at=ended_at,
+                elapsed_ms=elapsed_ms,
+                tool_name=pending.tool_name,
+                tool_call_id=pending.tool_call_id,
+                attributes={
+                    "domain": pending.domain,
+                    "risk_level": pending.risk_level,
+                    "source": pending.source,
+                    "decision": decision,
+                    "tainted": pending.tainted,
+                    "wait_ms": round(elapsed_ms, 3),
+                },
+                payload=None,
+            )
+        )
+
     def _close_pending_tool(
         self,
         *,
@@ -293,8 +356,9 @@ class TraceObserver:
         error_type: ErrorType | None,
         is_error: bool,
         result_text: str | None = None,
+        details: object = None,
     ) -> None:
-        """闭合当前正在执行的 execute_tool 跨度，记录精确耗时与脱敏载荷。"""
+        """闭合当前正在执行的 execute_tool 跨度，记录精确耗时、安全属性与脱敏载荷。"""
         pending = self._pending_tool
         if pending is None:
             return
@@ -312,6 +376,22 @@ class TraceObserver:
             "progress_count": pending.progress_count,
             "result_chars": result_chars,
         }
+        if isinstance(details, Mapping):
+            content_trust = details.get("content_trust")
+            if content_trust in ("trusted", "workspace", "external"):
+                tool_attributes["content_trust"] = content_trust
+            secrets_scrubbed = details.get("secrets_scrubbed")
+            if isinstance(secrets_scrubbed, bool):
+                tool_attributes["secrets_scrubbed"] = secrets_scrubbed
+            veto_code = details.get("veto_code")
+            if isinstance(veto_code, str) and veto_code:
+                tool_attributes["veto_code"] = veto_code
+            loop_guard_triggered = details.get("loop_guard_triggered")
+            tool_attributes["loop_guard_triggered"] = (
+                loop_guard_triggered
+                if isinstance(loop_guard_triggered, bool)
+                else False
+            )
         if self._base_context is not None:
             before_units = self._base_total_token_units + self._extra_token_units
             result_units = text_token_units(result_text) if result_text else 0
@@ -362,6 +442,16 @@ class TraceObserver:
         )
         timestamp = max(utc_now_iso(), self._run_started_at)
         raw_text = message_text(result)
+        skipped_attributes: dict[str, JsonValue] = {
+            "skipped": True,
+            "result_chars": len(raw_text),
+        }
+        veto_code = result.metadata.get("veto_code")
+        if isinstance(veto_code, str) and veto_code:
+            skipped_attributes["veto_code"] = veto_code
+        loop_guard_triggered = result.metadata.get("loop_guard_triggered")
+        if isinstance(loop_guard_triggered, bool):
+            skipped_attributes["loop_guard_triggered"] = loop_guard_triggered
 
         self._spans.append(
             TraceSpan(
@@ -379,7 +469,7 @@ class TraceObserver:
                 tool_name=result.name,
                 tool_call_id=result.tool_call_id,
                 tool_is_error=result.is_error,
-                attributes={"skipped": True, "result_chars": len(raw_text)},
+                attributes=skipped_attributes,
                 payload=build_execute_tool_payload(
                     args=None, result_text=raw_text, capture=self._capture
                 ),
@@ -689,6 +779,28 @@ class TraceObserver:
                         error_type=chat_error_type,
                         assistant=message,
                     )
+            case ToolApprovalRequestedEvent() as approval_req:
+                started_at = max(utc_now_iso(), self._run_started_at)
+                self._pending_approval = _PendingApprovalSpan(
+                    span_id=_new_span_id(),
+                    sequence=self._take_sequence(),
+                    round_number=self._current_round,
+                    approval_id=approval_req.approval_id,
+                    tool_call_id=approval_req.tool_call_id,
+                    tool_name=approval_req.tool_name,
+                    domain=approval_req.domain,
+                    risk_level=approval_req.risk_level,
+                    source=approval_req.source,
+                    tainted=approval_req.tainted,
+                    started_at=started_at,
+                    started_perf=perf_counter(),
+                )
+            case ToolApprovalResolvedEvent(approval_id=approval_id, decision=decision):
+                if (
+                    self._pending_approval is not None
+                    and self._pending_approval.approval_id == approval_id
+                ):
+                    self._close_pending_approval(decision=decision)
             case ToolExecutionStartEvent(
                 tool_call_id=tool_call_id, tool_name=tool_name, args=args
             ):
@@ -731,6 +843,7 @@ class TraceObserver:
                         error_type=error_type,
                         is_error=is_error,
                         result_text=result_text,
+                        details=result.details,
                     )
             case TurnEndEvent(
                 round_number=round_number,
@@ -750,6 +863,8 @@ class TraceObserver:
                         status=turn_status,
                         error_type=turn_error_type,
                     )
+                if self._pending_approval is not None:
+                    self._close_pending_approval(decision="interrupted")
                 if self._pending_tool is not None:
                     self._close_pending_tool(
                         status=turn_status,
@@ -778,6 +893,8 @@ class TraceObserver:
                         status=end_status,
                         error_type="model_error" if end_status == "error" else None,
                     )
+                if self._pending_approval is not None:
+                    self._close_pending_approval(decision="interrupted")
                 if self._pending_tool is not None:
                     self._close_pending_tool(
                         status=end_status,
@@ -811,6 +928,8 @@ class TraceObserver:
                 status=resolved_status,
                 error_type="model_error" if resolved_status == "error" else None,
             )
+        if self._pending_approval is not None:
+            self._close_pending_approval(decision="interrupted")
         if self._pending_tool is not None:
             self._close_pending_tool(
                 status=resolved_status,
@@ -903,5 +1022,8 @@ class TraceObserver:
             memory_ids=self._memory_ids,
             context_budget=run_budget,
             content_captured=self._capture.capture_content,
-            spans=(root_span, *self._spans),
+            spans=(
+                root_span,
+                *sorted(self._spans, key=lambda span: span.sequence),
+            ),
         )

@@ -10,12 +10,14 @@ from pydantic import JsonValue as JSONValue
 from virtualmate.messages import Message, TextContent, ToolResultMessage
 
 from .context import CompactionTrigger
+from .permission import ApprovalOutcome
 from .provider_events import (
     AssistantMessageEvent,
     AssistantSnapshot,
     ProviderErrorKind,
     WireModel,
 )
+from .tool import CapabilityDomain, RiskLevel, ToolSource
 
 type RunStatus = Literal["ok", "error", "cancelled"]
 type CompactionEventStatus = Literal["ok", "fallback", "error", "cancelled"]
@@ -98,11 +100,40 @@ class MessageEndEvent(RunEvent):
     message: Message
 
 
+class ToolApprovalRequestedEvent(RunEvent):
+    """通知应用与界面层某次工具调用正挂起等待人工审批。"""
+
+    type: Literal["tool_approval_requested"] = "tool_approval_requested"
+    approval_id: str
+    tool_call_id: str
+    tool_name: str
+    domain: CapabilityDomain
+    risk_level: RiskLevel
+    source: ToolSource = "builtin"
+    summary: str
+    display: dict[str, JSONValue] = Field(default_factory=dict)
+    tainted: bool = False
+    taint_warning: str | None = None
+    claimed_intent: str | None = None
+
+
+class ToolApprovalResolvedEvent(RunEvent):
+    """通知应用与界面层挂起的工具审批已完成裁决或被中断。"""
+
+    type: Literal["tool_approval_resolved"] = "tool_approval_resolved"
+    approval_id: str
+    tool_call_id: str
+    tool_name: str
+    decision: ApprovalOutcome
+    reason: str | None = None
+
+
 class ToolExecutionStartEvent(RunEvent):
     type: Literal["tool_execution_start"] = "tool_execution_start"
     tool_call_id: str
     tool_name: str
     args: dict[str, JSONValue] = Field(default_factory=dict)
+    intent: str | None = None
 
 
 class ToolExecutionUpdateEvent(RunEvent):
@@ -131,6 +162,8 @@ type AgentEvent = Annotated[
     | MessageStartEvent
     | MessageUpdateEvent
     | MessageEndEvent
+    | ToolApprovalRequestedEvent
+    | ToolApprovalResolvedEvent
     | ToolExecutionStartEvent
     | ToolExecutionUpdateEvent
     | ToolExecutionEndEvent,

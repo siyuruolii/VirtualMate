@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from virtualmate.agent import (
     AgentEndEvent,
+    AgentToolResult,
     ChatPayload,
     CompactionPayload,
     CompactionRecorded,
@@ -28,12 +29,17 @@ from virtualmate.agent import (
     RunTrace,
     RunTrigger,
     StopReason,
+    ToolApprovalRequestedEvent,
+    ToolApprovalResolvedEvent,
+    ToolExecutionEndEvent,
+    ToolExecutionStartEvent,
     TraceObserver,
     TraceSpan,
     TraceStatus,
+    TurnEndEvent,
     TurnStartEvent,
 )
-from virtualmate.messages import AssistantMessage, TextContent, Usage
+from virtualmate.messages import AssistantMessage, TextContent, ToolCallContent, Usage
 from virtualmate.traces import (
     TRACE_SCHEMA_VERSION,
     FailingTraceSink,
@@ -1232,6 +1238,126 @@ class TracesStoreTest(unittest.TestCase):
                     )
                 finally:
                     close_traces(reopened_conn)
+
+    def test_tool_approval_span_and_security_attributes_zero_content_persistence(
+        self,
+    ) -> None:
+        run_id = "f" * 32
+        secret_cmd = "cat /etc/shadow"
+        secret_reason = "SECRET_REJECT_REASON"
+        secret_intent = "SECRET_INTENT_TEXT"
+        observer = TraceObserver(run_id, role_id="role-1", trigger="send")
+        observer.on_event(TurnStartEvent(run_id=run_id, round_number=1))
+        observer.on_event(
+            MessageEndEvent(
+                run_id=run_id,
+                message_id="m-assist",
+                message=AssistantMessage(
+                    message_id="m-assist",
+                    content=(
+                        ToolCallContent(
+                            tool_call_id="tc-1",
+                            name="bash",
+                            arguments={"command": secret_cmd},
+                        ),
+                    ),
+                    model="m",
+                    finish_reason="tool_calls",
+                ),
+            )
+        )
+        observer.on_event(
+            ToolApprovalRequestedEvent(
+                run_id=run_id,
+                approval_id="app-1",
+                tool_call_id="tc-1",
+                tool_name="bash",
+                domain="host_command",
+                risk_level="L3",
+                source="builtin",
+                summary=f"执行本机命令：{secret_cmd}",
+                display={"command": secret_cmd, "cwd": "/tmp", "timeout": 5},
+                tainted=True,
+                taint_warning="来源：read",
+                claimed_intent=secret_intent,
+            )
+        )
+        observer.on_event(
+            ToolApprovalResolvedEvent(
+                run_id=run_id,
+                approval_id="app-1",
+                tool_call_id="tc-1",
+                tool_name="bash",
+                decision="rejected",
+                reason=secret_reason,
+            )
+        )
+        observer.on_event(
+            ToolExecutionStartEvent(
+                run_id=run_id,
+                tool_call_id="tc-1",
+                tool_name="bash",
+                args={"command": secret_cmd},
+                intent=secret_intent,
+            )
+        )
+        observer.on_event(
+            ToolExecutionEndEvent(
+                run_id=run_id,
+                tool_call_id="tc-1",
+                tool_name="bash",
+                result=AgentToolResult(
+                    content=(TextContent(text=f"拒绝：{secret_reason}"),),
+                    details={
+                        "error_type": "denied",
+                        "veto_code": "sensitive_path",
+                        "loop_guard_triggered": False,
+                        "content_trust": "workspace",
+                        "secrets_scrubbed": True,
+                    },
+                ),
+                is_error=True,
+            )
+        )
+        observer.on_event(
+            TurnEndEvent(run_id=run_id, round_number=1, status="ok", tool_results=[])
+        )
+        observer.on_event(AgentEndEvent(run_id=run_id, messages=[], status="ok"))
+        trace = observer.finalize("ok")
+
+        self.assertFalse(trace.content_captured)
+        serialized = trace.model_dump_json()
+        for forbidden in (secret_cmd, secret_reason, secret_intent):
+            self.assertNotIn(forbidden, serialized)
+
+        approval_span = next(s for s in trace.spans if s.operation == "tool_approval")
+        self.assertEqual(approval_span.attributes["domain"], "host_command")
+        self.assertEqual(approval_span.attributes["risk_level"], "L3")
+        self.assertEqual(approval_span.attributes["source"], "builtin")
+        self.assertEqual(approval_span.attributes["decision"], "rejected")
+        self.assertIs(approval_span.attributes["tainted"], True)
+        self.assertIn("wait_ms", approval_span.attributes)
+
+        exec_span = next(s for s in trace.spans if s.operation == "execute_tool")
+        self.assertEqual(exec_span.attributes["content_trust"], "workspace")
+        self.assertIs(exec_span.attributes["secrets_scrubbed"], True)
+        self.assertIs(exec_span.attributes["loop_guard_triggered"], False)
+        self.assertEqual(exec_span.attributes["veto_code"], "sensitive_path")
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces.sqlite3"
+            conn = connect_traces(db_path)
+            try:
+                self.assertEqual(
+                    int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                    TRACE_SCHEMA_VERSION,
+                )
+                store = TraceStore(conn)
+                store.record(trace)
+                loaded = store.get_run(run_id)
+                self.assertEqual(loaded, trace)
+            finally:
+                close_traces(conn)
 
 
 if __name__ == "__main__":

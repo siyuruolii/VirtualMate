@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 from pydantic import JsonValue
 
@@ -577,6 +578,7 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
             metadata=ToolMetadata(
                 domain="workspace_read", risk_level="L0", content_trust="workspace"
             ),
+            workspace=Path.cwd(),
         )
 
         class SingleTurnOverflowModel(StreamingProvider):
@@ -738,12 +740,16 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             definition=ToolDefinition(
                 name="read",
                 description="读",
-                parameters={"type": "object", "properties": {}},
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
             ),
             execute=ok_tool,
             metadata=ToolMetadata(
                 domain="workspace_read", risk_level="L0", content_trust="workspace"
             ),
+            workspace=Path.cwd(),
         )
 
         class ThreeOverflowsModel(StreamingProvider):
@@ -773,7 +779,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                     tool_call=ToolCallContent(
                         tool_call_id=f"c-{self.main_calls}",
                         name="read",
-                        arguments={},
+                        arguments={"path": "t.txt"},
                     )
                 )
                 yield ProviderResponseEndEvent(
@@ -918,12 +924,16 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             definition=ToolDefinition(
                 name="read",
                 description="读日志",
-                parameters={"type": "object", "properties": {}},
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
             ),
             execute=large_tool,
             metadata=ToolMetadata(
                 domain="workspace_read", risk_level="L0", content_trust="workspace"
             ),
+            workspace=Path.cwd(),
         )
 
         class TwoRoundModel(StreamingProvider):
@@ -940,7 +950,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                         tool_call=ToolCallContent(
                             tool_call_id="c-round1",
                             name="read",
-                            arguments={},
+                            arguments={"path": "big.log"},
                         )
                     )
                     yield ProviderResponseEndEvent(
