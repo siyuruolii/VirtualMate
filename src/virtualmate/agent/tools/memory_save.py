@@ -6,7 +6,14 @@ from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import MemoryCategory, MemoryStore
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 
 SAVE_MEMORY_TOOL = "save_memory"
 
@@ -23,13 +30,40 @@ class _SaveMemoryInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    text: str
-    category: MemoryCategory
-    keywords: list[str] = Field(default_factory=list)
-    replaces_ids: list[str] = Field(default_factory=list)
-    pinned: bool = False
-    expires_at: str | None = None
-    ttl_days: int | None = None
+    text: str = Field(
+        min_length=1,
+        max_length=500,
+        description="简洁陈述的记忆正文（1–500 字），勿含密钥或密码。",
+    )
+    category: MemoryCategory = Field(
+        description=(
+            "记忆分类：preference(偏好)、profile(个人事实)、"
+            "relationship(互动约定)、project(长期事项)、note(临时动态/待办，默认避免过度泛化)。"
+        )
+    )
+    keywords: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        description="2–5 个检索关键词或上位场景词（最多 8 个），便于后续召回。",
+    )
+    replaces_ids: list[str] = Field(
+        default_factory=list,
+        description="要取代或合并的旧记忆 ID 列表；更新旧记忆时填入，旧条目会自动归档。",
+    )
+    pinned: bool = Field(
+        default=False,
+        description="是否置顶常驻；健康禁忌、过敏与核心底线设为 true。",
+    )
+    expires_at: str | None = Field(
+        default=None,
+        description="具体过期日期（YYYY-MM-DD），仅 category='note' 时可用；需先调 get_local_time 确认日期。",
+    )
+    ttl_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=365,
+        description="相对过期天数（1–365 天），仅 category='note' 时可用；与 expires_at 二选一。",
+    )
 
 
 def save_memory_tool(memory_store: MemoryStore) -> Tool:
@@ -69,12 +103,10 @@ def save_memory_tool(memory_store: MemoryStore) -> Tool:
         ToolDefinition(
             name=SAVE_MEMORY_TOOL,
             description=(
-                "保存、演进或合并当前角色的记忆。临时心情或阶段性约束默认用 category='note' 避免过度泛化；"
-                "健康禁忌、过敏与核心底线请设 pinned=true；顺手补充 2-5 个上位或场景 keywords；"
-                "相对天数过期用 ttl_days（1-365），具体日历日期请先调用 get_local_time 再填 expires_at（YYYY-MM-DD）；"
-                "取代旧记忆时将旧 ID 填入 replaces_ids。"
+                "保存、演进或合并当前角色记忆。用于长期偏好/事实/约定/事项或近期便签；"
+                "勿存一次性微任务或密钥。"
             ),
-            parameters=_SaveMemoryInput.model_json_schema(),
+            parameters=build_tool_parameters(_SaveMemoryInput),
         ),
         execute,
         ToolMetadata(
@@ -85,4 +117,5 @@ def save_memory_tool(memory_store: MemoryStore) -> Tool:
             content_trust="trusted",
             mutates_workspace=False,
         ),
+        input_model=_SaveMemoryInput,
     )

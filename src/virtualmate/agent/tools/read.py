@@ -8,7 +8,14 @@ from pydantic import Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._file_io import PathInput, read_text, target
 
 MAX_READ_BYTES = 50 * 1024
@@ -18,8 +25,16 @@ MAX_READ_LINES = 2000
 class _ReadInput(PathInput):
     """指定读取的起始行与可选行数。"""
 
-    offset: int = Field(default=1, ge=1)
-    limit: int | None = Field(default=None, ge=1)
+    path: str = Field(
+        min_length=1,
+        description="工作区相对文件路径（如 'notes/todo.md'），不含 '..' 或绝对路径。",
+    )
+    offset: int = Field(default=1, ge=1, description="起始行号（从 1 开始），默认 1。")
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        description="最多读取行数（省略则按单次上限 2000 行读取）。",
+    )
 
 
 def _read(root: Path, request: _ReadInput) -> ToolResult:
@@ -76,8 +91,8 @@ def read_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             "read",
-            "按行读取工作区内的 UTF-8 文本文件。",
-            _ReadInput.model_json_schema(),
+            "按行读取工作区内 UTF-8 文本文件（单次上限 2000 行或 50 KiB）；读文件优先于 bash。",
+            build_tool_parameters(_ReadInput),
         ),
         execute,
         ToolMetadata(
@@ -89,4 +104,5 @@ def read_tool(root: Path) -> Tool:
             mutates_workspace=False,
         ),
         workspace=root,
+        input_model=_ReadInput,
     )

@@ -3,19 +3,29 @@
 import asyncio
 from pathlib import Path
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._file_io import PathInput, file_lock, replace_text
 
 
 class _WriteInput(PathInput):
     """指定用于创建或覆盖文件的完整正文。"""
 
-    content: str
+    path: str = Field(
+        min_length=1,
+        description="工作区相对文件路径（如 'notes/summary.md'）。",
+    )
+    content: str = Field(description="要写入的完整 UTF-8 文件正文。")
 
 
 def write_tool(root: Path) -> Tool:
@@ -41,8 +51,8 @@ def write_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             "write",
-            "创建或完整覆盖工作区内的 UTF-8 文件。",
-            _WriteInput.model_json_schema(),
+            "创建新文件或完整覆盖工作区内 UTF-8 文件（自动创建父目录）；局部修改优先用 edit。",
+            build_tool_parameters(_WriteInput),
         ),
         execute,
         ToolMetadata(
@@ -54,4 +64,5 @@ def write_tool(root: Path) -> Tool:
             mutates_workspace=True,
         ),
         workspace=root,
+        input_model=_WriteInput,
     )

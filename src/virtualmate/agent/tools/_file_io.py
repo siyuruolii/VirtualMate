@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..permission.path_guard import (
     TRASH_DIR_NAME,
@@ -29,7 +29,7 @@ class PathInput(BaseModel):
     """限制工具参数为声明的严格类型及工作区相对路径字符串。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    path: str
+    path: str = Field(min_length=1, description="工作区相对文件路径。")
 
 
 def _parts(raw: str, *, allow_dot: bool = False) -> tuple[str, ...]:

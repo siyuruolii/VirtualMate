@@ -38,6 +38,7 @@ from virtualmate.agent.tools import (
     find_files_tool,
     read_tool,
     search_files_tool,
+    web_fetch_tool,
     write_tool,
 )
 from virtualmate.messages import ToolResult
@@ -93,32 +94,10 @@ def _all_13_tool_registry(workspace: Path) -> dict[str, Tool]:
         *workspace_tools(workspace.parent.parent),
     )
     registry = {tool.definition.name: tool for tool in builtin_9}
-    registry["find_files"] = _stub_tool(
-        "find_files",
-        ToolMetadata(
-            domain="workspace_read", risk_level="L0", content_trust="workspace"
-        ),
-    )
-    registry["search_files"] = _stub_tool(
-        "search_files",
-        ToolMetadata(
-            domain="workspace_read", risk_level="L0", content_trust="workspace"
-        ),
-    )
-    registry["delete_file"] = _stub_tool(
-        "delete_file",
-        ToolMetadata(
-            domain="workspace_write",
-            risk_level="L2",
-            requires_approval_always=True,
-            content_trust="trusted",
-            mutates_workspace=True,
-        ),
-    )
-    registry["web_fetch"] = _stub_tool(
-        "web_fetch",
-        ToolMetadata(domain="web", risk_level="L2", content_trust="external"),
-    )
+    registry["find_files"] = find_files_tool(workspace)
+    registry["search_files"] = search_files_tool(workspace)
+    registry["delete_file"] = delete_file_tool(workspace)
+    registry["web_fetch"] = web_fetch_tool()
     return registry
 
 

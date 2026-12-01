@@ -117,7 +117,9 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(messages[2]["tool_call_id"], "clock")
                 self.assertEqual(set(messages[2]), {"role", "tool_call_id", "content"})
                 self.assertEqual(
-                    messages[2]["content"] == "工具参数无效。", arguments == "{"
+                    messages[2]["content"]
+                    == "工具参数无效：参数不是合法的 JSON 对象，请修正 JSON 语法后重试。",
+                    arguments == "{",
                 )
                 end = events[-1]
                 assert isinstance(end, AgentEndEvent)

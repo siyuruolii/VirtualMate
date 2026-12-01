@@ -6,7 +6,14 @@ from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import MemoryCategory, MemorySearchItem, MemoryStore
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 
 SEARCH_MEMORIES_TOOL = "search_memories"
 
@@ -16,10 +23,24 @@ class _SearchMemoriesInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    query: str | None = None
-    category: MemoryCategory | None = None
-    include_archived: bool = False
-    limit: int = Field(default=5, ge=1, le=20)
+    query: str | None = Field(
+        default=None,
+        description="关键词检索词；省略时按 category 浏览列表。",
+    )
+    category: MemoryCategory | None = Field(
+        default=None,
+        description="按分类过滤（省略则不限分类）。",
+    )
+    include_archived: bool = Field(
+        default=False,
+        description="是否包含已归档记忆，默认 false。",
+    )
+    limit: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description="最多返回条数（1–20），默认 5。",
+    )
 
 
 def _format_search_item(item: MemorySearchItem) -> str:
@@ -74,9 +95,10 @@ def search_memories_tool(memory_store: MemoryStore) -> Tool:
         ToolDefinition(
             name=SEARCH_MEMORIES_TOOL,
             description=(
-                "检索当前角色的溢出或已归档记忆；query 留空时可按 category 直接浏览列表。"
+                "检索当前角色未展开或已归档的记忆；与 search_history 区分，"
+                "本工具查结构化记忆而非聊天原文。"
             ),
-            parameters=_SearchMemoriesInput.model_json_schema(),
+            parameters=build_tool_parameters(_SearchMemoriesInput),
         ),
         execute,
         ToolMetadata(
@@ -87,4 +109,5 @@ def search_memories_tool(memory_store: MemoryStore) -> Tool:
             content_trust="trusted",
             mutates_workspace=False,
         ),
+        input_model=_SearchMemoriesInput,
     )
