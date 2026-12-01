@@ -8,7 +8,7 @@ from pydantic import Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolError, ToolProgress
+from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
 from ._file_io import PathInput, read_text, target
 
 MAX_READ_BYTES = 50 * 1024
@@ -80,4 +80,12 @@ def read_tool(root: Path) -> Tool:
             _ReadInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="workspace_read",
+            risk_level="L0",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="workspace",
+            mutates_workspace=False,
+        ),
     )

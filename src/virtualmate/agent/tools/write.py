@@ -8,7 +8,7 @@ from pydantic import JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolProgress
+from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress
 from ._file_io import PathInput, file_lock, replace_text
 
 
@@ -45,4 +45,12 @@ def write_tool(root: Path) -> Tool:
             _WriteInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="workspace_write",
+            risk_level="L2",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="trusted",
+            mutates_workspace=True,
+        ),
     )

@@ -1,4 +1,4 @@
-"""在工具执行前判断许可并解析命令的工作目录。"""
+"""工具执行前的纯同步权限判定、D11 核心硬底线与参数规范化子包。"""
 
 from pathlib import Path
 
@@ -11,6 +11,81 @@ from ..tools.local_time import LOCAL_TIME_TOOL
 from ..tools.memory_archive import ARCHIVE_MEMORY_TOOL
 from ..tools.memory_save import SAVE_MEMORY_TOOL
 from ..tools.memory_search import SEARCH_MEMORIES_TOOL
+from .evaluator import (
+    MAX_INTENT_CHARS as MAX_INTENT_CHARS,
+)
+from .evaluator import (
+    WORKSPACE_PATH_TOOLS as WORKSPACE_PATH_TOOLS,
+)
+from .evaluator import (
+    check_core_invariants as check_core_invariants,
+)
+from .evaluator import (
+    evaluate_decision as evaluate_decision,
+)
+from .evaluator import (
+    extract_and_strip_intent as extract_and_strip_intent,
+)
+from .models import (
+    Allow as Allow,
+)
+from .models import (
+    ApprovalDetails as ApprovalDetails,
+)
+from .models import (
+    ApprovalGate as ApprovalGate,
+)
+from .models import (
+    ApprovalOutcome as ApprovalOutcome,
+)
+from .models import (
+    ApprovalResolution as ApprovalResolution,
+)
+from .models import (
+    Deny as Deny,
+)
+from .models import (
+    DenyCode as DenyCode,
+)
+from .models import (
+    PolicyDecision as PolicyDecision,
+)
+from .models import (
+    RequireApproval as RequireApproval,
+)
+from .models import (
+    RunPermissionPolicy as RunPermissionPolicy,
+)
+from .models import (
+    RunSecurityState as RunSecurityState,
+)
+from .path_guard import (
+    TRASH_DIR_NAME as TRASH_DIR_NAME,
+)
+from .path_guard import (
+    check_url_ssrf_precheck as check_url_ssrf_precheck,
+)
+from .path_guard import (
+    check_workspace_path as check_workspace_path,
+)
+from .path_guard import (
+    extract_user_urls as extract_user_urls,
+)
+from .path_guard import (
+    is_sensitive_path as is_sensitive_path,
+)
+from .path_guard import (
+    normalize_url as normalize_url,
+)
+from .path_guard import (
+    resolve_workspace_cwd as resolve_workspace_cwd,
+)
+from .shell_guard import (
+    ShellGuardViolation as ShellGuardViolation,
+)
+from .shell_guard import (
+    check_shell_command as check_shell_command,
+)
 
 FILE_TOOL_NAMES = frozenset(("read", "write", "edit"))
 MEMORY_TOOL_NAMES = frozenset(

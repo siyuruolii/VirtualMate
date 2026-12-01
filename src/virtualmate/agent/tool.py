@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -19,6 +19,26 @@ from virtualmate.messages import (
 INTERRUPTED = "工具调用已中断。"
 
 type ToolProgress = Callable[[tuple[TextContent, ...]], None]
+type CapabilityDomain = Literal[
+    "core", "memory", "workspace_read", "workspace_write", "web", "host_command"
+]
+type RiskLevel = Literal["L0", "L1", "L2", "L3"]
+type ToolSource = Literal["builtin", "external"]
+type ContentTrust = Literal["trusted", "workspace", "external"]
+
+
+@dataclass(frozen=True)
+class ToolMetadata:
+    """描述单个工具的能力归属、风险等级、审批要求、内容可信度与扩展位。"""
+
+    domain: CapabilityDomain
+    risk_level: RiskLevel
+    source: ToolSource = "builtin"
+    requires_approval_always: bool = False
+    content_trust: ContentTrust = "trusted"
+    mutates_workspace: bool = False
+    always_on: bool = True
+    search_hint: tuple[str, ...] = ()
 
 
 class StopSignal(Protocol):
@@ -39,12 +59,13 @@ class ToolError(Exception):
 
 @dataclass(frozen=True)
 class Tool:
-    """绑定工具声明和异步执行器，命令工具还携带执行前检查所用的工作区。"""
+    """绑定工具声明、元数据、异步执行器与可选工作区根路径。"""
 
     definition: ToolDefinition
     execute: Callable[
         [dict[str, JsonValue], ToolProgress, StopSignal | None], Awaitable[ToolResult]
     ]
+    metadata: ToolMetadata
     workspace: Path | None = None
 
 

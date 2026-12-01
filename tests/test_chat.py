@@ -39,6 +39,7 @@ from virtualmate.agent import (
     RunTrace,
     RunTrigger,
     Tool,
+    ToolMetadata,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
     TurnEndEvent,
@@ -977,6 +978,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class TwoTurnModel(StreamingProvider):
@@ -1090,6 +1094,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class MultiTurnModel(StreamingProvider):
@@ -1304,6 +1311,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class FailAfterToolThenSucceed(StreamingProvider):
@@ -1412,6 +1422,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         for trace_fails in (False, True):
@@ -1550,6 +1563,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
         policy = ToolResultPruningPolicy(
             high_watermark_tokens=2444,
@@ -1816,6 +1832,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=read_log,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         call_count = 0
@@ -1940,6 +1959,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=handle_file,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
         write_tool = Tool(
             definition=ToolDefinition(
@@ -1951,6 +1973,12 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=handle_file,
+            metadata=ToolMetadata(
+                domain="workspace_write",
+                risk_level="L2",
+                content_trust="trusted",
+                mutates_workspace=True,
+            ),
         )
 
         class CompactionChatModel(StreamingProvider):

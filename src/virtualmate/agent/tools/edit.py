@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolError, ToolProgress
+from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
 from ._file_io import PathInput, file_lock, read_text, replace_text, target
 
 
@@ -71,4 +71,12 @@ def edit_tool(root: Path) -> Tool:
             _EditInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="workspace_write",
+            risk_level="L2",
+            source="builtin",
+            requires_approval_always=False,
+            content_trust="trusted",
+            mutates_workspace=True,
+        ),
     )

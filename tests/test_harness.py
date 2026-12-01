@@ -34,6 +34,7 @@ from virtualmate.agent import (
     RoleProfile,
     RunTrace,
     Tool,
+    ToolMetadata,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
     TraceObserver,
@@ -323,6 +324,13 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=_noop_execute,  # type: ignore[arg-type]
+            metadata=ToolMetadata(
+                domain="host_command",
+                risk_level="L3",
+                requires_approval_always=True,
+                content_trust="workspace",
+                mutates_workspace=True,
+            ),
             workspace=None,
         )
         unknown_tool = Tool(
@@ -332,6 +340,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=_noop_execute,  # type: ignore[arg-type]
+            metadata=ToolMetadata(domain="core", risk_level="L0"),
         )
 
         model = RecordingModel()
@@ -555,6 +564,9 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=_execute_cjk,  # type: ignore[arg-type]
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class TwoRoundToolModel(StreamingProvider):

@@ -91,7 +91,12 @@ from .memory import run_memory_consolidation as run_memory_consolidation
 from .memory import run_pre_compaction_flush as run_pre_compaction_flush
 from .memory import select_core_memories as select_core_memories
 from .provider_events import ProviderErrorKind as ProviderErrorKind
+from .tool import CapabilityDomain as CapabilityDomain
+from .tool import ContentTrust as ContentTrust
+from .tool import RiskLevel as RiskLevel
 from .tool import Tool as Tool
+from .tool import ToolMetadata as ToolMetadata
+from .tool import ToolSource as ToolSource
 from .tools import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
 from .tools import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
 from .tools import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL

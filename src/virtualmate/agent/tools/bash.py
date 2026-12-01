@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import TextContent, ToolResult
 
-from ..tool import INTERRUPTED, StopSignal, Tool, ToolError, ToolProgress
+from ..tool import INTERRUPTED, StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
 from ._windows_job import WindowsJob
 
 COMMAND_TOOL_NAME = "bash"
@@ -253,5 +253,13 @@ def bash_tool(workspace: Path) -> Tool:
             parameters=_CommandInput.model_json_schema(),
         ),
         execute,
+        ToolMetadata(
+            domain="host_command",
+            risk_level="L3",
+            source="builtin",
+            requires_approval_always=True,
+            content_trust="workspace",
+            mutates_workspace=True,
+        ),
         workspace=workspace,
     )

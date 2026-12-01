@@ -31,6 +31,7 @@ from virtualmate.agent import (
     ContextGovernor,
     RoleProfile,
     Tool,
+    ToolMetadata,
     ToolResultPruningPolicy,
     TurnEndEvent,
     run_observed_turn,
@@ -573,6 +574,9 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             execute=big_read,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class SingleTurnOverflowModel(StreamingProvider):
@@ -737,6 +741,9 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=ok_tool,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class ThreeOverflowsModel(StreamingProvider):
@@ -914,6 +921,9 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                 parameters={"type": "object", "properties": {}},
             ),
             execute=large_tool,
+            metadata=ToolMetadata(
+                domain="workspace_read", risk_level="L0", content_trust="workspace"
+            ),
         )
 
         class TwoRoundModel(StreamingProvider):
