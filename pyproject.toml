@@ -130,7 +130,7 @@ allowed_importers = ["virtualmate.conversations"]
 [[tool.importlinter.contracts]]
 name = "Application callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.application.chat", "virtualmate.application.memories", "virtualmate.application.roles", "virtualmate.application._timeline", "virtualmate.application._memory_adapters", "virtualmate.application._observers", "virtualmate.application._turn_runner"]
+protected_modules = ["virtualmate.application.chat", "virtualmate.application.memories", "virtualmate.application.roles", "virtualmate.application._approval", "virtualmate.application._timeline", "virtualmate.application._memory_adapters", "virtualmate.application._observers", "virtualmate.application._turn_runner"]
 allowed_importers = ["virtualmate.application"]
 
 [[tool.importlinter.contracts]]

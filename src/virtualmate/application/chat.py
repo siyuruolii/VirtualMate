@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic, perf_counter
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -32,16 +33,19 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     TraceObserver,
     TraceSink,
+    default_permission_policy,
+    extract_user_urls,
     format_memory_update_section,
     format_persona_update_section,
     memory_tools,
     select_core_memories,
 )
 from virtualmate.conversations import Conversations, MessageEntry
-from virtualmate.messages import TextContent, UserMessage
+from virtualmate.messages import Message, TextContent, ToolResultMessage, UserMessage
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 
+from ._approval import _RunApprovalCoordinator
 from ._memory_adapters import (
     _latest_user_text,
     _merge_turn_tools,
@@ -93,6 +97,20 @@ class ActiveRun:
     run_id: str
     stop: asyncio.Event
     task: asyncio.Task[None]
+    approval: _RunApprovalCoordinator
+
+
+def _has_untrusted_history_since_last_user(history: Sequence[Message]) -> bool:
+    """检查最新用户消息之后是否已有带 untrusted=True 的已落盘工具结果，用于续跑继承污点。"""
+    for message in reversed(history):
+        if isinstance(message, UserMessage):
+            return False
+        if (
+            isinstance(message, ToolResultMessage)
+            and message.metadata.get("untrusted") is True
+        ):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -501,6 +519,13 @@ class Chat:
         turn_tools = _merge_turn_tools(
             self.tools, memory_tools(memory_store, history_reader)
         )
+        latest_user_prompt = text if text is not None else _latest_user_text(history)
+        user_urls = (
+            extract_user_urls(latest_user_prompt) if latest_user_prompt else frozenset()
+        )
+        policy = default_permission_policy(turn_tools, user_provided_urls=user_urls)
+        initial_tainted = _has_untrusted_history_since_last_user(history)
+        approval = _RunApprovalCoordinator()
 
         prepared = _PreparedTurn(
             role_id=role_id,
@@ -524,6 +549,9 @@ class Chat:
             today_local=today_local,
             entry_ids_by_message_id=entry_ids_by_message_id,
             turn_tools=turn_tools,
+            policy=policy,
+            approval_gate=approval,
+            initial_tainted=initial_tainted,
             conversation_id=conversation.id,
             user_entry=user_entry,
             hub=hub,
@@ -531,14 +559,31 @@ class Chat:
             stop=asyncio.Event(),
         )
         task = asyncio.create_task(self.drive(prepared))
-        self.active[role_id] = ActiveRun(run_id, prepared.stop, task)
+        self.active[role_id] = ActiveRun(run_id, prepared.stop, task, approval)
         return run_id
 
+    def resolve_approval(
+        self,
+        role_id: str,
+        run_id: str,
+        approval_id: str,
+        decision: Literal["approved", "rejected"],
+        reason: str | None = None,
+    ) -> None:
+        """校验活动运行与挂起审批标识并提交人工审批裁决。"""
+        if decision not in ("approved", "rejected"):
+            raise ValueError("审批决策仅支持 approved 或 rejected。")
+        run = self.active.get(role_id)
+        if run is None or run.run_id != run_id:
+            raise ValueError("目标运行已结束或不存在，无法提交审批裁决。")
+        run.approval.resolve(approval_id, decision, reason)
+
     def stop(self, run_id: str) -> None:
-        """向匹配运行标识的活动任务发出停止信号，终态由运行任务发布。"""
+        """向匹配运行标识的活动任务发出停止信号并唤醒挂起审批，终态由运行任务发布。"""
         for run in self.active.values():
             if run.run_id == run_id:
                 run.stop.set()
+                run.approval.interrupt()
                 return
 
     async def close(self) -> None:
@@ -546,6 +591,7 @@ class Chat:
         runs = tuple(self.active.values())
         for run in runs:
             run.stop.set()
+            run.approval.interrupt()
         await asyncio.gather(*(run.task for run in runs))
         hooks = tuple(self._close_hooks)
         if hooks:

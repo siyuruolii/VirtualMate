@@ -1,10 +1,9 @@
-"""单次工具调用生命周期：执行 Stage 1 策略校验、Stage 2 审批门控（或 fail-closed）与 Stage 3 脱敏/围栏执行。"""
+"""单次工具调用生命周期：执行 Stage 1 策略校验、Stage 2 顺序异步审批与 Stage 3 脱敏/围栏执行。"""
 
 import asyncio
 import re
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
-from typing import overload
 
 from pydantic import JsonValue, ValidationError
 
@@ -17,7 +16,6 @@ from virtualmate.messages import (
 
 from ._redaction import scrub_text_blocks, scrub_tool_result
 from .permission import (
-    WORKSPACE_PATH_TOOLS,
     Allow,
     ApprovalDetails,
     ApprovalGate,
@@ -26,13 +24,8 @@ from .permission import (
     RequireApproval,
     RunPermissionPolicy,
     RunSecurityState,
-    check_workspace_path,
-    checked_arguments,
     evaluate_decision,
-    extract_and_strip_intent,
-    permits_tool,
 )
-from .permission.shell_guard import check_shell_command
 from .tool import (
     INTERRUPTED,
     ContentTrust,
@@ -106,10 +99,12 @@ def _fence_untrusted_result(
     result: ToolResult,
     content_trust: ContentTrust,
 ) -> ToolResult:
-    """对外部与工作区内容结果附加可信度元数据，并为 external 非错误输出包裹 <untrusted_content> 围栏。"""
+    """附加内容可信度元数据，并为 external 非错误输出包裹 <untrusted_content> 数据围栏。"""
     if content_trust == "trusted":
-        return result
-    updated_meta = {
+        return result.model_copy(
+            update={"metadata": {**result.metadata, "content_trust": "trusted"}}
+        )
+    updated_meta: dict[str, JsonValue] = {
         **result.metadata,
         "content_trust": content_trust,
         "untrusted": True,
@@ -140,9 +135,6 @@ async def _run_tool_body(
     arguments: dict[str, JsonValue],
     stop: asyncio.Event,
     report: ToolProgress,
-    *,
-    record_scrub_metadata: bool,
-    apply_trust_metadata: bool,
 ) -> _ExecutionResult:
     """执行工具主体并完成终态脱敏与数据围栏，返回终态消息与输出产生标记。"""
     try:
@@ -167,15 +159,10 @@ async def _run_tool_body(
             False,
         )
 
-    scrubbed = scrub_tool_result(raw_result, record_metadata=record_scrub_metadata)
-    if apply_trust_metadata:
-        final_result = _fence_untrusted_result(
-            call.name, scrubbed, tool.metadata.content_trust
-        )
-    elif tool.metadata.content_trust == "external":
-        final_result = _fence_untrusted_result(call.name, scrubbed, "external")
-    else:
-        final_result = scrubbed
+    scrubbed = scrub_tool_result(raw_result, record_metadata=True)
+    final_result = _fence_untrusted_result(
+        call.name, scrubbed, tool.metadata.content_trust
+    )
     produced_output = any(block.text for block in final_result.content)
     return _ExecutionResult(tool_result(call, final_result), produced_output)
 
@@ -185,9 +172,6 @@ async def _stream_coalesced_execution(
     tool: Tool,
     arguments: dict[str, JsonValue],
     stop: asyncio.Event,
-    *,
-    record_scrub_metadata: bool,
-    apply_trust_metadata: bool,
 ) -> AsyncGenerator[tuple[TextContent, ...] | _ExecutionResult]:
     """复用 latest 合并通道流式脱敏预览快照，并在终态交付 _ExecutionResult。"""
     changed = asyncio.Event()
@@ -210,8 +194,6 @@ async def _stream_coalesced_execution(
                 arguments,
                 stop,
                 report,
-                record_scrub_metadata=record_scrub_metadata,
-                apply_trust_metadata=apply_trust_metadata,
             )
         finally:
             changed.set()
@@ -231,16 +213,16 @@ async def _stream_coalesced_execution(
         await asyncio.gather(execution, return_exceptions=True)
 
 
-async def _execute_tool_steps(
+async def execute_tool(
     call: ToolCallContent,
     tools: Mapping[str, Tool],
     stop: asyncio.Event,
     *,
     policy: RunPermissionPolicy,
-    security: RunSecurityState,
-    approval_gate: ApprovalGate | None,
+    security: RunSecurityState = RunSecurityState(),
+    approval_gate: ApprovalGate | None = None,
 ) -> AsyncGenerator[ToolExecutionStep]:
-    """执行完整三段单次工具调用生命周期并产出结构化 ToolExecutionStep。"""
+    """执行完整三段单次工具调用生命周期（策略校验 -> 顺序异步审批 -> 脱敏/围栏执行）。"""
     if stop.is_set():
         yield ToolExecutionStarted(intent=None)
         yield ToolCallOutcome(
@@ -253,10 +235,21 @@ async def _execute_tool_steps(
         call.name, call.tool_call_id, call.arguments, tools, policy, security
     )
     if isinstance(decision, Deny):
+        deny_metadata: dict[str, JsonValue] = {
+            "error_type": decision.error_type,
+            "veto_code": decision.code,
+        }
+        if decision.code == "loop_guard":
+            deny_metadata["loop_guard_triggered"] = True
         yield ToolExecutionStarted(intent=decision.intent)
         yield ToolCallOutcome(
-            message=failed_tool_result(
-                call, decision.reason, error_type=decision.error_type
+            message=tool_result(
+                call,
+                ToolResult.from_text(
+                    decision.reason,
+                    is_error=True,
+                    metadata=deny_metadata,
+                ),
             ),
             security=next_security,
             finalize_turn=decision.finalize_turn,
@@ -283,16 +276,23 @@ async def _execute_tool_steps(
             )
         finally:
             approval_gate.close_request(decision.details.approval_id)
-        yield ToolApprovalFinished(decision.details, resolution)
-        if resolution.decision != "approved" or stop.is_set():
+        effective_resolution = (
+            ApprovalResolution(decision="interrupted")
+            if stop.is_set() and resolution.decision == "approved"
+            else resolution
+        )
+        yield ToolApprovalFinished(decision.details, effective_resolution)
+        if effective_resolution.decision != "approved" or stop.is_set():
             yield ToolExecutionStarted(intent=decision.intent)
-            if resolution.decision == "interrupted" or stop.is_set():
+            if effective_resolution.decision == "interrupted" or stop.is_set():
                 outcome_msg = failed_tool_result(
                     call, INTERRUPTED, error_type="interrupted"
                 )
             else:
                 reason_suffix = (
-                    f"（用户说明：{resolution.reason}）" if resolution.reason else ""
+                    f"（用户说明：{effective_resolution.reason}）"
+                    if effective_resolution.reason
+                    else ""
                 )
                 outcome_msg = tool_result(
                     call,
@@ -322,8 +322,6 @@ async def _execute_tool_steps(
         tool,
         dict(normalized_args),
         stop,
-        record_scrub_metadata=True,
-        apply_trust_metadata=True,
     ):
         if isinstance(item, _ExecutionResult):
             outcome = item
@@ -333,116 +331,3 @@ async def _execute_tool_steps(
     if tool.metadata.content_trust != "trusted" and outcome.produced_output:
         next_security = next_security.mark_tainted(call.name)
     yield ToolCallOutcome(message=outcome.message, security=next_security)
-
-
-async def _execute_tool_legacy(
-    call: ToolCallContent,
-    tools: Mapping[str, Tool],
-    stop: asyncio.Event,
-) -> AsyncGenerator[tuple[TextContent, ...] | ToolResultMessage]:
-    """Slice 1 过渡兼容路径（policy=None）：执行 Stage 1A/1B 基础护栏与 Stage 3 脱敏/围栏。"""
-    if stop.is_set():
-        yield failed_tool_result(call, INTERRUPTED, error_type="interrupted")
-        return
-    tool = tools.get(call.name)
-    if tool is None or not permits_tool(call.name, tool):
-        yield failed_tool_result(
-            call, "当前运行不允许调用此工具。", error_type="denied"
-        )
-        return
-
-    stripped_args, _, intent_valid = extract_and_strip_intent(call.arguments)
-    if not intent_valid:
-        yield failed_tool_result(call, "工具参数无效。", error_type="invalid_args")
-        return
-
-    if call.name in WORKSPACE_PATH_TOOLS and isinstance(stripped_args.get("path"), str):
-        raw_path = stripped_args["path"]
-        assert isinstance(raw_path, str)
-        norm_path, path_err = check_workspace_path(
-            raw_path, allow_dot=call.name in ("find_files", "search_files")
-        )
-        if path_err is not None or norm_path is None:
-            yield failed_tool_result(
-                call, path_err or "工作区路径未通过安全检查。", error_type="denied"
-            )
-            return
-        stripped_args["path"] = norm_path
-
-    try:
-        checked_args = checked_arguments(call.name, tool, stripped_args)
-    except ToolError as error:
-        yield failed_tool_result(call, str(error), error_type="tool_error")
-        return
-
-    if call.name == "bash" and isinstance(checked_args.get("command"), str):
-        raw_cmd = checked_args["command"]
-        assert isinstance(raw_cmd, str)
-        violation = check_shell_command(raw_cmd, tool.workspace)
-        if violation is not None:
-            yield failed_tool_result(call, violation.reason, error_type="denied")
-            return
-
-    async for item in _stream_coalesced_execution(
-        call,
-        tool,
-        dict(checked_args),
-        stop,
-        record_scrub_metadata=False,
-        apply_trust_metadata=False,
-    ):
-        if isinstance(item, _ExecutionResult):
-            yield item.message
-        else:
-            yield item
-
-
-@overload
-def execute_tool(
-    call: ToolCallContent,
-    tools: Mapping[str, Tool],
-    stop: asyncio.Event,
-    *,
-    policy: None = None,
-) -> AsyncGenerator[tuple[TextContent, ...] | ToolResultMessage]:
-    """过渡兼容模式（policy=None）：产出文本预览元组或终态 ToolResultMessage。"""
-    ...
-
-
-@overload
-def execute_tool(
-    call: ToolCallContent,
-    tools: Mapping[str, Tool],
-    stop: asyncio.Event,
-    *,
-    policy: RunPermissionPolicy,
-    security: RunSecurityState = ...,
-    approval_gate: ApprovalGate | None = None,
-) -> AsyncGenerator[ToolExecutionStep]:
-    """策略驱动模式：产出完整三段生命周期 ToolExecutionStep。"""
-    ...
-
-
-def execute_tool(
-    call: ToolCallContent,
-    tools: Mapping[str, Tool],
-    stop: asyncio.Event,
-    *,
-    policy: RunPermissionPolicy | None = None,
-    security: RunSecurityState = RunSecurityState(),
-    approval_gate: ApprovalGate | None = None,
-) -> (
-    AsyncGenerator[tuple[TextContent, ...] | ToolResultMessage]
-    | AsyncGenerator[ToolExecutionStep]
-):
-    """执行工具调用：传入 policy 时产出 ToolExecutionStep，未传时保持 Slice 1 过渡兼容。"""
-    if policy is None:
-        return _execute_tool_legacy(call, tools, stop)
-    return _execute_tool_steps(
-        call,
-        tools,
-        stop,
-        policy=policy,
-        security=security,
-        approval_gate=approval_gate,
-    )

@@ -14,6 +14,7 @@ from virtualmate.agent import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    ApprovalGate,
     CompactionAttempt,
     CompactionEndEvent,
     CompactionPolicy,
@@ -30,10 +31,13 @@ from virtualmate.agent import (
     Model,
     PersistenceRecorded,
     RoleProfile,
+    RunPermissionPolicy,
     RunStatus,
     RunTrace,
     StopReason,
     Tool,
+    ToolApprovalRequestedEvent,
+    ToolApprovalResolvedEvent,
     ToolResultPruningPolicy,
     TurnEndEvent,
     TurnStartEvent,
@@ -76,6 +80,9 @@ class _PreparedTurn:
     today_local: str
     entry_ids_by_message_id: Mapping[str, str]
     turn_tools: tuple[Tool, ...]
+    policy: RunPermissionPolicy
+    approval_gate: ApprovalGate | None
+    initial_tainted: bool
     conversation_id: str
     user_entry: MessageEntry | None
     hub: _RunObserverHub
@@ -389,6 +396,9 @@ class _ChatTurnRunner:
             if self._ending is None:
                 self._ending = event
             return
+        if isinstance(event, (ToolApprovalRequestedEvent, ToolApprovalResolvedEvent)):
+            self._host.notify(self._turn.role_id, event)
+            return
         if isinstance(event, MessageStartEvent) and isinstance(
             event.message, ToolResultMessage
         ):
@@ -434,6 +444,9 @@ class _ChatTurnRunner:
                     run_id=self._turn.run_id,
                     stop=self._turn.stop,
                     tools=self._turn.turn_tools,
+                    policy=self._turn.policy,
+                    approval_gate=self._turn.approval_gate,
+                    initial_tainted=self._turn.initial_tainted,
                     already_pruned_ids=self._turn.already_pruned_ids,
                     pruning_policy=self._host.pruning_policy,
                     compaction_policy=self._host.compaction_policy,

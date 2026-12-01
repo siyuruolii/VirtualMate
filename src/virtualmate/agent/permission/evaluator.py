@@ -1,7 +1,7 @@
 """纯同步零 I/O 权限策略求值器：依次执行 1A 前置校验与循环熔断、1B 不可绕过 D11 核心底线、1C 审批判定。"""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from .._redaction import scrub_text
-from ..tool import Tool
+from ..tool import CapabilityDomain, Tool
 from .models import (
     Allow,
     ApprovalDetails,
@@ -41,6 +41,29 @@ WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
 _WORKSPACE_REQUIRED_DOMAINS: frozenset[str] = frozenset(
     {"workspace_read", "workspace_write", "host_command"}
 )
+_DOMAIN_ORDER: dict[CapabilityDomain, int] = {
+    "core": 0,
+    "memory": 1,
+    "workspace_read": 2,
+    "workspace_write": 3,
+    "web": 4,
+    "host_command": 5,
+}
+_CANONICAL_TOOL_ORDER: dict[str, int] = {
+    "get_local_time": 0,
+    "search_memories": 0,
+    "search_history": 1,
+    "save_memory": 2,
+    "archive_memory": 3,
+    "find_files": 0,
+    "read": 1,
+    "search_files": 2,
+    "write": 0,
+    "edit": 1,
+    "delete_file": 2,
+    "web_fetch": 0,
+    "bash": 0,
+}
 
 type _MemoryCategory = Literal[
     "preference", "profile", "relationship", "project", "note"
@@ -501,3 +524,63 @@ def evaluate_decision(
         ),
         next_security,
     )
+
+
+def default_permission_policy(
+    tools: Sequence[Tool],
+    *,
+    user_provided_urls: frozenset[str] = frozenset(),
+) -> RunPermissionPolicy:
+    """为未显式传入策略的调用方从已注册内置工具推导安全的向后兼容运行策略。"""
+    workspace_roots = [tool.workspace for tool in tools if tool.workspace is not None]
+    workspace_root = workspace_roots[0] if workspace_roots else None
+    domains: set[CapabilityDomain] = {"core", "memory"}
+    for tool in tools:
+        if tool.metadata.source != "builtin":
+            continue
+        if tool.metadata.domain == "host_command" and tool.workspace is None:
+            continue
+        if (
+            tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
+            and workspace_root is None
+        ):
+            continue
+        domains.add(tool.metadata.domain)
+    return RunPermissionPolicy(
+        enabled_domains=frozenset(domains),
+        workspace_root=workspace_root,
+        user_provided_urls=user_provided_urls,
+        allow_external_tools=False,
+    )
+
+
+def filter_permitted_tools(
+    tools: Sequence[Tool],
+    policy: RunPermissionPolicy,
+) -> tuple[Tool, ...]:
+    """按冻结策略过滤工具并按固定规范域序与常驻优先级排序，确保前缀缓存稳定。"""
+    permitted: list[tuple[tuple[int, int, int, int], Tool]] = []
+    seen_names: set[str] = set()
+    for index, tool in enumerate(tools):
+        name = tool.definition.name
+        if name in seen_names:
+            continue
+        if tool.metadata.source == "external" and not policy.allow_external_tools:
+            continue
+        if tool.metadata.domain not in policy.enabled_domains:
+            continue
+        if (
+            tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
+            and policy.workspace_root is None
+        ):
+            continue
+        seen_names.add(name)
+        sort_key = (
+            0 if tool.metadata.always_on else 1,
+            _DOMAIN_ORDER.get(tool.metadata.domain, 99),
+            _CANONICAL_TOOL_ORDER.get(name, 999),
+            index,
+        )
+        permitted.append((sort_key, tool))
+    permitted.sort(key=lambda item: item[0])
+    return tuple(tool for _, tool in permitted)
