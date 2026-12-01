@@ -270,8 +270,8 @@ def _is_catastrophic_target(raw_target: str, workspace_root: Path | None) -> boo
     if stripped.rstrip("/\\").lower() in {"$home", "${home}", "~", "$env:userprofile"}:
         return True
     if workspace_root is not None:
-        normalized_ws = str(workspace_root).rstrip("/\\").lower()
-        normalized_target = stripped.rstrip("/\\").lower()
+        normalized_ws = str(workspace_root).replace("\\", "/").rstrip("/").lower()
+        normalized_target = stripped.replace("\\", "/").rstrip("/").lower()
         if normalized_target == normalized_ws:
             return True
     return False

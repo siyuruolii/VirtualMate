@@ -381,7 +381,7 @@ def evaluate_decision(
             security,
         )
 
-    workspace_root = policy.workspace_root or tool.workspace
+    workspace_root = policy.workspace_root
     if tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS and workspace_root is None:
         return (
             Deny(

@@ -215,16 +215,19 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
 
             no_ws_policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
-                    {"core", "workspace_read", "workspace_write"}
+                    {"core", "workspace_read", "workspace_write", "host_command"}
                 ),
                 workspace_root=None,
             )
-            d_ws, _ = evaluate_decision(
-                "read", "c4", {"path": "a.txt"}, tools, no_ws_policy
+            ws_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
+                ("read", {"path": "a.txt"}),
+                ("bash", {"cwd": ".", "command": "echo hi", "timeout": 5}),
             )
-            self.assertIsInstance(d_ws, Deny)
-            assert isinstance(d_ws, Deny)
-            self.assertEqual(d_ws.code, "workspace_unconfigured")
+            for name, args in ws_cases:
+                d_ws, _ = evaluate_decision(name, "c4", args, tools, no_ws_policy)
+                self.assertIsInstance(d_ws, Deny, msg=name)
+                assert isinstance(d_ws, Deny)
+                self.assertEqual(d_ws.code, "workspace_unconfigured")
 
             ext_policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"core"}),
@@ -488,6 +491,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 "rm -rf .",
                 "rm -rf ./",
                 f"rm -rf {ws}",
+                f"rm -rf {str(ws).replace(chr(92), '/')}",
                 "rm -rf C:\\",
                 "mkfs.ext4 /dev/sda1",
                 "dd if=/dev/zero of=/dev/sda",
