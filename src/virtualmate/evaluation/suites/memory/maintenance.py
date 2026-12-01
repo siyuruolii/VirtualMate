@@ -166,7 +166,7 @@ def pre_compaction_flush(session: EvalSession) -> None:
         lambda: assert_run_status(trace_b, "cancelled", "cancelled"),
     )
     b_memories = session.call("memories.list", role_id=role_b)
-    with closing(connect(session.directory / "virtualmate-v5.sqlite3")) as conn:
+    with closing(connect(session.directory / "virtualmate-v6.sqlite3")) as conn:
         b_comp_entries = [
             e
             for e in Conversations(conn).timeline_for_role(role_b)

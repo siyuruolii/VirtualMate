@@ -316,7 +316,7 @@ class DesktopTest(unittest.TestCase):
             self.assertIn("error", missing_get)
 
             with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v5.sqlite3")
+                sqlite3.connect(Path(directory) / "virtualmate-v6.sqlite3")
             ) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0

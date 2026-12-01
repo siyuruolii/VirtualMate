@@ -8,6 +8,7 @@ from shutil import which
 
 PERSISTENCE_HELPER_PACKAGES: tuple[str, ...] = (
     "roles",
+    "settings",
     "conversations",
     "role_memory",
     "storage",

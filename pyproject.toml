@@ -35,7 +35,7 @@ include_external_packages = true
 name = "Agent runtime depends on injected interfaces"
 type = "forbidden"
 source_modules = ["virtualmate.agent"]
-forbidden_modules = ["virtualmate.adapters", "virtualmate.smoke", "virtualmate.desktop", "virtualmate.application", "virtualmate.roles", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.storage", "virtualmate.traces", "virtualmate.evaluation", "openai", "sqlite3"]
+forbidden_modules = ["virtualmate.adapters", "virtualmate.smoke", "virtualmate.desktop", "virtualmate.application", "virtualmate.roles", "virtualmate.settings", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.storage", "virtualmate.traces", "virtualmate.evaluation", "openai", "sqlite3"]
 ignore_imports = [
     "virtualmate.agent -> virtualmate.adapters.provider",
     "virtualmate.agent.compaction.* -> virtualmate.adapters.provider",
@@ -85,8 +85,14 @@ allowed_importers = ["virtualmate.adapters", "virtualmate.desktop.fixture"]
 [[tool.importlinter.contracts]]
 name = "Business modules are independent of Agent runtime"
 type = "forbidden"
-source_modules = ["virtualmate.roles", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.messages", "virtualmate.storage"]
+source_modules = ["virtualmate.roles", "virtualmate.settings", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.messages", "virtualmate.storage"]
 forbidden_modules = ["virtualmate.agent", "virtualmate.application", "virtualmate.desktop", "virtualmate.adapters", "virtualmate.traces", "virtualmate.evaluation"]
+
+[[tool.importlinter.contracts]]
+name = "Settings callers use its public interface"
+type = "protected"
+protected_modules = ["virtualmate.settings.settings", "virtualmate.settings.repository"]
+allowed_importers = ["virtualmate.settings"]
 
 [[tool.importlinter.contracts]]
 name = "Trace callers use its public interface"
@@ -98,7 +104,7 @@ allowed_importers = ["virtualmate.traces"]
 name = "Traces is independent of app, desktop, adapters, and business repos"
 type = "forbidden"
 source_modules = ["virtualmate.traces"]
-forbidden_modules = ["virtualmate.application", "virtualmate.desktop", "virtualmate.adapters", "virtualmate.roles", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.storage", "virtualmate.evaluation", "virtualmate.smoke", "openai"]
+forbidden_modules = ["virtualmate.application", "virtualmate.desktop", "virtualmate.adapters", "virtualmate.roles", "virtualmate.settings", "virtualmate.conversations", "virtualmate.role_memory", "virtualmate.storage", "virtualmate.evaluation", "virtualmate.smoke", "openai"]
 ignore_imports = [
     "virtualmate.agent -> virtualmate.adapters.provider",
     "virtualmate.agent.compaction.* -> virtualmate.adapters.provider",
@@ -130,7 +136,7 @@ allowed_importers = ["virtualmate.conversations"]
 [[tool.importlinter.contracts]]
 name = "Application callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.application.chat", "virtualmate.application.memories", "virtualmate.application.roles", "virtualmate.application._approval", "virtualmate.application._timeline", "virtualmate.application._memory_adapters", "virtualmate.application._observers", "virtualmate.application._turn_runner"]
+protected_modules = ["virtualmate.application.chat", "virtualmate.application.memories", "virtualmate.application.roles", "virtualmate.application.settings", "virtualmate.application._approval", "virtualmate.application._timeline", "virtualmate.application._tool_assembly", "virtualmate.application._memory_adapters", "virtualmate.application._observers", "virtualmate.application._turn_runner"]
 allowed_importers = ["virtualmate.application"]
 
 [[tool.importlinter.contracts]]
@@ -155,5 +161,5 @@ allowed_importers = ["virtualmate.desktop"]
 [[tool.importlinter.contracts]]
 name = "Domain models are independent of persistence"
 type = "forbidden"
-source_modules = ["virtualmate.roles.role", "virtualmate.role_memory.memory", "virtualmate.role_memory.governance", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.memory", "virtualmate.agent.permission", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
-forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.role_memory.repository", "virtualmate.role_memory._helpers", "virtualmate.role_memory._search", "virtualmate.role_memory._writes", "virtualmate.conversations.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]
+source_modules = ["virtualmate.roles.role", "virtualmate.settings.settings", "virtualmate.role_memory.memory", "virtualmate.role_memory.governance", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.memory", "virtualmate.agent.permission", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
+forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.settings.repository", "virtualmate.role_memory.repository", "virtualmate.role_memory._helpers", "virtualmate.role_memory._search", "virtualmate.role_memory._writes", "virtualmate.conversations.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]

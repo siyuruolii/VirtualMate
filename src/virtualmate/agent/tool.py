@@ -1,6 +1,8 @@
 """定义 Agent 的工具接口及调用结果构造，不执行工具。"""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -17,6 +19,25 @@ from virtualmate.messages import (
 )
 
 INTERRUPTED = "工具调用已中断。"
+_RUN_TAINTED_VAR: ContextVar[bool] = ContextVar(
+    "virtualmate_run_tainted", default=False
+)
+
+
+def is_run_tainted() -> bool:
+    """返回当前工具执行上下文是否已处于单轮污点状态。"""
+    return _RUN_TAINTED_VAR.get()
+
+
+@contextmanager
+def run_tainted_scope(tainted: bool) -> Iterator[None]:
+    """在单次工具执行上下文内设置运行污点标记并在退出时精准恢复。"""
+    token = _RUN_TAINTED_VAR.set(tainted)
+    try:
+        yield
+    finally:
+        _RUN_TAINTED_VAR.reset(token)
+
 
 type ToolProgress = Callable[[tuple[TextContent, ...]], None]
 type CapabilityDomain = Literal[

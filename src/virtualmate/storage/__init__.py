@@ -1,4 +1,4 @@
-"""初始化本机 SQLite 连接、v5 共享表结构与 FTS5 外部内容触发器，公开 CJK 分词工具。"""
+"""初始化本机 SQLite 连接、v6 共享表结构与 FTS5 外部内容触发器，公开 CJK 分词工具。"""
 
 import sqlite3
 from pathlib import Path
@@ -6,11 +6,11 @@ from pathlib import Path
 from ._fts import build_fts_query as build_fts_query
 from ._fts import tokenize_for_fts as tokenize_for_fts
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """创建或打开 v5 数据库，校验结构版本、启用外键级联并返回由调用方关闭的连接。"""
+    """创建或打开 v6 数据库，校验结构版本、启用外键级联并返回由调用方关闭的连接。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
@@ -27,6 +27,12 @@ def connect(path: Path) -> sqlite3.Connection:
         )
 
     connection.executescript(f"""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            payload TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS roles (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL CHECK (length(trim(name)) > 0),
@@ -35,6 +41,7 @@ def connect(path: Path) -> sqlite3.Connection:
             relationship TEXT CHECK (relationship IS NULL OR length(trim(relationship)) > 0),
             example_dialogue TEXT CHECK (example_dialogue IS NULL OR length(trim(example_dialogue)) > 0),
             avatar TEXT CHECK (avatar IS NULL OR length(avatar) > 0),
+            capabilities TEXT NOT NULL DEFAULT '{{"preset":"companion","enabled_domains":["core","memory"],"workspace_dir":null}}',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );

@@ -33,6 +33,7 @@ from .tool import (
     ToolError,
     ToolProgress,
     failed_tool_result,
+    run_tainted_scope,
     tool_result,
 )
 
@@ -135,10 +136,13 @@ async def _run_tool_body(
     arguments: dict[str, JsonValue],
     stop: asyncio.Event,
     report: ToolProgress,
+    *,
+    tainted: bool = False,
 ) -> _ExecutionResult:
     """执行工具主体并完成终态脱敏与数据围栏，返回终态消息与输出产生标记。"""
     try:
-        raw_result = await tool.execute(arguments, report, stop)
+        with run_tainted_scope(tainted):
+            raw_result = await tool.execute(arguments, report, stop)
     except ValidationError:
         return _ExecutionResult(
             failed_tool_result(call, "工具参数无效。", error_type="invalid_args"),
@@ -172,6 +176,8 @@ async def _stream_coalesced_execution(
     tool: Tool,
     arguments: dict[str, JsonValue],
     stop: asyncio.Event,
+    *,
+    tainted: bool = False,
 ) -> AsyncGenerator[tuple[TextContent, ...] | _ExecutionResult]:
     """复用 latest 合并通道流式脱敏预览快照，并在终态交付 _ExecutionResult。"""
     changed = asyncio.Event()
@@ -194,6 +200,7 @@ async def _stream_coalesced_execution(
                 arguments,
                 stop,
                 report,
+                tainted=tainted,
             )
         finally:
             changed.set()
@@ -322,6 +329,7 @@ async def execute_tool(
         tool,
         dict(normalized_args),
         stop,
+        tainted=next_security.tainted,
     ):
         if isinstance(item, _ExecutionResult):
             outcome = item

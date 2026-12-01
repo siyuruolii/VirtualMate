@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress
+from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress, is_run_tainted
 from ._ssrf import DEFAULT_ACCEPT_HEADER, fetch_url_safe
 
 WEB_FETCH_TOOL = "web_fetch"
@@ -215,7 +215,7 @@ def web_fetch_tool(
             block_cross_url_redirects()
             if callable(block_cross_url_redirects)
             else block_cross_url_redirects
-        )
+        ) or is_run_tainted()
         response = await fetch_url_safe(
             request.url,
             accept=DEFAULT_ACCEPT_HEADER,

@@ -147,15 +147,15 @@ def _assemble_context_inputs(
         )
     recalled_tuple = tuple(recalled_memories)
     recalled_section = format_recalled_memories_section(recalled_tuple)
-    permitted_definitions = tuple(
-        tool.definition for tool in filter_permitted_tools(tools, policy)
-    )
+    permitted_tools = filter_permitted_tools(tools, policy)
+    permitted_definitions = tuple(tool.definition for tool in permitted_tools)
     instructions = build_instructions(
         role,
         memories=core_memories,
         overflow_memories=effective_overflow,
         has_tools=bool(permitted_definitions),
         tool_names=tuple(definition.name for definition in permitted_definitions),
+        tool_metadata=tuple(tool.metadata for tool in permitted_tools),
     )
     recalled_units = text_token_units(recalled_section) if recalled_section else 0
     inline_notice_units = sum(

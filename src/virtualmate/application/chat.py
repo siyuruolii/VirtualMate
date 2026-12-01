@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from time import monotonic, perf_counter
 from typing import Literal
 from uuid import uuid4
@@ -14,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from virtualmate.agent import (
     AgentEvent,
+    ApprovalDetails,
     CompactionPolicy,
     CoreMemoryPolicy,
     ErrorType,
@@ -41,9 +43,10 @@ from virtualmate.agent import (
     select_core_memories,
 )
 from virtualmate.conversations import Conversations, MessageEntry
-from virtualmate.messages import Message, TextContent, ToolResultMessage, UserMessage
+from virtualmate.messages import TextContent, UserMessage
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
+from virtualmate.settings import AppSettings
 
 from ._approval import _RunApprovalCoordinator
 from ._memory_adapters import (
@@ -55,6 +58,10 @@ from ._memory_adapters import (
 )
 from ._observers import _advance_utc_iso, _RunObserverHub, _utc_now_iso
 from ._timeline import Recovery, _project_runtime_timeline, recovery_for
+from ._tool_assembly import (
+    assemble_turn_tools,
+    has_untrusted_history_since_last_user,
+)
 from ._turn_runner import _ChatTurnRunner, _PreparedTurn
 from .memories import MemoryConsolidationOutcome
 
@@ -86,31 +93,24 @@ class ChatUpdate(BaseModel):
 
 
 class ChatHistory(BaseModel):
+    """封装角色有序历史记录、恢复动作及活动运行与挂起审批详情。"""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     entries: list[MessageEntry]
     recovery: Recovery | None
+    pending_approval: ApprovalDetails | None = None
+    active_run_id: str | None = None
 
 
 @dataclass
 class ActiveRun:
+    """记录单个角色正在执行的运行标识、停止信号、异步任务与审批协调器。"""
+
     run_id: str
     stop: asyncio.Event
     task: asyncio.Task[None]
     approval: _RunApprovalCoordinator
-
-
-def _has_untrusted_history_since_last_user(history: Sequence[Message]) -> bool:
-    """检查最新用户消息之后是否已有带 untrusted=True 的已落盘工具结果，用于续跑继承污点。"""
-    for message in reversed(history):
-        if isinstance(message, UserMessage):
-            return False
-        if (
-            isinstance(message, ToolResultMessage)
-            and message.metadata.get("untrusted") is True
-        ):
-            return True
-    return False
 
 
 @dataclass(frozen=True)
@@ -140,6 +140,8 @@ class Chat:
         emit: Callable[[ChatUpdate], None],
         *,
         tools: tuple[Tool, ...] = (),
+        settings: AppSettings | None = None,
+        project_root: Path | None = None,
         capture: TraceCaptureConfig = TraceCaptureConfig(),
         observer_factories: Sequence[ObserverFactory] = (),
         pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
@@ -147,7 +149,7 @@ class Chat:
         memory_snapshot_ttl_seconds: float = 300.0,
         clock: Callable[[], float] = monotonic,
     ) -> None:
-        """接收仓储、模型、轨迹写入器、双层治理策略、热窗快照配置与通知出口，初始化本进程运行状态。"""
+        """接收仓储、模型、可选全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
             isinstance(memory_snapshot_ttl_seconds, bool)
             or not isinstance(memory_snapshot_ttl_seconds, (int, float))
@@ -160,6 +162,8 @@ class Chat:
         self.memories = memories
         self.model = model
         self.tools = tools
+        self.settings = settings
+        self.project_root = project_root
         self.trace_sink = trace_sink
         self.capture = capture
         self.observer_factories = tuple(observer_factories)
@@ -274,13 +278,28 @@ class Chat:
         self._frozen_memories.pop(role_id, None)
 
     def history(self, role_id: str) -> ChatHistory:
-        """校验角色并读取有序历史，优先使用当前进程记下的恢复状态。"""
+        """校验角色并读取有序历史、恢复状态以及当前活动运行和挂起审批详情。"""
         self.roles.get(role_id)
         entries = self.conversations.entries_for_role(role_id)
         latest = entries[-1].message if entries else None
+        run = self.active.get(role_id)
         return ChatHistory(
-            entries=entries, recovery=self.recovery.get(role_id, recovery_for(latest))
+            entries=entries,
+            recovery=self.recovery.get(role_id, recovery_for(latest)),
+            pending_approval=run.approval.pending_details()
+            if run is not None
+            else None,
+            active_run_id=run.run_id if run is not None else None,
         )
+
+    def pending_approvals(self) -> dict[str, ApprovalDetails]:
+        """返回当前所有处于挂起审批状态的角色详情映射（以 role_id 为键）。"""
+        pending: dict[str, ApprovalDetails] = {}
+        for role_id, run in self.active.items():
+            details = run.approval.pending_details()
+            if details is not None:
+                pending[role_id] = details
+        return pending
 
     def start(
         self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
@@ -516,15 +535,32 @@ class Chat:
             on_mutated=lambda: self.emit_memory_update(role_id, memories_changed=True),
         )
         history_reader = _RoleHistoryReaderAdapter(self.conversations, role_id)
-        turn_tools = _merge_turn_tools(
-            self.tools, memory_tools(memory_store, history_reader)
-        )
         latest_user_prompt = text if text is not None else _latest_user_text(history)
-        user_urls = (
-            extract_user_urls(latest_user_prompt) if latest_user_prompt else frozenset()
-        )
-        policy = default_permission_policy(turn_tools, user_provided_urls=user_urls)
-        initial_tainted = _has_untrusted_history_since_last_user(history)
+        if self.settings is not None:
+            assembled = assemble_turn_tools(
+                global_settings=self.settings.get(),
+                role_capabilities=role.capabilities,
+                project_root=self.project_root,
+                memory_store=memory_store,
+                history_reader=history_reader,
+                history=history,
+                latest_user_text=latest_user_prompt,
+                extra_tools=self.tools,
+            )
+            turn_tools = assembled.tools
+            policy = assembled.policy
+            initial_tainted = assembled.initial_tainted
+        else:
+            turn_tools = _merge_turn_tools(
+                self.tools, memory_tools(memory_store, history_reader)
+            )
+            user_urls = (
+                extract_user_urls(latest_user_prompt)
+                if latest_user_prompt
+                else frozenset()
+            )
+            policy = default_permission_policy(turn_tools, user_provided_urls=user_urls)
+            initial_tainted = has_untrusted_history_since_last_user(history)
         approval = _RunApprovalCoordinator()
 
         prepared = _PreparedTurn(
