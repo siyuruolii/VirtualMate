@@ -1,14 +1,16 @@
-"""定义 Agent 的工具接口及调用结果构造，不执行工具。"""
+"""定义 Agent 的工具接口、Schema 净化编译器、校验错误格式化与结果构造，不执行工具。"""
 
-from collections.abc import Awaitable, Callable, Iterator
+import re
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import (
@@ -18,8 +20,14 @@ from virtualmate.messages import (
     ToolResultMessage,
 )
 
+from ._redaction import scrub_text
+
 INTERRUPTED = "工具调用已中断。"
 MAX_INTENT_CHARS = 60
+_MAX_VALIDATION_ERRORS = 3
+_MAX_LOC_SEGMENT_CHARS = 64
+_LITERAL_SCHEMA_KEYS = frozenset({"default", "examples", "enum", "const"})
+_CONTROL_CHAR_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]+")
 _RUN_TAINTED_VAR: ContextVar[bool] = ContextVar(
     "virtualmate_run_tainted", default=False
 )
@@ -81,7 +89,7 @@ class ToolError(Exception):
 
 @dataclass(frozen=True)
 class Tool:
-    """绑定工具声明、元数据、异步执行器与可选工作区根路径。"""
+    """绑定工具声明、元数据、异步执行器、可选工作区根路径与参数校验模型。"""
 
     definition: ToolDefinition
     execute: Callable[
@@ -89,6 +97,142 @@ class Tool:
     ]
     metadata: ToolMetadata
     workspace: Path | None = None
+    input_model: type[BaseModel] | None = None
+
+
+def _resolve_ref_node(
+    ref: str, defs: Mapping[str, object], seen: frozenset[str]
+) -> dict[str, object] | None:
+    """解析本地 #/$defs/<Name> 引用并剥离嵌套模型的类文档字符串。"""
+    prefix = "#/$defs/"
+    if not ref.startswith(prefix):
+        return None
+    name = ref[len(prefix) :]
+    if name in seen:
+        return None
+    target = defs.get(name)
+    if not isinstance(target, dict):
+        return None
+    normalized = _normalize_schema_node(target, defs, seen=seen | {name}, is_root=False)
+    normalized.pop("description", None)
+    return normalized
+
+
+def _normalize_schema_node(
+    node: Mapping[str, object],
+    defs: Mapping[str, object],
+    *,
+    seen: frozenset[str] = frozenset(),
+    is_root: bool = False,
+) -> dict[str, object]:
+    """递归净化 JSON Schema 节点：内联 $defs、去 title/根描述、扁平化可空联合并显式化 required。"""
+    result: dict[str, object] = {}
+
+    raw_ref = node.get("$ref")
+    if isinstance(raw_ref, str):
+        resolved = _resolve_ref_node(raw_ref, defs, seen)
+        if resolved is not None:
+            result.update(resolved)
+
+    for key, value in node.items():
+        if key in ("$defs", "$ref", "title"):
+            continue
+        if is_root and key == "description":
+            continue
+        if key in _LITERAL_SCHEMA_KEYS:
+            result[key] = deepcopy(value)
+            continue
+        if key == "properties" and isinstance(value, dict):
+            result["properties"] = {
+                prop_name: (
+                    _normalize_schema_node(prop_schema, defs, seen=seen)
+                    if isinstance(prop_schema, dict)
+                    else prop_schema
+                )
+                for prop_name, prop_schema in value.items()
+            }
+            continue
+        if isinstance(value, dict):
+            result[key] = _normalize_schema_node(value, defs, seen=seen)
+            continue
+        if isinstance(value, list):
+            result[key] = [
+                (
+                    _normalize_schema_node(item, defs, seen=seen)
+                    if isinstance(item, dict)
+                    else item
+                )
+                for item in value
+            ]
+            continue
+        result[key] = value
+
+    raw_any_of = result.get("anyOf")
+    if isinstance(raw_any_of, list) and len(raw_any_of) == 2:
+        non_null_branches = [
+            branch
+            for branch in raw_any_of
+            if isinstance(branch, dict) and branch != {"type": "null"}
+        ]
+        null_branches = [branch for branch in raw_any_of if branch == {"type": "null"}]
+        if len(non_null_branches) == 1 and len(null_branches) == 1:
+            merged = dict(non_null_branches[0])
+            result.pop("anyOf", None)
+            for k, v in result.items():
+                merged[k] = v
+            result = merged
+
+    if "default" in result and result["default"] is None:
+        result.pop("default")
+
+    if result.get("type") == "object":
+        if not isinstance(result.get("properties"), dict):
+            result["properties"] = {}
+        if not isinstance(result.get("required"), list):
+            result["required"] = []
+
+    return result
+
+
+def _validate_closed_object_schemas(
+    node: Mapping[str, object], *, path: str = "parameters"
+) -> None:
+    """确认生成 Schema 中全部 object 节点均显式声明 additionalProperties: false。"""
+    if node.get("type") == "object" and node.get("additionalProperties") is not False:
+        raise ValueError(
+            f"{path} 必须在对应 Pydantic 模型上声明 ConfigDict(extra='forbid')。"
+        )
+    props = node.get("properties")
+    if isinstance(props, dict):
+        for prop_name, prop_schema in props.items():
+            if isinstance(prop_schema, dict):
+                _validate_closed_object_schemas(prop_schema, path=f"{path}.{prop_name}")
+    for key, value in node.items():
+        if key in _LITERAL_SCHEMA_KEYS or key == "properties":
+            continue
+        if isinstance(value, dict):
+            _validate_closed_object_schemas(value, path=f"{path}.{key}")
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, dict):
+                    _validate_closed_object_schemas(item, path=f"{path}.{key}[{index}]")
+
+
+def build_tool_parameters(model: type[BaseModel]) -> dict[str, object]:
+    """从严格校验的 Pydantic 输入模型生成跨供应商纯净 JSON Schema 参数声明。"""
+    if (
+        model.model_config.get("extra") != "forbid"
+        or model.model_config.get("strict") is not True
+    ):
+        raise ValueError(
+            f"{model.__name__} 必须声明 ConfigDict(extra='forbid', strict=True)。"
+        )
+    raw = model.model_json_schema()
+    raw_defs = raw.get("$defs")
+    defs: Mapping[str, object] = raw_defs if isinstance(raw_defs, dict) else {}
+    normalized = _normalize_schema_node(raw, defs, is_root=True)
+    _validate_closed_object_schemas(normalized)
+    return normalized
 
 
 def with_intent_schema(
@@ -102,13 +246,10 @@ def with_intent_schema(
     )
     if "intent" not in next_properties:
         next_properties["intent"] = {
-            "anyOf": [
-                {"type": "string", "maxLength": max_intent_chars},
-                {"type": "null"},
-            ],
-            "default": None,
+            "type": "string",
+            "maxLength": max_intent_chars,
             "description": (
-                f"可选的一句话简短操作意图说明（不超过 {max_intent_chars} 个字符），仅用于界面状态展示。"
+                f"简短中文操作意图（可选，最多 {max_intent_chars} 字，用于界面展示）。"
             ),
         }
     next_params: dict[str, object] = dict(raw_params)
@@ -118,6 +259,107 @@ def with_intent_schema(
         description=definition.description,
         parameters=next_params,
     )
+
+
+def _sanitize_loc_segment(part: object) -> str:
+    """对校验路径段执行凭据脱敏、控制字符折叠与长度截断。"""
+    cleaned = _CONTROL_CHAR_RE.sub(" ", scrub_text(str(part))).strip()
+    if len(cleaned) > _MAX_LOC_SEGMENT_CHARS:
+        return f"{cleaned[:_MAX_LOC_SEGMENT_CHARS]}..."
+    return cleaned or "参数"
+
+
+def _format_single_validation_error(err: Mapping[str, object]) -> str:
+    """将单条 Pydantic ValidationError 明细格式化为不含原始输入值的中文提示。"""
+    raw_loc = err.get("loc")
+    loc = (
+        ".".join(_sanitize_loc_segment(part) for part in raw_loc)
+        if isinstance(raw_loc, (tuple, list)) and raw_loc
+        else "参数"
+    )
+    err_type = str(err.get("type", ""))
+    ctx = err.get("ctx")
+    ctx_map: Mapping[str, object] = ctx if isinstance(ctx, Mapping) else {}
+
+    if err_type == "missing":
+        return f"缺少必填参数 {loc}"
+    if err_type == "extra_forbidden":
+        return f"包含未声明参数 {loc}"
+    if err_type == "literal_error":
+        expected = ctx_map.get("expected")
+        if isinstance(expected, str) and expected:
+            return f"{loc} 取值无效（允许：{expected}）"
+        return f"{loc} 取值无效"
+    if err_type == "string_type":
+        return f"{loc} 必须是字符串"
+    if err_type in ("int_type", "int_parsing"):
+        return f"{loc} 必须是整数"
+    if err_type in ("float_type", "float_parsing"):
+        return f"{loc} 必须是数字"
+    if err_type in ("bool_type", "bool_parsing"):
+        return f"{loc} 必须是布尔值"
+    if err_type == "list_type":
+        return f"{loc} 必须是数组"
+    if err_type in ("model_type", "dict_type"):
+        return f"{loc} 必须是对象"
+    if err_type == "string_too_short":
+        min_len = ctx_map.get("min_length")
+        if min_len == 1:
+            return f"{loc} 不能为空"
+        if min_len is not None:
+            return f"{loc} 长度不能少于 {min_len} 个字符"
+        return f"{loc} 长度过短"
+    if err_type == "string_too_long":
+        max_len = ctx_map.get("max_length")
+        if max_len is not None:
+            return f"{loc} 长度不能超过 {max_len} 个字符"
+        return f"{loc} 长度过长"
+    if err_type == "too_short":
+        min_len = ctx_map.get("min_length")
+        if min_len is not None:
+            return f"{loc} 至少需要 {min_len} 项"
+        return f"{loc} 项数过少"
+    if err_type == "too_long":
+        max_len = ctx_map.get("max_length")
+        if max_len is not None:
+            return f"{loc} 最多允许 {max_len} 项"
+        return f"{loc} 项数过多"
+    if err_type == "greater_than":
+        gt = ctx_map.get("gt")
+        return f"{loc} 必须大于 {gt}" if gt is not None else f"{loc} 数值过小"
+    if err_type == "greater_than_equal":
+        ge = ctx_map.get("ge")
+        return f"{loc} 不能小于 {ge}" if ge is not None else f"{loc} 数值过小"
+    if err_type == "less_than":
+        lt = ctx_map.get("lt")
+        return f"{loc} 必须小于 {lt}" if lt is not None else f"{loc} 数值过大"
+    if err_type == "less_than_equal":
+        le = ctx_map.get("le")
+        return f"{loc} 不能大于 {le}" if le is not None else f"{loc} 数值过大"
+    if err_type == "finite_number":
+        return f"{loc} 必须是有限数值"
+    return f"{loc} 参数格式无效"
+
+
+def format_validation_error(
+    exc: ValidationError, raw_arguments: Mapping[str, JsonValue] | None = None
+) -> str:
+    """将参数校验异常转为安全、精简的字段级中文自愈提示，绝不回显原始输入值或未脱敏键名。"""
+    if (
+        raw_arguments is not None
+        and len(raw_arguments) == 1
+        and isinstance(raw_arguments.get("_raw_arguments"), str)
+    ):
+        return "工具参数无效：参数不是合法的 JSON 对象，请修正 JSON 语法后重试。"
+    errors = exc.errors(include_url=False, include_context=True, include_input=False)
+    if not errors:
+        return "工具参数无效。"
+    details = [
+        _format_single_validation_error(err) for err in errors[:_MAX_VALIDATION_ERRORS]
+    ]
+    overflow = len(errors) - _MAX_VALIDATION_ERRORS
+    suffix = f"（另有 {overflow} 项错误）" if overflow > 0 else ""
+    return f"工具参数无效：{'；'.join(details)}{suffix}。"
 
 
 def tool_result(call: ToolCallContent, result: ToolResult) -> ToolResultMessage:

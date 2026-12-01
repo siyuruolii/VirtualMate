@@ -9,7 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress, is_run_tainted
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+    is_run_tainted,
+)
 from ._ssrf import DEFAULT_ACCEPT_HEADER, fetch_url_safe
 
 WEB_FETCH_TOOL = "web_fetch"
@@ -43,12 +50,12 @@ class _WebFetchInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    url: str = Field(description="要抓取的公开 http/https 网页 URL。")
+    url: str = Field(min_length=1, description="要抓取的公开 http/https 网页 URL。")
     max_chars: int = Field(
         default=20000,
         ge=1000,
         le=40000,
-        description="返回正文最大字符数，范围 1000..40000，默认 20000。",
+        description="返回正文最大字符数（1000–40000），默认 20000。",
     )
 
 
@@ -241,8 +248,8 @@ def web_fetch_tool(
     return Tool(
         ToolDefinition(
             WEB_FETCH_TOOL,
-            "抓取公开 http/https 网页并返回清洗后的 Markdown 或文本内容（自动拦截内网/回环 SSRF，单次上限 40000 字符）。",
-            _WebFetchInput.model_json_schema(),
+            "抓取公开 http/https 网页并返回清洗后的 Markdown 或纯文本（仅公开公网地址，单次上限 40000 字符）。",
+            build_tool_parameters(_WebFetchInput),
         ),
         execute,
         ToolMetadata(
@@ -253,4 +260,5 @@ def web_fetch_tool(
             content_trust="external",
             mutates_workspace=False,
         ),
+        input_model=_WebFetchInput,
     )

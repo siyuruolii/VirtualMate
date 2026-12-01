@@ -6,7 +6,14 @@ from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import HistoryReader, HistorySearchItem
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 
 SEARCH_HISTORY_TOOL = "search_history"
 MAX_HISTORY_SEARCH_CHARS = 2500
@@ -17,9 +24,22 @@ class _SearchHistoryInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    query: str
-    limit: int = Field(default=5, ge=1, le=10)
-    context_window: int = Field(default=1, ge=0, le=3)
+    query: str = Field(
+        min_length=1,
+        description="要回溯的历史对话关键词或短语。",
+    )
+    limit: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="最多返回命中条数（1–10），默认 5。",
+    )
+    context_window: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="每条命中前后附带的相邻消息轮数（0–3），默认 1。",
+    )
 
 
 def _format_history_hit(hit: HistorySearchItem) -> str:
@@ -94,10 +114,10 @@ def search_history_tool(history_reader: HistoryReader) -> Tool:
         ToolDefinition(
             name=SEARCH_HISTORY_TOOL,
             description=(
-                "只读回忆当前角色过去的聊天细节（含已被摘要压缩的历史对话），"
-                "单次返回最多 2500 字符。"
+                "只读检索当前角色的历史聊天原文（含已压缩早期对话），用于回溯具体讨论细节；"
+                "单次最多返回 2500 字符。"
             ),
-            parameters=_SearchHistoryInput.model_json_schema(),
+            parameters=build_tool_parameters(_SearchHistoryInput),
         ),
         execute,
         ToolMetadata(
@@ -108,4 +128,5 @@ def search_history_tool(history_reader: HistoryReader) -> Tool:
             content_trust="trusted",
             mutates_workspace=False,
         ),
+        input_model=_SearchHistoryInput,
     )

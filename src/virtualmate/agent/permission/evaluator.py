@@ -3,21 +3,13 @@
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    FiniteFloat,
-    JsonValue,
-    ValidationError,
-)
+from pydantic import JsonValue, ValidationError
 
 from .._redaction import scrub_text
 from ..tool import MAX_INTENT_CHARS as MAX_INTENT_CHARS
-from ..tool import CapabilityDomain, Tool
+from ..tool import CapabilityDomain, Tool, format_validation_error
 from .models import (
     Allow,
     ApprovalDetails,
@@ -64,162 +56,6 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "delete_file": 2,
     "web_fetch": 0,
     "bash": 0,
-}
-
-type _MemoryCategory = Literal[
-    "preference", "profile", "relationship", "project", "note"
-]
-
-
-class _LocalTimeInput(BaseModel):
-    """校验 get_local_time 无参数输入。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class _SaveMemoryInput(BaseModel):
-    """校验 save_memory 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    text: str
-    category: _MemoryCategory
-    keywords: list[str] = Field(default_factory=list)
-    replaces_ids: list[str] = Field(default_factory=list)
-    pinned: bool = False
-    expires_at: str | None = None
-    ttl_days: int | None = None
-
-
-class _ArchiveMemoryInput(BaseModel):
-    """校验 archive_memory 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    memory_id: str
-
-
-class _SearchMemoriesInput(BaseModel):
-    """校验 search_memories 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    query: str | None = None
-    category: _MemoryCategory | None = None
-    include_archived: bool = False
-    limit: int = Field(default=5, ge=1, le=20)
-
-
-class _SearchHistoryInput(BaseModel):
-    """校验 search_history 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    query: str
-    limit: int = Field(default=5, ge=1, le=10)
-    context_window: int = Field(default=1, ge=0, le=3)
-
-
-class _ReadInput(BaseModel):
-    """校验 read 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    path: str
-    offset: int = Field(default=1, ge=1)
-    limit: int | None = Field(default=None, ge=1)
-
-
-class _WriteInput(BaseModel):
-    """校验 write 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    path: str
-    content: str
-
-
-class _EditReplacementInput(BaseModel):
-    """校验 edit 单段替换项。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    oldText: str = Field(min_length=1)
-    newText: str
-
-
-class _EditInput(BaseModel):
-    """校验 edit 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    path: str
-    edits: list[_EditReplacementInput] = Field(min_length=1)
-
-
-class _BashInput(BaseModel):
-    """校验 bash 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    cwd: str
-    command: str = Field(min_length=1)
-    timeout: Annotated[FiniteFloat, Field(gt=0)]
-
-
-class _FindFilesInput(BaseModel):
-    """校验 find_files 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    path: str = "."
-    pattern: str = "*"
-    max_results: int = Field(default=200, ge=1, le=500)
-
-
-class _SearchFilesInput(BaseModel):
-    """校验 search_files 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    query: str = Field(min_length=1)
-    path: str = "."
-    glob: str | None = None
-    is_regex: bool = False
-    max_matches: int = Field(default=50, ge=1, le=200)
-
-
-class _DeleteFileInput(BaseModel):
-    """校验 delete_file 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    path: str
-
-
-class _WebFetchInput(BaseModel):
-    """校验 web_fetch 输入参数。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    url: str
-    max_chars: int = Field(default=20000, ge=1000, le=40000)
-
-
-_BUILTIN_INPUT_SCHEMAS: dict[str, type[BaseModel]] = {
-    "get_local_time": _LocalTimeInput,
-    "save_memory": _SaveMemoryInput,
-    "archive_memory": _ArchiveMemoryInput,
-    "search_memories": _SearchMemoriesInput,
-    "search_history": _SearchHistoryInput,
-    "read": _ReadInput,
-    "write": _WriteInput,
-    "edit": _EditInput,
-    "bash": _BashInput,
-    "find_files": _FindFilesInput,
-    "search_files": _SearchFilesInput,
-    "delete_file": _DeleteFileInput,
-    "web_fetch": _WebFetchInput,
 }
 
 
@@ -459,14 +295,14 @@ def evaluate_decision(
             security,
         )
 
-    schema_cls = _BUILTIN_INPUT_SCHEMAS.get(tool_name)
+    schema_cls = tool.input_model
     if schema_cls is not None:
         try:
             validated = schema_cls.model_validate(stripped_args)
-        except ValidationError:
+        except ValidationError as exc:
             return (
                 Deny(
-                    reason="工具参数无效。",
+                    reason=format_validation_error(exc, stripped_args),
                     error_type="invalid_args",
                     code="invalid_args",
                     intent=intent,

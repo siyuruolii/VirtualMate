@@ -10,7 +10,15 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import INTERRUPTED, StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    INTERRUPTED,
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._file_io import (
     MAX_FILE_BYTES,
     is_link_or_reparse,
@@ -42,13 +50,13 @@ class _SearchFilesInput(BaseModel):
     )
     is_regex: bool = Field(
         default=False,
-        description="是否将 query 视为正则表达式，默认 False。",
+        description="是否将 query 视为正则表达式，默认 false。",
     )
     max_matches: int = Field(
         default=50,
         ge=1,
         le=200,
-        description="最多返回的匹配行数量，范围 1..200。",
+        description="最多返回的匹配行数量（1–200），默认 50。",
     )
 
 
@@ -262,8 +270,8 @@ def search_files_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             SEARCH_FILES_TOOL,
-            "在工作区 UTF-8 文本文件中检索子串或正则表达式（自动跳过二进制、敏感路径与恢复区，单行截断 500 字符、总输出上限 50 KiB）。",
-            _SearchFilesInput.model_json_schema(),
+            "在工作区 UTF-8 文本文件中检索子串或正则（跳过二进制、敏感路径与恢复区，单行 500 字、总输出 50 KiB）；搜内容优先于 bash。",
+            build_tool_parameters(_SearchFilesInput),
         ),
         execute,
         ToolMetadata(
@@ -275,4 +283,5 @@ def search_files_tool(root: Path) -> Tool:
             mutates_workspace=False,
         ),
         workspace=root,
+        input_model=_SearchFilesInput,
     )

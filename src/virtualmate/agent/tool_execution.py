@@ -33,6 +33,7 @@ from .tool import (
     ToolError,
     ToolProgress,
     failed_tool_result,
+    format_validation_error,
     run_tainted_scope,
     tool_result,
 )
@@ -145,9 +146,13 @@ async def _run_tool_body(
     try:
         with run_tainted_scope(tainted):
             raw_result = await tool.execute(arguments, report, stop)
-    except ValidationError:
+    except ValidationError as exc:
         return _ExecutionResult(
-            failed_tool_result(call, "工具参数无效。", error_type="invalid_args"),
+            failed_tool_result(
+                call,
+                format_validation_error(exc, arguments),
+                error_type="invalid_args",
+            ),
             False,
         )
     except ToolError as error:

@@ -8,7 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._file_io import PathInput, file_lock, read_text, replace_text, target
 
 
@@ -16,14 +23,22 @@ class _Replacement(BaseModel):
     """描述一次非空原文的精确替换，正文不做规范化。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    oldText: str = Field(min_length=1)
-    newText: str
+    oldText: str = Field(
+        min_length=1,
+        description="要被替换的精确原文片段（非空，且在文件中恰好出现一次）。",
+    )
+    newText: str = Field(
+        description="替换后的新文本（可为空字符串以删除该片段）。",
+    )
 
 
 class _EditInput(PathInput):
     """要求至少有一段替换，并拒绝未知参数。"""
 
-    edits: list[_Replacement] = Field(min_length=1)
+    edits: list[_Replacement] = Field(
+        min_length=1,
+        description="至少一条精确替换项列表，各替换区间不可重叠。",
+    )
 
 
 def _edit(root: Path, request: _EditInput) -> ToolResult:
@@ -67,8 +82,8 @@ def edit_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             "edit",
-            "对工作区内的文件作精确替换，每段原文必须唯一。",
-            _EditInput.model_json_schema(),
+            "对工作区内已有 UTF-8 文件执行一批精确文本替换，全部校验通过后一次性提交；每段原文必须在文件中唯一匹配。",
+            build_tool_parameters(_EditInput),
         ),
         execute,
         ToolMetadata(
@@ -80,4 +95,5 @@ def edit_tool(root: Path) -> Tool:
             mutates_workspace=True,
         ),
         workspace=root,
+        input_model=_EditInput,
     )

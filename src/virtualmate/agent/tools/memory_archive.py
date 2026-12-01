@@ -1,12 +1,19 @@
 """提供将当前角色失效或已完成记忆移入已归档安全网的内置工具。"""
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
 from ..memory import MemoryStore
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 
 ARCHIVE_MEMORY_TOOL = "archive_memory"
 
@@ -16,7 +23,10 @@ class _ArchiveMemoryInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    memory_id: str
+    memory_id: str = Field(
+        min_length=1,
+        description="要归档的活跃记忆 ID（可从当前记忆列表或 search_memories 获取）。",
+    )
 
 
 def archive_memory_tool(memory_store: MemoryStore) -> Tool:
@@ -41,8 +51,8 @@ def archive_memory_tool(memory_store: MemoryStore) -> Tool:
     return Tool(
         ToolDefinition(
             name=ARCHIVE_MEMORY_TOOL,
-            description="将当前角色不再适用、已过期或已完成的记忆软归档（不会物理删除）。",
-            parameters=_ArchiveMemoryInput.model_json_schema(),
+            description="将当前角色不再适用、已过期或已完成的活跃记忆软归档（可恢复，不物理删除）。",
+            parameters=build_tool_parameters(_ArchiveMemoryInput),
         ),
         execute,
         ToolMetadata(
@@ -53,4 +63,5 @@ def archive_memory_tool(memory_store: MemoryStore) -> Tool:
             content_trust="trusted",
             mutates_workspace=False,
         ),
+        input_model=_ArchiveMemoryInput,
     )

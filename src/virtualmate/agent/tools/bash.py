@@ -16,7 +16,15 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import TextContent, ToolResult
 
-from ..tool import INTERRUPTED, StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    INTERRUPTED,
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._env import build_minimal_env
 from ._windows_job import WindowsJob
 
@@ -38,9 +46,18 @@ class _CommandInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    cwd: str = Field(description="现有工作区目录；用 . 表示工作区根目录。")
-    command: str = Field(min_length=1, description="使用工具声明指定的 shell 语法。")
-    timeout: Annotated[FiniteFloat, Field(gt=0, description="执行时限，单位为秒。")]
+    cwd: str = Field(
+        min_length=1,
+        description="命令启动目录（工作区相对目录，用 '.' 表示工作区根目录）。",
+    )
+    command: str = Field(
+        min_length=1,
+        description=f"单条非交互 {_SHELL} 命令（禁止需要人工交互输入的命令）。",
+    )
+    timeout: Annotated[
+        FiniteFloat,
+        Field(gt=0, description="超时秒数（正数，按命令耗时合理设置，如 15 或 60）。"),
+    ]
 
 
 class _CommandOutput(asyncio.SubprocessProtocol):
@@ -248,8 +265,8 @@ def bash_tool(workspace: Path) -> Tool:
     return Tool(
         ToolDefinition(
             name=COMMAND_TOOL_NAME,
-            description=f"使用 {_SHELL} 语法运行一条非交互本机命令。工作目录从工作区选择。输出最多保留末尾 50 KiB。",
-            parameters=_CommandInput.model_json_schema(),
+            description=f"使用 {_SHELL} 语法运行非交互本机命令（需人工审批，输出保留末尾 50 KiB）；读/搜/改文件请优先使用专用文件工具。",
+            parameters=build_tool_parameters(_CommandInput),
         ),
         execute,
         ToolMetadata(
@@ -261,4 +278,5 @@ def bash_tool(workspace: Path) -> Tool:
             mutates_workspace=True,
         ),
         workspace=workspace,
+        input_model=_CommandInput,
     )

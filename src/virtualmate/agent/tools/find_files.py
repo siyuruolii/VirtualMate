@@ -8,7 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolError, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolError,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._file_io import (
     iter_workspace_files,
     match_workspace_glob,
@@ -35,7 +42,7 @@ class _FindFilesInput(BaseModel):
         default=200,
         ge=1,
         le=500,
-        description="最多返回的文件路径条数，范围 1..500。",
+        description="最多返回的文件路径条数（1–500），默认 200。",
     )
 
 
@@ -99,8 +106,8 @@ def find_files_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             FIND_FILES_TOOL,
-            "在工作区内按目录和 glob 模式列举常规文件相对路径（自动跳过敏感路径与恢复区，最多返回 500 条）。",
-            _FindFilesInput.model_json_schema(),
+            "按目录与 glob 模式列举工作区常规文件相对路径（自动跳过敏感路径与恢复区，最多 500 条）；找文件优先于 bash。",
+            build_tool_parameters(_FindFilesInput),
         ),
         execute,
         ToolMetadata(
@@ -112,4 +119,5 @@ def find_files_tool(root: Path) -> Tool:
             mutates_workspace=False,
         ),
         workspace=root,
+        input_model=_FindFilesInput,
     )

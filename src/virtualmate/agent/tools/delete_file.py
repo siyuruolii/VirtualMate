@@ -3,12 +3,18 @@
 import asyncio
 from pathlib import Path
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import ToolResult
 
-from ..tool import StopSignal, Tool, ToolMetadata, ToolProgress
+from ..tool import (
+    StopSignal,
+    Tool,
+    ToolMetadata,
+    ToolProgress,
+    build_tool_parameters,
+)
 from ._file_io import PathInput, delete_regular_file, file_lock
 
 DELETE_FILE_TOOL = "delete_file"
@@ -16,6 +22,11 @@ DELETE_FILE_TOOL = "delete_file"
 
 class _DeleteFileInput(PathInput):
     """校验 delete_file 仅接收工作区相对常规文件路径。"""
+
+    path: str = Field(
+        min_length=1,
+        description="要软删除的工作区相对常规文件路径。",
+    )
 
 
 def delete_file_tool(root: Path) -> Tool:
@@ -43,8 +54,8 @@ def delete_file_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             DELETE_FILE_TOOL,
-            "将工作区内的单个常规文件原子移入恢复区 .virtualmate_trash/（不支持目录、通配符或敏感路径，需人工审批）。",
-            _DeleteFileInput.model_json_schema(),
+            "将工作区内单个常规文件原子移入恢复区 .virtualmate_trash/（不支持目录或通配符，需人工审批）。",
+            build_tool_parameters(_DeleteFileInput),
         ),
         execute,
         ToolMetadata(
@@ -56,4 +67,5 @@ def delete_file_tool(root: Path) -> Tool:
             mutates_workspace=True,
         ),
         workspace=root,
+        input_model=_DeleteFileInput,
     )
