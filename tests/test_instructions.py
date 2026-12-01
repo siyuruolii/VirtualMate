@@ -53,7 +53,7 @@ class DomainDrivenInstructionsTest(unittest.TestCase):
                 ),
             ),
         )
-        self.assertIn("执行删除、大范围覆盖或高风险本机命令前", ws_write_only)
+        self.assertIn("走审批卡", ws_write_only)
 
     def test_new_tool_names_backward_compat_and_five_layer_order(self) -> None:
         role = RoleProfile(

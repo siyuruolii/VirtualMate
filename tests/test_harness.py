@@ -375,7 +375,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("`get_local_time`", model.requests[1].instructions)
         self.assertNotIn("操作文件或执行命令", model.requests[1].instructions)
         self.assertNotIn(
-            "执行删除、大范围覆盖或高风险本机命令前",
+            "大范围覆盖前先向用户确认",
             model.requests[1].instructions,
         )
 
@@ -1172,8 +1172,8 @@ class BuildInstructionsTest(unittest.TestCase):
                     instructions,
                 )
                 self.assertIn(
-                    "- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时或权限受限时如实告知。"
-                    "执行删除、大范围覆盖或高风险本机命令前，先向用户说明并确认。",
+                    "- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时、被拒或受限时如实告知。"
+                    "大范围覆盖前先向用户确认；删除文件或执行命令可直接调工具走审批卡。",
                     instructions,
                 )
                 self.assertNotIn("`get_local_time`", instructions)
@@ -1186,7 +1186,7 @@ class BuildInstructionsTest(unittest.TestCase):
             time_only,
         )
         self.assertNotIn("操作文件或执行命令", time_only)
-        self.assertNotIn("执行删除、大范围覆盖或高风险本机命令前", time_only)
+        self.assertNotIn("大范围覆盖前先向用户确认", time_only)
         self.assertIn(
             "- 时间感知：你不直接感知当前日期与时间；涉及今天、星期几、相对日期换算或实时时间时，"
             "先调用 `get_local_time`。",
