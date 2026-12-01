@@ -11,7 +11,7 @@ TRACE_SCHEMA_VERSION = 1
 _RUN_COLUMNS = (
     "run_id, trace_id, schema_version, role_id, conversation_id, trigger, status, "
     "stop_reason, started_at, ended_at, elapsed_ms, model, input_tokens, "
-    "output_tokens, round_count, tool_call_count, tool_error_count, "
+    "output_tokens, cached_tokens, round_count, tool_call_count, tool_error_count, "
     "message_ids_json, memory_ids_json, context_budget_json, content_captured, "
     "attributes_json"
 )
@@ -41,6 +41,7 @@ def _build_runs_table_ddl(table_name: str, *, if_not_exists: bool = False) -> st
             model TEXT,
             input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
             output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+            cached_tokens INTEGER CHECK (cached_tokens IS NULL OR cached_tokens >= 0),
             round_count INTEGER NOT NULL DEFAULT 0 CHECK (round_count >= 0),
             tool_call_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_call_count >= 0),
             tool_error_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_error_count >= 0),
@@ -51,6 +52,21 @@ def _build_runs_table_ddl(table_name: str, *, if_not_exists: bool = False) -> st
             attributes_json TEXT NOT NULL DEFAULT '{{}}'
         )
     """
+
+
+def _ensure_cached_tokens_columns(connection: sqlite3.Connection) -> None:
+    """为旧版 v1 轨迹库的 runs 与 spans 表幂等补充 cached_tokens 列。"""
+    for table_name in ("runs", "spans"):
+        columns = {
+            str(row["name"])
+            for row in connection.execute(f"PRAGMA table_info({table_name})").fetchall()
+        }
+        if "cached_tokens" not in columns:
+            connection.execute(
+                f"ALTER TABLE {table_name} "
+                "ADD COLUMN cached_tokens INTEGER "
+                "CHECK (cached_tokens IS NULL OR cached_tokens >= 0)"
+            )
 
 
 def _ensure_runs_trigger_supports_consolidate(connection: sqlite3.Connection) -> None:
@@ -136,6 +152,7 @@ def connect_traces(path: Path) -> sqlite3.Connection:
             finish_reason TEXT,
             input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
             output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+            cached_tokens INTEGER CHECK (cached_tokens IS NULL OR cached_tokens >= 0),
             tool_name TEXT,
             tool_call_id TEXT,
             tool_is_error INTEGER CHECK (tool_is_error IS NULL OR tool_is_error IN (0, 1)),
@@ -151,6 +168,7 @@ def connect_traces(path: Path) -> sqlite3.Connection:
 
         PRAGMA user_version = {TRACE_SCHEMA_VERSION};
     """)
+    _ensure_cached_tokens_columns(connection)
     _ensure_runs_trigger_supports_consolidate(connection)
     return connection
 

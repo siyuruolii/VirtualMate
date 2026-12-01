@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from virtualmate.messages import Message
 
 type CompactionEntryTrigger = Literal["watermark", "inter_round", "overflow"]
+type PersonaChangedField = Literal["name", "soul", "relationship", "example_dialogue"]
 
 
 class MessageEntry(BaseModel):
@@ -88,8 +89,39 @@ class CompactionEntry(BaseModel):
         return value
 
 
+class PersonaUpdatedEntry(BaseModel):
+    """记录一次对话中途变更角色人设字段的只增内部边界事实。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    type: Literal["persona_updated"] = "persona_updated"
+    entry_id: str
+    conversation_id: str
+    position: Annotated[int, Field(gt=0)]
+    created_at: str
+    changed_fields: tuple[PersonaChangedField, ...] = Field(min_length=1)
+    name: str = Field(min_length=1)
+    relationship: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        """校验更新后的角色名称为非空白字符串。"""
+        if not value.strip():
+            raise ValueError("角色名称不能为空。")
+        return value
+
+    @field_validator("relationship")
+    @classmethod
+    def _validate_relationship(cls, value: str | None) -> str | None:
+        """校验可选关系设定在提供时为非空白字符串。"""
+        if value is not None and not value.strip():
+            raise ValueError("关系设定不能为空白字符串。")
+        return value
+
+
 type ConversationEntry = Annotated[
-    MessageEntry | ToolResultPrunedEntry | CompactionEntry,
+    MessageEntry | ToolResultPrunedEntry | CompactionEntry | PersonaUpdatedEntry,
     Field(discriminator="type"),
 ]
 

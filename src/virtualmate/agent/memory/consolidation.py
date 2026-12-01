@@ -144,6 +144,7 @@ class ConsolidationStepOutcome:
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
 
 
 class ConsolidationMemoryStore(Protocol):
@@ -278,7 +279,9 @@ async def run_memory_consolidation(
     all_archives: list[ConsolidationArchivePayload] = []
     total_input_tokens = 0
     total_output_tokens = 0
+    total_cached_tokens = 0
     has_usage = False
+    has_cached_usage = False
     last_model: str | None = None
 
     for batch in batches:
@@ -290,6 +293,7 @@ async def run_memory_consolidation(
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
+                cached_tokens=total_cached_tokens if has_cached_usage else None,
             )
 
         request = ModelInput(
@@ -333,6 +337,9 @@ async def run_memory_consolidation(
                 total_input_tokens += terminal.usage.input_tokens
                 total_output_tokens += terminal.usage.output_tokens
                 has_usage = True
+                if terminal.usage.cached_tokens is not None:
+                    total_cached_tokens += terminal.usage.cached_tokens
+                    has_cached_usage = True
 
         if stop.is_set() or (
             terminal is not None and terminal.finish_reason == "interrupted"
@@ -344,6 +351,7 @@ async def run_memory_consolidation(
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
+                cached_tokens=total_cached_tokens if has_cached_usage else None,
             )
 
         if (
@@ -359,6 +367,7 @@ async def run_memory_consolidation(
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
+                cached_tokens=total_cached_tokens if has_cached_usage else None,
             )
 
         try:
@@ -371,6 +380,7 @@ async def run_memory_consolidation(
                 model=last_model,
                 input_tokens=total_input_tokens if has_usage else None,
                 output_tokens=total_output_tokens if has_usage else None,
+                cached_tokens=total_cached_tokens if has_cached_usage else None,
             )
 
         all_merges.extend(batch_plan.merges)
@@ -384,6 +394,7 @@ async def run_memory_consolidation(
             model=last_model,
             input_tokens=total_input_tokens if has_usage else None,
             output_tokens=total_output_tokens if has_usage else None,
+            cached_tokens=total_cached_tokens if has_cached_usage else None,
         )
 
     combined_plan = ConsolidationPlanPayload(
@@ -400,10 +411,12 @@ async def run_memory_consolidation(
             model=last_model,
             input_tokens=total_input_tokens if has_usage else None,
             output_tokens=total_output_tokens if has_usage else None,
+            cached_tokens=total_cached_tokens if has_cached_usage else None,
         )
 
     resolved_input = total_input_tokens if has_usage else applied.input_tokens
     resolved_output = total_output_tokens if has_usage else applied.output_tokens
+    resolved_cached = total_cached_tokens if has_cached_usage else applied.cached_tokens
     resolved_model = last_model or applied.model
 
     if applied.circuit_breaker_tripped or applied.status == "error":
@@ -420,6 +433,7 @@ async def run_memory_consolidation(
             model=resolved_model,
             input_tokens=resolved_input,
             output_tokens=resolved_output,
+            cached_tokens=resolved_cached,
         )
 
     return ConsolidationStepOutcome(
@@ -434,4 +448,5 @@ async def run_memory_consolidation(
         model=resolved_model,
         input_tokens=resolved_input,
         output_tokens=resolved_output,
+        cached_tokens=resolved_cached,
     )

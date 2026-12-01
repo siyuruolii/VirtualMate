@@ -223,6 +223,7 @@ async def serve(
                 roles,
                 _CombinedRoleRunGuard(chat, memory_lifecycle),
                 avatars=avatars,
+                conversations=conversations,
             )
 
             def dispatch(request: Request) -> Result:

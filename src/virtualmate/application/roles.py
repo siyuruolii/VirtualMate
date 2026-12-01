@@ -2,7 +2,24 @@
 
 from typing import Literal, Protocol, assert_never
 
+from virtualmate.conversations import Conversations, PersonaChangedField
 from virtualmate.roles import AvatarStore, Role, Roles
+
+
+def _diff_persona_fields(
+    existing: Role, updated: Role
+) -> tuple[PersonaChangedField, ...]:
+    """按固定字段顺序比对角色编辑前后发生变化的提示词可见人设字段。"""
+    changed: list[PersonaChangedField] = []
+    if existing.name != updated.name:
+        changed.append("name")
+    if existing.soul != updated.soul:
+        changed.append("soul")
+    if existing.relationship != updated.relationship:
+        changed.append("relationship")
+    if existing.example_dialogue != updated.example_dialogue:
+        changed.append("example_dialogue")
+    return tuple(changed)
 
 
 class RoleRunGuard(Protocol):
@@ -25,11 +42,29 @@ class RoleLifecycle:
         roles: Roles,
         runs: RoleRunGuard,
         avatars: AvatarStore | None = None,
+        conversations: Conversations | None = None,
     ) -> None:
-        """接收角色仓储、运行状态守卫以及可选的本机头像存储。"""
+        """接收角色仓储、运行状态守卫、可选的本机头像存储以及用于记录人设过渡的会话仓储。"""
         self.roles = roles
         self.runs = runs
         self.avatars = avatars
+        self.conversations = conversations
+
+    def _record_persona_update_if_needed(
+        self, role_id: str, existing: Role, updated: Role
+    ) -> None:
+        """若本次编辑改变了提示词可见人设字段，则按需写入内部人设过渡记录。"""
+        if self.conversations is None:
+            return
+        changed = _diff_persona_fields(existing, updated)
+        if not changed:
+            return
+        self.conversations.append_persona_updated_if_has_history(
+            role_id,
+            changed_fields=changed,
+            name=updated.name,
+            relationship=updated.relationship,
+        )
 
     def list(self) -> list[Role]:
         """按存储顺序返回全部角色。"""
@@ -93,7 +128,7 @@ class RoleLifecycle:
 
         match avatar_action:
             case "keep":
-                return self.roles.update(
+                updated = self.roles.update(
                     role_id,
                     name=name,
                     soul=soul,
@@ -101,6 +136,8 @@ class RoleLifecycle:
                     relationship=relationship,
                     example_dialogue=example_dialogue,
                 )
+                self._record_persona_update_if_needed(role_id, existing, updated)
+                return updated
             case "remove":
                 updated = self.roles.update(
                     role_id,
@@ -113,6 +150,7 @@ class RoleLifecycle:
                 )
                 if existing.avatar and self.avatars is not None:
                     self.avatars.delete_best_effort(existing.avatar)
+                self._record_persona_update_if_needed(role_id, existing, updated)
                 return updated
             case "replace":
                 if self.avatars is None:
@@ -135,6 +173,7 @@ class RoleLifecycle:
                     raise
                 if existing.avatar:
                     self.avatars.delete_best_effort(existing.avatar)
+                self._record_persona_update_if_needed(role_id, existing, updated)
                 return updated
             case _:
                 assert_never(avatar_action)

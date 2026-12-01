@@ -82,6 +82,27 @@ Verified against: `main@3b21b44` (2026-11-28)
     3. **代码层硬性门控**：`pinned=True` 的记忆**禁止单独 `archive`**，参与 `merge` 时新记忆强制继承 `pinned=True`；**50% 熔断上限**（当活跃记忆 `>= 4` 条时，单次整理若试图纯归档或净减少超过当前活跃总数 `50%`，整批熔断拒收、零写入并提示异常）；新条目同步通过长度与敏感凭据红线；
     4. **复用会话 `Model` 与零正文观测**：整理调用强制 `tools=()`，仅向 `traces.sqlite3` 写入耗时、token、合并/归档/熔断计数，严守默认零正文契约。
 
+### 8. Tier 1 热窗缓存冻结与带外尾部提醒（2026-11-30 增补）
+- **目标与业界对齐**：消除单窗口持续对话中记忆变更导致的 `system` 前缀缓存击穿（实测 `deepseek-chat` 连续对话中 Turn 4 新增 1 条记忆导致命中率从 ~88% 骤降至 ~13.7%）。结合 Hermes Frozen Snapshot、Codex CLI Append-Only 状态变更、Claude Code `<system-reminder>` 与 Manus Append-Only 铁律，以服务端隐式 KV-Cache TTL 与 Layer 2 摘要压缩共同构成单窗口混合边界。
+- **信息可见性分层与冻结/刷新边界**：
+  - **模型自身工具写入（`save_memory` / `archive_memory`）**：热窗内冻结 `system`，且**不追加尾部提醒**（工具调用与返回值已在当前对话历史中，模型自然可见，零冗余 token、不破坏前缀缓存）。
+  - **轮前 `note` 惰性过期**：照常立即落盘归档以保持桌面面板实时同步；热窗内冻结 `system` 且**不追加尾部提醒**（按日期判定，跨天/重启/空闲超 TTL 时随 `system` 合拢自然更新）。
+  - **用户在界面手动带外操作（`add` / `update` / `archive` / `restore` / `set_pinned`）**：带外修改模型无法从对话流自然感知；热窗内冻结 `system` 不重拼，改为持久化内部时间线事件 `MemoryUpdatedEntry`（`kind='memory_updated'`，`message_id=NULL`，不修改 `SCHEMA_VERSION = 5`），经协议层统一 `inline_notices` 通道以 `<memory_update>` 稳定附着在操作后首条 `UserMessage` 上，发出后位置永不移动。
+  - **立即强制刷新 `system`（接受 1 次缓存重建）**：
+    - **角色卡提示词可见字段变更（`roles.update`）**：极低频且最高权威，立即刷新 `system` 并持久化 `<persona_update>` 过渡锚点；
+    - **用户手动物理删除（`memories.delete`）**：立即刷新 `system`（确保已物理删除的敏感内容 100% 不再随冻结的 `system` 出站），同步擦除 `conversation_entries` 中引用同一 `memory_id` 的历史提醒原文，并追加零正文删除提醒防止旧对话惯性继续复述；
+    - **用户手动点击「整理记忆」（`consolidate`）**：低频同义合并与去重，立即刷新 `system`，不追加尾部提醒。
+- **双生命周期解耦**：
+  - **`system` 冻结快照合拢时机（方案 1：纯内存快照）**：热窗冻结快照仅驻留进程内存（不新增 SQLite 持久化表，普通短暂重启因装配确定性仍可命中缓存，同时保持物理删除零额外数据库副本清理面）；在**进程重启**、距上一次模型请求空闲超过热窗 TTL（默认 **5 分钟**，可配置）、触发 Layer 2 摘要压缩（压缩后当轮立即重建最新 `system`）、发生角色人设变更、`memories.delete` 或 `consolidate` 时合拢刷新最新全量 Tier 1。
+  - **尾部追加提醒清理边界 = 单次 Layer 2 摘要压缩**：所有用户手动带外提醒（`<persona_update>` 与 `<memory_update>`）均以 Layer 2 压缩点为清理边界，压缩将变更前旧历史清出窗口时顺带清除旧提醒（`kept[1:]` 不变量），压缩后新产生的提醒存活至下一次压缩；应用重启重建活跃窗口时原样保留压缩点之后的提醒。
+- **System Prompt 五层分层装配（静态置顶、记忆沉底）**：
+  - `build_instructions` 按稳定性与权威从高到低排布：**① 身份框架 → ② 角色档案（灵魂/关系/说话示例）→ ③ 按已授权 `tool_names` 条件装配的行动、工具与记忆准则 → ④ 统一优先级与安全边界 → ⑤ 半静态 `## 角色记忆` 置底**，保证前 4 块静态核心与 `tools` schema 在记忆合拢时尽可能命中前缀缓存。
+  - **细节 #1 双重兜底确认**：同时保留 [context.py](../src/virtualmate/agent/memory/context.py) 中 `## 角色记忆` 段尾的近端防覆写声明，与上方 `## 优先级与安全边界` 构成远近端双重防注入护栏。
+- **摘要防回魂、扩展性与零正文契约**：
+  - 更新 `summarizer.py` 摘要提示词，明确历史互动约定与称呼方式若与当前 `system` 角色设定冲突，一律以最新 `system` 角色设定为准；
+  - 协议层采用通用 `inline_notices` 通道，按 `summary -> persona_update -> memory_update -> recalled -> user_text` 严格顺序注入，为未来运行期动态配置变更（如工作区路径/权限模式 `<environment_context>`）预留零破坏扩展位；
+  - 不入库改写原始 `UserMessage`，不在聊天窗口 UI 插入提示条（沿用 [ADR 0006](adr/0006-continuous-role-chat.md)）；`traces.sqlite3` 维持默认零正文契约（仅可记录纯数值/布尔观测元数据）。
+
 ## 明确排除项（Non-Goals）
 
 - 不做跨角色共享的「全局用户记忆池」。
@@ -91,6 +112,10 @@ Verified against: `main@3b21b44` (2026-11-28)
 - 不做按时间自动物理硬删（模型仅软归档，物理清除仅限用户在界面手动触发）。
 - 不做 `virtualmate-v4.sqlite3` 到 `v5` 的旧库数据迁移（按开发期约定直接建 `v5` 库）。
 - 不新增独立记忆提取/整理模型环境变量（继续复用会话 `Model`）。
+- 不对模型自身工具调用（`save_memory` / `archive_memory`）或轮前 `note` 惰性过期追加重复尾部提醒。
+- 不在热窗冻结期间保留已物理删除记忆的文本出站（`memories.delete` 强制刷新 `system` 并擦除同 `memory_id` 历史提醒原文）。
+- 不为热窗记忆快照新增 SQLite 持久化表或变更 `SCHEMA_VERSION = 5`。
+- 不在聊天窗口 UI 插入记忆变更系统提示条。
 
 ## 验收标准
 
@@ -100,3 +125,4 @@ Verified against: `main@3b21b44` (2026-11-28)
 4. **双层注入、两档召回补强与 `Pre-Compaction Flush` 边界**：超 20 条/1,500 token 时 Tier 1 与小预算静态溢出目录稳定在 `system`（含不覆写 `RoleProfile.soul` 声明），`keywords` 命中隐式语义召回且 `search_memories` 支持空 `query` 按分类浏览；Tier 2 Top-5 经最后一条 `UserMessage` 临时注入且不破坏只读轮 `system` 与多轮工具前缀稳定性；主动压缩前 `Pre-Compaction Flush` 能补记遗漏事实，冲刷中取消零落盘，报错/非法 JSON 不阻断摘要压缩与主回复。
 5. **用户可控记忆整理与 4 条硬护栏**：`MemoryPanel` 展示门槛提醒与「整理记忆」异步可取消入口；整理仅执行增量 `merge`/`archive`（未点名记忆 100% 不动）、单事务走 `archived` 安全网并回显统计、`pinned` 禁单独归档并继承、`>50%` 熔断零写入、取消零写入，且与角色聊天/编辑互斥。
 6. **零正文轨迹与全量回归**：默认 `capture_content=False` 与 `--metadata-only` 下 `traces.sqlite3` 全表零记忆正文、零 `keywords` 原文、零检索词原文、零被拒凭据；`memory/v5` 与 `context/v2` 等全套 `fixture` 评估及 `uv run --locked python scripts/verify.py` 全量通过。
+7. **System Prompt 五层装配、Tier 1 热窗缓存冻结与带外尾部提醒**：`build_instructions` 按「身份框架 → 角色档案 → 条件装配行动/工具/记忆准则 → 优先级与安全边界 → 半静态角色记忆（保留段尾双重兜底）」五层排布；热窗内用户手动 `add`/`update`/`archive`/`restore`/`set_pinned` 保持 `system` 字节级稳定，通过尾部 `<memory_update>` 稳定锚定在操作后首条 `UserMessage` 即时生效且后续轮次不移动；模型 `save_memory`/`archive_memory` 与轮前 `note` 过期冻结 `system` 且不追加重复尾部提醒；`memories.delete` 立即刷新 `system`、擦除同 `memory_id` 历史提醒原文并追加零正文删除提醒；重启保留压缩点之后提醒，Layer 2 压缩清出旧提醒并在当轮即时刷新最新 `system`（且 `summarizer.py` 不使旧称呼回魂）；超过 5 分钟空闲 TTL、人设修改或 `consolidate` 后自动合拢刷新 `system`；`traces.sqlite3` 零正文、快速验证通过且真实模型多轮探针验证 Turn 4 命中率显著回升。

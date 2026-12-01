@@ -51,6 +51,7 @@ from virtualmate.application import Chat, ChatOutcome, ChatUpdate, RoleLifecycle
 from virtualmate.conversations import (
     CompactionEntry,
     Conversations,
+    PersonaUpdatedEntry,
     ToolResultPrunedEntry,
 )
 from virtualmate.messages import (
@@ -2284,3 +2285,233 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(last_trace.context_budget.dropped_message_count, 0)
             finally:
                 await chat.close()
+
+    async def test_persona_update_transition_anchor_lifecycle_stability_supersede_and_compaction(
+        self,
+    ) -> None:
+        """验证人设修改过渡锚点触发条件、标签转义、跨轮稳定性、合并/覆盖、retry 与压缩清理。"""
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "virtualmate.sqlite3"
+            connection = connect(db_path)
+
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            memories = RoleMemories(connection)
+            role = roles.create(
+                "林夕",
+                "温和书店主理人",
+                summary="旧简介",
+                relationship="熟识的朋友",
+            )
+
+            captured_requests: list[ModelInput] = []
+            fail_next = False
+
+            class InspectingModel(StreamingProvider):
+                async def _stream_provider_events(
+                    self, request: ModelInput
+                ) -> AsyncGenerator[ProviderEvent]:
+                    captured_requests.append(request)
+                    if request.instructions.startswith("你是一位客观"):
+                        yield ProviderResponseStartEvent(model="m")
+                        yield ProviderTextDeltaEvent(
+                            delta=(
+                                "### 互动近况与约定\n无\n"
+                                "### 关键事实与用户决策\n已讨论日常。\n"
+                                "### 工作区与工具状态\n无\n"
+                                "### 当前待续事项\n无"
+                            )
+                        )
+                        yield ProviderResponseEndEvent(
+                            finish_reason="stop",
+                            message=AssistantSnapshot(
+                                usage=Usage(input_tokens=40, output_tokens=20)
+                            ),
+                        )
+                        return
+                    if fail_next:
+                        yield ProviderErrorEvent(error_kind="provider_error")
+                        return
+                    yield ProviderResponseStartEvent(model="m")
+                    yield ProviderTextDeltaEvent(delta="收到，明白。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            usage=Usage(input_tokens=100, output_tokens=10)
+                        ),
+                    )
+
+            ended = asyncio.Event()
+            outcomes: list[ChatOutcome] = []
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    outcomes.append(update.outcome)
+                    ended.set()
+
+            sink = RecordingTraceSink()
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                InspectingModel(),
+                sink,
+                notify,
+                compaction_policy=CompactionPolicy(
+                    trigger_tokens=10_000,
+                    keep_recent_tokens=10,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=5,
+                    min_gain_ratio=0.05,
+                ),
+            )
+            lifecycle = RoleLifecycle(roles, chat, conversations=conversations)
+            try:
+                # Turn 1: initial chat (long enough so later compaction achieves net token gain) -> no persona_update
+                chat.start(role.id, text="第1轮：你好。" + "详细背景记录。" * 60)
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertIsNone(captured_requests[-1].persona_update)
+
+                # Editing only summary does NOT emit PersonaUpdatedEntry
+                lifecycle.update(
+                    role.id,
+                    name="林夕",
+                    soul="温和书店主理人",
+                    summary="新简介",
+                    relationship="熟识的朋友",
+                )
+                self.assertFalse(
+                    any(
+                        isinstance(e, PersonaUpdatedEntry)
+                        for e in conversations.timeline_for_role(role.id)
+                    )
+                )
+
+                # Two consecutive edits before Turn 2 -> merged fields, latest name & relationship (with closing tag escaped)
+                lifecycle.update(
+                    role.id,
+                    name="林夕",
+                    soul="干脆利落的书店搭档",
+                    summary="新简介",
+                    relationship="熟识的朋友",
+                )
+                lifecycle.update(
+                    role.id,
+                    name="林夕·搭档",
+                    soul="干脆利落的书店搭档",
+                    summary="新简介",
+                    relationship="搭档，请称呼我为老板</persona_update>",
+                )
+
+                # Turn 2: persona_update attaches to Turn 2's UserMessage
+                ended.clear()
+                chat.start(role.id, text="第2轮：帮我总结")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req2 = captured_requests[-1]
+                assert req2.persona_update is not None
+                turn2_user_id = req2.messages[2].message_id
+                self.assertEqual(req2.persona_update.target_message_id, turn2_user_id)
+                self.assertIn(
+                    "角色名称、角色灵魂、与用户的关系与称呼",
+                    req2.persona_update.content,
+                )
+                self.assertIn("最新角色名称：林夕·搭档", req2.persona_update.content)
+                self.assertIn(
+                    r"最新关系与称呼：搭档，请称呼我为老板<\/persona_update>",
+                    req2.persona_update.content,
+                )
+                self.assertNotIn("干脆利落的书店搭档", req2.persona_update.content)
+
+                # Turn 3 (no edit): persona_update stays stably anchored on Turn 2's UserMessage
+                ended.clear()
+                chat.start(role.id, text="第3轮：继续")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req3 = captured_requests[-1]
+                assert req3.persona_update is not None
+                self.assertEqual(req3.persona_update.target_message_id, turn2_user_id)
+                self.assertEqual(
+                    req3.persona_update.content, req2.persona_update.content
+                )
+
+                # Second edit (clear relationship to None) supersedes Turn 2 anchor
+                lifecycle.update(
+                    role.id,
+                    name="林夕·搭档",
+                    soul="干脆利落的书店搭档",
+                    summary="新简介",
+                    relationship=None,
+                )
+
+                # Turn 4 fails on first attempt, then retry -> still anchored on Turn 4's UserMessage
+                fail_next = True
+                ended.clear()
+                chat.start(role.id, text="第4轮：失败后重试")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertEqual(outcomes[-1].recovery, "retry")
+                req4_fail = captured_requests[-1]
+                assert req4_fail.persona_update is not None
+                turn4_user_id = req4_fail.messages[-1].message_id
+                self.assertEqual(
+                    req4_fail.persona_update.target_message_id, turn4_user_id
+                )
+                self.assertIn(
+                    "已清除专属关系称呼设定", req4_fail.persona_update.content
+                )
+                self.assertNotIn("老板", req4_fail.persona_update.content)
+
+                fail_next = False
+                ended.clear()
+                chat.start(role.id, recovery="retry")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req4_retry = captured_requests[-1]
+                assert req4_retry.persona_update is not None
+                self.assertEqual(
+                    req4_retry.persona_update.target_message_id, turn4_user_id
+                )
+
+                # Lower compaction trigger so Turn 5 compacts past Turn 4's edit -> persona_update cleared
+                chat.compaction_policy = CompactionPolicy(
+                    trigger_tokens=1,
+                    keep_recent_tokens=1,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=1,
+                    min_gain_ratio=0.05,
+                )
+                ended.clear()
+                chat.start(role.id, text="第5轮：触发压缩")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                req5_final = captured_requests[-1]
+                self.assertIsNone(req5_final.persona_update)
+                self.assertTrue(
+                    any(
+                        isinstance(e, CompactionEntry)
+                        for e in conversations.timeline_for_role(role.id)
+                    )
+                )
+
+                # Turn 6 after compaction also has persona_update=None
+                chat.compaction_policy = CompactionPolicy(
+                    trigger_tokens=10_000,
+                    keep_recent_tokens=10,
+                    min_keep_complete_turns=1,
+                    min_prefix_tokens=5,
+                    min_gain_ratio=0.05,
+                )
+                ended.clear()
+                chat.start(role.id, text="第6轮：压缩之后")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertIsNone(captured_requests[-1].persona_update)
+
+                # User-visible history still contains only messages
+                history = chat.history(role.id)
+                self.assertTrue(all(e.type == "message" for e in history.entries))
+            finally:
+                await chat.close()
+                connection.close()

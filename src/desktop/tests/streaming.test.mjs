@@ -362,6 +362,7 @@ test(
       assert.deepEqual(history[2].message.usage, {
         input_tokens: 12,
         output_tokens: 6,
+        cached_tokens: null,
       });
 
       await selectRole(page, "阿衡");

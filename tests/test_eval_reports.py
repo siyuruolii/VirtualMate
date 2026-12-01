@@ -20,7 +20,11 @@ from virtualmate.agent import (
 )
 from virtualmate.evaluation.__main__ import main as cli_main
 from virtualmate.evaluation.assertions import assert_context_budget
-from virtualmate.evaluation.compare import DECISION_TSV_HEADER, compare_reports
+from virtualmate.evaluation.compare import (
+    DECISION_TSV_HEADER,
+    build_diff_report,
+    compare_reports,
+)
 from virtualmate.evaluation.models import (
     CaseSummary,
     CheckResult,
@@ -190,6 +194,8 @@ def _make_case_summary(
     peak_context_median: float | None = None,
     input_tokens_median: float = 120.0,
     output_tokens_median: float = 35.0,
+    cached_tokens_median: float | None = None,
+    cache_hit_rate_median: float | None = None,
     tool_error_count: int = 0,
     error_count: int = 0,
     max_requests_count: int = 0,
@@ -248,6 +254,26 @@ def _make_case_summary(
             min=output_tokens_median - 2.0,
             max=output_tokens_median + 2.0,
             spread=4.0,
+        ),
+        cached_tokens=(
+            None
+            if cached_tokens_median is None
+            else DistributionStats(
+                median=cached_tokens_median,
+                min=cached_tokens_median,
+                max=cached_tokens_median,
+                spread=0.0,
+            )
+        ),
+        cache_hit_rate=(
+            None
+            if cache_hit_rate_median is None
+            else DistributionStats(
+                median=cache_hit_rate_median,
+                min=cache_hit_rate_median,
+                max=cache_hit_rate_median,
+                spread=0.0,
+            )
         ),
         round_count=DistributionStats(median=1.0, min=1.0, max=1.0, spread=0.0),
         error_count=error_count,
@@ -1102,6 +1128,83 @@ class EvalReportsTest(unittest.TestCase):
             "让我先查一下日志。",
         ):
             self.assertIn(marker, html)
+
+        scripts = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
+        self.assertEqual(len(scripts), 1)
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".js", delete=False, encoding="utf-8"
+        ) as js_file:
+            js_file.write(scripts[0])
+            js_path = Path(js_file.name)
+        try:
+            proc = subprocess.run(
+                ["node", "--check", str(js_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        finally:
+            js_path.unlink(missing_ok=True)
+
+    def test_cached_tokens_and_cache_hit_rate_in_reports_diff_and_html(self) -> None:
+        before_case = _make_case_summary(
+            case_id="cache-case",
+            input_tokens_median=100.0,
+            cached_tokens_median=25.0,
+            cache_hit_rate_median=0.25,
+            run_id="e" * 32,
+        )
+        after_case = _make_case_summary(
+            case_id="cache-case",
+            input_tokens_median=100.0,
+            cached_tokens_median=75.0,
+            cache_hit_rate_median=0.75,
+            run_id="f" * 32,
+        )
+        after_report = _make_report(variant="cand", cases=(after_case,))
+        before_report = _make_report(variant="base", cases=(before_case,))
+
+        base_trace = _make_trace(run_id="f" * 32, input_tokens=100, output_tokens=20)
+        cached_spans = tuple(
+            span.model_copy(update={"cached_tokens": 75})
+            if span.operation in ("invoke_agent", "chat")
+            else span
+            for span in base_trace.spans
+        )
+        trace_record = EvalTraceRecord(
+            suite="tool-loop",
+            case_id="cache-case",
+            repeat_index=1,
+            round_index=1,
+            variant="cand",
+            git_sha="abc123def456",
+            trace=base_trace.model_copy(
+                update={"cached_tokens": 75, "spans": cached_spans}
+            ),
+        )
+
+        summary_md = render_summary_markdown(after_report, (trace_record,))
+        self.assertIn("cached_tokens (med/min..max/spread)", summary_md)
+        self.assertIn("cache_hit_rate (med/min..max/spread)", summary_md)
+        self.assertIn("75 (75..75, spread=0)", summary_md)
+        self.assertIn("75.0% (75.0%..75.0%, spread=0.0%)", summary_md)
+
+        html = render_report_html(after_report, (trace_record,))
+        self.assertIn("cached_tokens=", html)
+        self.assertIn("cached_tokens (trial sum)", html)
+        self.assertIn("cache_hit_rate", html)
+
+        diff = build_diff_report(before_report, after_report)
+        self.assertEqual(len(diff.cases), 1)
+        case_diff = diff.cases[0]
+        self.assertEqual(case_diff.before_median_cached_tokens, 25.0)
+        self.assertEqual(case_diff.after_median_cached_tokens, 75.0)
+        self.assertEqual(case_diff.cached_tokens_delta, 50.0)
+        self.assertEqual(case_diff.before_median_cache_hit_rate, 0.25)
+        self.assertEqual(case_diff.after_median_cache_hit_rate, 0.75)
+        self.assertEqual(case_diff.cache_hit_rate_delta, 0.5)
 
         scripts = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
         self.assertEqual(len(scripts), 1)

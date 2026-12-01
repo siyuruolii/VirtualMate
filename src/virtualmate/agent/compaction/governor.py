@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from time import perf_counter
 
-from virtualmate.adapters.provider import Model, ModelInput
+from virtualmate.adapters.provider import InlineUserNotice, Model, ModelInput
 from virtualmate.messages import Message, ToolResultMessage
 
 from ..context import (
@@ -50,6 +50,18 @@ _OVERFLOW_UNRECOVERABLE_ERROR = "当前单轮上下文已超出模型长度限�
 _OVERFLOW_COMPACTION_FAILED_ERROR = (
     "当前上下文已超出模型长度限制，应急摘要压缩失败，请重试。"
 )
+
+
+def _retain_persona_update(
+    request: ModelInput, kept: Sequence[Message]
+) -> InlineUserNotice | None:
+    """仅当人设过渡提示锚定的 UserMessage 位于 kept[1:]（即仍有编辑前消息保留）时才继续保留该提示。"""
+    if request.persona_update is None:
+        return None
+    target_id = request.persona_update.target_message_id
+    if any(msg.message_id == target_id for msg in kept[1:]):
+        return request.persona_update
+    return None
 
 
 class ContextGovernor:
@@ -229,6 +241,7 @@ class ContextGovernor:
         rolling: bool,
         input_tokens: int | None,
         output_tokens: int | None,
+        cached_tokens: int | None,
         resolved_model: str | None,
     ) -> CompactionAttempt:
         """构造中断取消场景下的标准化 CompactionAttempt 事实。"""
@@ -254,6 +267,7 @@ class ContextGovernor:
             error_type="interrupted",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             model=resolved_model,
             pruned_tool_result_count=self._pruned_tool_result_count,
             pruned_chars=self._pruned_chars,
@@ -265,6 +279,7 @@ class ContextGovernor:
         normalized_messages: Sequence[Message],
         *,
         recalled_memories: str | None = None,
+        persona_update: InlineUserNotice | None = None,
     ) -> InitialContextResult:
         """包装既有摘要与按需召回记忆，并执行轮前 Layer 1 历史裁剪。"""
         if self._prompt_base_token_units is None:
@@ -315,6 +330,7 @@ class ContextGovernor:
             messages=pruned.messages,
             compaction_summary=self._summary_section,
             recalled_memories=recalled_memories,
+            persona_update=persona_update,
         )
         total_units = effective_base_units + sum(
             estimate_message_token_units(msg) for msg in pruned.messages
@@ -600,6 +616,7 @@ class ContextGovernor:
                     rolling=rolling,
                     input_tokens=hook_result.input_tokens if hook_result else None,
                     output_tokens=hook_result.output_tokens if hook_result else None,
+                    cached_tokens=hook_result.cached_tokens if hook_result else None,
                     resolved_model=hook_result.model if hook_result else None,
                 )
                 self._record_attempt(attempt)
@@ -639,6 +656,7 @@ class ContextGovernor:
                 rolling=rolling,
                 input_tokens=summary_result.input_tokens,
                 output_tokens=summary_result.output_tokens,
+                cached_tokens=summary_result.cached_tokens,
                 resolved_model=summary_result.resolved_model,
             )
             self._record_attempt(attempt)
@@ -663,6 +681,7 @@ class ContextGovernor:
                 rejected_reason=summary_result.rejected_reason,
                 input_tokens=summary_result.input_tokens,
                 output_tokens=summary_result.output_tokens,
+                cached_tokens=summary_result.cached_tokens,
                 resolved_model=summary_result.resolved_model,
             )
 
@@ -702,6 +721,7 @@ class ContextGovernor:
             rolling=rolling,
             input_tokens=summary_result.input_tokens,
             output_tokens=summary_result.output_tokens,
+            cached_tokens=summary_result.cached_tokens,
             model=summary_result.resolved_model,
             updated_messages=kept,
             base_token_units=total_units,
@@ -734,6 +754,7 @@ class ContextGovernor:
                 request,
                 messages=kept,
                 compaction_summary=summary_result.summary_section,
+                persona_update=_retain_persona_update(request, kept),
             ),
             event_status="ok",
             attempt=final_attempt,
@@ -755,6 +776,7 @@ class ContextGovernor:
         rejected_reason: str,
         input_tokens: int | None,
         output_tokens: int | None,
+        cached_tokens: int | None,
         resolved_model: str | None,
     ) -> CompactionStepResult:
         """在摘要失败或净收益未达标时按触发来源返回超限错误或安全尾部截断降级。"""
@@ -787,6 +809,7 @@ class ContextGovernor:
                 error_type=overflow_error_type,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
                 model=resolved_model,
                 pruned_tool_result_count=self._pruned_tool_result_count,
                 pruned_chars=self._pruned_chars,
@@ -838,6 +861,7 @@ class ContextGovernor:
             error_type="compaction_error",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             model=resolved_model,
             updated_messages=kept,
             base_token_units=total_units,
@@ -847,7 +871,11 @@ class ContextGovernor:
         )
         self._record_attempt(attempt)
         return CompactionStepResult(
-            request=replace(request, messages=kept),
+            request=replace(
+                request,
+                messages=kept,
+                persona_update=_retain_persona_update(request, kept),
+            ),
             event_status="fallback",
             warning=warning,
             attempt=attempt,

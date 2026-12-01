@@ -11,6 +11,8 @@ from virtualmate.conversations import (
     CompactionEntry,
     ConversationEntry,
     MessageEntry,
+    PersonaChangedField,
+    PersonaUpdatedEntry,
     ToolResultPrunedEntry,
 )
 from virtualmate.messages import (
@@ -22,16 +24,34 @@ from virtualmate.messages import (
 
 type Recovery = Literal["continue", "retry"]
 
+_PERSONA_FIELD_ORDER: tuple[PersonaChangedField, ...] = (
+    "name",
+    "soul",
+    "relationship",
+    "example_dialogue",
+)
+
+
+@dataclass(frozen=True)
+class _TimelinePersonaUpdate:
+    """汇总当前活跃窗口内最新的人设过渡边界及已锚定的首条用户消息标识。"""
+
+    changed_fields: tuple[PersonaChangedField, ...]
+    name: str
+    relationship: str | None = None
+    target_message_id: str | None = None
+
 
 @dataclass(frozen=True)
 class _RuntimeTimelineProjection:
-    """从完整会话时间线投影出的运行时活跃历史、裁剪集合、摘要状态与用量锚点可用性。"""
+    """从完整会话时间线投影出的运行时活跃历史、裁剪集合、摘要状态、人设过渡与用量锚点可用性。"""
 
     full_history: tuple[Message, ...]
     active_history: tuple[Message, ...]
     already_pruned_ids: frozenset[str]
     allow_usage_anchor: bool
     initial_compaction: CompactionState | None = None
+    persona_update: _TimelinePersonaUpdate | None = None
 
 
 def _project_runtime_timeline(
@@ -80,6 +100,7 @@ def _project_runtime_timeline(
             modified_files=latest_compaction.modified_files,
         )
     else:
+        active_entries = message_entries
         active_history = full_history
         initial_compaction = None
 
@@ -96,7 +117,9 @@ def _project_runtime_timeline(
         (
             entry.position
             for entry in timeline
-            if isinstance(entry, (ToolResultPrunedEntry, CompactionEntry))
+            if isinstance(
+                entry, (ToolResultPrunedEntry, CompactionEntry, PersonaUpdatedEntry)
+            )
         ),
         default=0,
     )
@@ -108,12 +131,61 @@ def _project_runtime_timeline(
         for entry in message_entries
     )
 
+    first_active_pos = active_entries[0].position if active_entries else None
+    persona_update: _TimelinePersonaUpdate | None = None
+    if first_active_pos is not None:
+        active_persona_entries = [
+            entry
+            for entry in timeline
+            if isinstance(entry, PersonaUpdatedEntry)
+            and entry.position > first_active_pos
+        ]
+        if active_persona_entries:
+            latest_persona = max(
+                active_persona_entries, key=lambda entry: entry.position
+            )
+            last_msg_before_latest = max(
+                (
+                    entry.position
+                    for entry in active_entries
+                    if entry.position < latest_persona.position
+                ),
+                default=first_active_pos,
+            )
+            merged_fields_set: set[PersonaChangedField] = set()
+            for entry in active_persona_entries:
+                if entry.position > last_msg_before_latest:
+                    merged_fields_set.update(entry.changed_fields)
+            merged_fields = tuple(
+                field for field in _PERSONA_FIELD_ORDER if field in merged_fields_set
+            )
+            first_user_after = next(
+                (
+                    entry
+                    for entry in active_entries
+                    if entry.position > latest_persona.position
+                    and isinstance(entry.message, UserMessage)
+                ),
+                None,
+            )
+            persona_update = _TimelinePersonaUpdate(
+                changed_fields=merged_fields,
+                name=latest_persona.name,
+                relationship=latest_persona.relationship,
+                target_message_id=(
+                    first_user_after.message.message_id
+                    if first_user_after is not None
+                    else None
+                ),
+            )
+
     return _RuntimeTimelineProjection(
         full_history=full_history,
         active_history=active_history,
         already_pruned_ids=already_pruned_ids,
         allow_usage_anchor=allow_usage_anchor,
         initial_compaction=initial_compaction,
+        persona_update=persona_update,
     )
 
 

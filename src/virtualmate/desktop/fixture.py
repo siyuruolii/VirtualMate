@@ -45,6 +45,11 @@ class FixtureModel(StreamingProvider):
                     ],
                     "compaction_summary": request.compaction_summary,
                     "recalled_memories": request.recalled_memories,
+                    "persona_update": (
+                        asdict(request.persona_update)
+                        if request.persona_update is not None
+                        else None
+                    ),
                     "max_output_tokens": request.max_output_tokens,
                 }
                 writer.write(json.dumps(payload, ensure_ascii=True).encode() + b"\n")

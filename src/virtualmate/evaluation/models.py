@@ -43,6 +43,7 @@ class EvalChatStep(BaseModel):
     tool_calls: tuple[str, ...] = ()
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
+    cached_tokens: NonNegativeInt | None = None
 
 
 class EvalRoundRecord(BaseModel):
@@ -62,6 +63,7 @@ class EvalRoundRecord(BaseModel):
     peak_context_tokens: NonNegativeInt | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
+    cached_tokens: NonNegativeInt | None = None
     steps: tuple[EvalChatStep, ...] = ()
 
 
@@ -82,6 +84,7 @@ class TrialResult(BaseModel):
     peak_context_tokens: NonNegativeInt | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
+    cached_tokens: NonNegativeInt | None = None
     round_count: NonNegativeInt = 0
     tool_call_count: NonNegativeInt = 0
     tool_error_count: NonNegativeInt = 0
@@ -125,6 +128,8 @@ class CaseSummary(BaseModel):
     peak_context_tokens: DistributionStats | None = None
     input_tokens: DistributionStats | None = None
     output_tokens: DistributionStats | None = None
+    cached_tokens: DistributionStats | None = None
+    cache_hit_rate: DistributionStats | None = None
     round_count: DistributionStats | None = None
     error_count: NonNegativeInt = 0
     cancelled_count: NonNegativeInt = 0
@@ -217,6 +222,12 @@ class CaseDiff(BaseModel):
     before_median_output_tokens: float | None = None
     after_median_output_tokens: float | None = None
     output_tokens_delta: float | None = None
+    before_median_cached_tokens: float | None = None
+    after_median_cached_tokens: float | None = None
+    cached_tokens_delta: float | None = None
+    before_median_cache_hit_rate: float | None = None
+    after_median_cache_hit_rate: float | None = None
+    cache_hit_rate_delta: float | None = None
     before_tool_error_count: NonNegativeInt = 0
     after_tool_error_count: NonNegativeInt = 0
     tool_error_delta: int = 0

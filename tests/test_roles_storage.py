@@ -14,6 +14,7 @@ from virtualmate.conversations import (
     ConversationEntry,
     Conversations,
     MessageEntry,
+    PersonaUpdatedEntry,
     ToolResultPrunedEntry,
 )
 from virtualmate.messages import (
@@ -859,3 +860,97 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 )
                 self.assertEqual(len(survivor_timeline), 2)
                 self.assertEqual(survivor_timeline[1], survivor_cmp)
+
+    def test_persona_updated_entry_roundtrip_history_isolation_and_validation(
+        self,
+    ) -> None:
+        """验证 PersonaUpdatedEntry 仅在已有消息时写入、与展示/检索视图隔离、支持重启还原与严格校验。"""
+        entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "virtualmate.sqlite3"
+            with closing(connect(db_path)) as conn:
+                roles = Roles(conn)
+                conversations = Conversations(conn)
+                role = roles.create("林夕", "温和的书店主理人")
+
+                # 无任何消息时不会创建对话或写入人设变更记录
+                self.assertIsNone(
+                    conversations.append_persona_updated_if_has_history(
+                        role.id,
+                        changed_fields=("soul",),
+                        name="林夕",
+                        relationship=None,
+                    )
+                )
+                self.assertEqual(conversations.timeline_for_role(role.id), [])
+
+                conv = conversations.for_role(role.id)
+                # 有空对话但尚无 message 时仍不写入
+                self.assertIsNone(
+                    conversations.append_persona_updated_if_has_history(
+                        role.id,
+                        changed_fields=("soul",),
+                        name="林夕",
+                    )
+                )
+
+                user_msg = UserMessage(
+                    message_id="u1", content=(TextContent(text="你好，林夕"),)
+                )
+                conversations.append(conv.id, user_msg)
+                recorded = conversations.append_persona_updated_if_has_history(
+                    role.id,
+                    changed_fields=("relationship", "name", "relationship"),
+                    name="林夕·改",
+                    relationship="搭档，请称呼我为老板",
+                )
+                assert recorded is not None
+                self.assertEqual(recorded.type, "persona_updated")
+                self.assertEqual(recorded.position, 2)
+                self.assertEqual(recorded.changed_fields, ("name", "relationship"))
+                self.assertEqual(recorded.name, "林夕·改")
+                self.assertEqual(recorded.relationship, "搭档，请称呼我为老板")
+
+                with self.assertRaises(ValueError):
+                    conversations.append_persona_updated_if_has_history(
+                        role.id, changed_fields=(), name="林夕"
+                    )
+                with self.assertRaises(ValueError):
+                    conversations.append_persona_updated_if_has_history(
+                        role.id, changed_fields=("name",), name="  "
+                    )
+                with self.assertRaises(ValueError):
+                    conversations.append_persona_updated_if_has_history(
+                        role.id,
+                        changed_fields=("relationship",),
+                        name="林夕",
+                        relationship="   ",
+                    )
+
+            with closing(connect(db_path)) as reopened:
+                reopened_conv = Conversations(reopened)
+                messages_only = reopened_conv.entries_for_role(role.id)
+                self.assertEqual([e.message.message_id for e in messages_only], ["u1"])
+                self.assertEqual(
+                    reopened_conv.search_history_for_role(role.id, "老板"),
+                    [],
+                )
+                timeline = reopened_conv.timeline_for_role(role.id)
+                self.assertEqual(
+                    [e.type for e in timeline], ["message", "persona_updated"]
+                )
+                self.assertEqual(timeline[1], recorded)
+                assert isinstance(timeline[1], PersonaUpdatedEntry)
+                self.assertEqual(
+                    entry_adapter.validate_json(timeline[1].model_dump_json()),
+                    timeline[1],
+                )
+
+                reopened.execute(
+                    """INSERT INTO conversation_entries
+                       (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                       VALUES ('bad-persona', ?, 3, 'persona_updated', '2026-11-30T00:00:00+00:00', NULL, '{"changed_fields":["unknown"],"name":"x","relationship":null}')""",
+                    (conv.id,),
+                )
+                with self.assertRaises(ValueError):
+                    reopened_conv.timeline_for_role(role.id)

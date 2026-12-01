@@ -6,5 +6,7 @@ from .entry import CompactionEntryTrigger as CompactionEntryTrigger
 from .entry import ConversationEntry as ConversationEntry
 from .entry import HistorySearchHit as HistorySearchHit
 from .entry import MessageEntry as MessageEntry
+from .entry import PersonaChangedField as PersonaChangedField
+from .entry import PersonaUpdatedEntry as PersonaUpdatedEntry
 from .entry import ToolResultPrunedEntry as ToolResultPrunedEntry
 from .repository import Conversations as Conversations

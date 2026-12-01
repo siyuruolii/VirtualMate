@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from uuid import uuid4
 
-from virtualmate.adapters.provider import Model, ToolDefinition
+from virtualmate.adapters.provider import InlineUserNotice, Model, ToolDefinition
 from virtualmate.messages import (
     AssistantMessage,
     Message,
@@ -126,6 +126,7 @@ def _assemble_context_inputs(
     memories: Sequence[Memory],
     overflow_memories: Sequence[Memory],
     recalled_memories: Sequence[Memory],
+    persona_update: InlineUserNotice | None,
     active_memory_total: int | None,
     tools: tuple[Tool, ...],
 ) -> _PreparedContextInputs:
@@ -149,9 +150,13 @@ def _assemble_context_inputs(
         tool.definition for tool in tools if permits_tool(tool.definition.name, tool)
     )
     recalled_units = text_token_units(recalled_section) if recalled_section else 0
+    persona_update_units = (
+        text_token_units(persona_update.content) if persona_update is not None else 0
+    )
     prompt_base_token_units = (
         text_token_units(instructions)
         + recalled_units
+        + persona_update_units
         + sum(
             text_token_units(definition.name)
             + text_token_units(definition.description)
@@ -256,6 +261,7 @@ def _translate_flush_fact(
         model=result.model,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
+        cached_tokens=result.cached_tokens,
     )
 
 
@@ -303,6 +309,7 @@ def _translate_compaction_fact(
         model=attempt.model,
         input_tokens=attempt.input_tokens,
         output_tokens=attempt.output_tokens,
+        cached_tokens=attempt.cached_tokens,
         summary_text=attempt.summary,
         updated_context_budget=updated_budget,
         updated_base_token_units=attempt.base_token_units,
@@ -317,6 +324,7 @@ async def run_turn(
     memories: Sequence[Memory] = (),
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
+    persona_update: InlineUserNotice | None = None,
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -353,6 +361,7 @@ async def run_turn(
         memories=memories,
         overflow_memories=overflow_memories,
         recalled_memories=recalled_memories,
+        persona_update=persona_update,
         active_memory_total=active_memory_total,
         tools=tools,
     )
@@ -419,6 +428,7 @@ async def run_turn(
         inputs.instructions,
         model_history(messages),
         recalled_memories=inputs.recalled_section,
+        persona_update=persona_update,
     )
     context = initial.context
     pruned = initial.pruning
@@ -489,6 +499,7 @@ async def run_observed_turn(
     memories: Sequence[Memory] = (),
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
+    persona_update: InlineUserNotice | None = None,
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -527,6 +538,7 @@ async def run_observed_turn(
             memories=memories,
             overflow_memories=overflow_memories,
             recalled_memories=recalled_memories,
+            persona_update=persona_update,
             active_memory_total=active_memory_total,
             expired_note_count=expired_note_count,
             memory_store=memory_store,

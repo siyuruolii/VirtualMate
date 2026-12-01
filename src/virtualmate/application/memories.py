@@ -406,6 +406,7 @@ class RoleMemoryLifecycle:
                 model=step.model,
                 input_tokens=step.input_tokens,
                 output_tokens=step.output_tokens,
+                cached_tokens=step.cached_tokens,
             )
         except asyncio.CancelledError:
             elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)

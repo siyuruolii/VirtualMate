@@ -15,6 +15,7 @@ from virtualmate.agent import (
     CompactionPolicy,
     CoreMemoryPolicy,
     ErrorType,
+    InlineUserNotice,
     Memory,
     MemoryConsolidationRecorded,
     Model,
@@ -29,6 +30,7 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     TraceObserver,
     TraceSink,
+    format_persona_update_section,
     memory_tools,
     select_core_memories,
 )
@@ -331,6 +333,28 @@ class Chat:
                     _to_agent_memory(row) for row in recalled_rows
                 )
 
+        persona_update: InlineUserNotice | None = None
+        if projection.persona_update is not None:
+            target_id = projection.persona_update.target_message_id
+            if target_id is None:
+                if user_entry is not None:
+                    target_id = user_entry.message.message_id
+                else:
+                    for message in reversed(history):
+                        if isinstance(message, UserMessage):
+                            target_id = message.message_id
+                            break
+            if target_id is not None:
+                notice_text = format_persona_update_section(
+                    changed_fields=projection.persona_update.changed_fields,
+                    name=projection.persona_update.name,
+                    relationship=projection.persona_update.relationship,
+                )
+                if notice_text is not None:
+                    persona_update = InlineUserNotice(
+                        target_message_id=target_id, content=notice_text
+                    )
+
         entry_ids_by_message_id: dict[str, str] = {
             entry.message.message_id: entry.entry_id
             for entry in timeline
@@ -378,6 +402,7 @@ class Chat:
             memories=core_memories,
             overflow_memories=overflow_memories,
             recalled_memories=recalled_memories,
+            persona_update=persona_update,
             active_memory_total=len(all_agent_memories),
             expired_note_count=len(expired_ids),
             memory_store=memory_store,

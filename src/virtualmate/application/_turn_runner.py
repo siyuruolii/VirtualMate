@@ -21,6 +21,7 @@ from virtualmate.agent import (
     CompactionState,
     ContextPrepared,
     ErrorType,
+    InlineUserNotice,
     Memory,
     MemoryConsolidationRecorded,
     MemoryStore,
@@ -68,6 +69,7 @@ class _PreparedTurn:
     memories: tuple[Memory, ...]
     overflow_memories: tuple[Memory, ...]
     recalled_memories: tuple[Memory, ...]
+    persona_update: InlineUserNotice | None
     active_memory_total: int
     expired_note_count: int
     memory_store: MemoryStore
@@ -308,6 +310,7 @@ class _ChatTurnRunner:
                 model=step.model,
                 input_tokens=step.input_tokens,
                 output_tokens=step.output_tokens,
+                cached_tokens=step.cached_tokens,
             )
         )
 
@@ -416,6 +419,7 @@ class _ChatTurnRunner:
                     memories=self._turn.memories,
                     overflow_memories=self._turn.overflow_memories,
                     recalled_memories=self._turn.recalled_memories,
+                    persona_update=self._turn.persona_update,
                     active_memory_total=self._turn.active_memory_total,
                     expired_note_count=self._turn.expired_note_count,
                     memory_store=self._turn.memory_store,

@@ -68,6 +68,7 @@ class ScriptedTurn:
     tool_calls: tuple[ScriptedToolCall, ...] = ()
     finish_reason: str | None = None
     usage: tuple[int, int] = (12, 6)
+    cached_tokens: int | None = None
     error: str | None = None
     error_kind: str = "provider_error"
     hold_cancel: bool = False
@@ -194,15 +195,18 @@ class ControlledFixtureServer:
                 "tool_calls" if turn.tool_calls else "stop"
             )
             input_tokens, output_tokens = turn.usage
+            usage_payload: dict[str, int] = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+            }
+            if turn.cached_tokens is not None:
+                usage_payload["cached_tokens"] = turn.cached_tokens
             await send_obj(
                 {
                     "type": "response_end",
                     "finish_reason": finish_reason,
                     "message": {
-                        "usage": {
-                            "input_tokens": input_tokens,
-                            "output_tokens": output_tokens,
-                        }
+                        "usage": usage_payload,
                     },
                 }
             )
@@ -604,6 +608,10 @@ class EvalSession:
                         and isinstance(usage.get("output_tokens"), int)
                         else None
                     )
+                    raw_cached = (
+                        usage.get("cached_tokens") if isinstance(usage, dict) else None
+                    )
+                    cached_tok = raw_cached if type(raw_cached) is int else None
                     raw_finish = msg.get("finish_reason")
                     finish_reason = raw_finish if isinstance(raw_finish, str) else None
                     chat_steps.append(
@@ -614,6 +622,7 @@ class EvalSession:
                             tool_calls=step_tool_calls,
                             input_tokens=in_tok,
                             output_tokens=out_tok,
+                            cached_tokens=cached_tok,
                         )
                     )
             if not stop_requested and stop_when is not None and stop_when(update):
@@ -643,6 +652,7 @@ class EvalSession:
                 peak_context_tokens=extract_peak_context_tokens(trace),
                 input_tokens=trace.input_tokens,
                 output_tokens=trace.output_tokens,
+                cached_tokens=trace.cached_tokens,
                 steps=tuple(chat_steps),
             )
         )

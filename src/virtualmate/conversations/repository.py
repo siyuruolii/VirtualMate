@@ -19,6 +19,8 @@ from .entry import (
     ConversationEntry,
     HistorySearchHit,
     MessageEntry,
+    PersonaChangedField,
+    PersonaUpdatedEntry,
     ToolResultPrunedEntry,
 )
 
@@ -36,6 +38,13 @@ _COMPACTION_PAYLOAD_KEYS = frozenset(
         "read_files",
         "modified_files",
     }
+)
+_PERSONA_UPDATED_PAYLOAD_KEYS = frozenset({"changed_fields", "name", "relationship"})
+_PERSONA_FIELD_ORDER: tuple[PersonaChangedField, ...] = (
+    "name",
+    "soul",
+    "relationship",
+    "example_dialogue",
 )
 
 
@@ -135,6 +144,66 @@ def _truncate_excerpt(text: str, *, max_chars: int = 400) -> str:
     return f"{cleaned[: max_chars - 3]}..."
 
 
+def _parse_persona_changed_fields(
+    raw: object, *, reject_bare_string: bool = False
+) -> tuple[PersonaChangedField, ...]:
+    """校验并按固定字段顺序去重归一化角色人设变更字段元组。"""
+    if reject_bare_string and isinstance(raw, (str, bytes)):
+        raise ValueError("角色人设变更字段集合不能是单个字符串。")
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        raise ValueError("角色人设变更字段集合必须是非空列表或元组。")
+    seen: set[PersonaChangedField] = set()
+    for item in raw:
+        if item == "name":
+            seen.add("name")
+        elif item == "soul":
+            seen.add("soul")
+        elif item == "relationship":
+            seen.add("relationship")
+        elif item == "example_dialogue":
+            seen.add("example_dialogue")
+        else:
+            raise ValueError(f"不支持的角色人设变更字段：{item!r}。")
+    ordered = tuple(field for field in _PERSONA_FIELD_ORDER if field in seen)
+    if not ordered:
+        raise ValueError("角色人设变更记录至少需要一个变更字段。")
+    return ordered
+
+
+def _deserialize_persona_updated_entry(row: sqlite3.Row) -> PersonaUpdatedEntry:
+    """校验人设变更记录载荷并反序列化为 PersonaUpdatedEntry 模型。"""
+    payload = json.loads(row["payload"])
+    if (
+        not isinstance(payload, dict)
+        or set(payload.keys()) != _PERSONA_UPDATED_PAYLOAD_KEYS
+    ):
+        raise ValueError("角色人设变更记录载荷格式无效。")
+    raw_changed_fields = payload["changed_fields"]
+    if not isinstance(raw_changed_fields, list):
+        raise ValueError("角色人设变更记录缺少有效的变更字段列表。")
+    changed_fields = _parse_persona_changed_fields(raw_changed_fields)
+    name = payload["name"]
+    relationship = payload["relationship"]
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or (
+            relationship is not None
+            and (not isinstance(relationship, str) or not relationship.strip())
+        )
+    ):
+        raise ValueError("角色人设变更记录字段类型或内容无效。")
+    return PersonaUpdatedEntry(
+        entry_id=row["entry_id"],
+        conversation_id=row["conversation_id"],
+        position=row["position"],
+        created_at=row["created_at"],
+        changed_fields=changed_fields,
+        name=name,
+        relationship=relationship,
+    )
+
+
 def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
     """按记录种类将数据库行反序列化为对应的会话记录项模型。"""
     kind = row["kind"]
@@ -166,6 +235,8 @@ def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
         )
     if kind == "compaction":
         return _deserialize_compaction_entry(row)
+    if kind == "persona_updated":
+        return _deserialize_persona_updated_entry(row)
     raise ValueError(f"不支持的会话记录种类：{kind!r}。")
 
 
@@ -483,4 +554,72 @@ class Conversations:
             tokens_after=tokens_after,
             read_files=normalized_read_files,
             modified_files=normalized_modified_files,
+        )
+
+    def append_persona_updated_if_has_history(
+        self,
+        role_id: str,
+        *,
+        changed_fields: Sequence[PersonaChangedField],
+        name: str,
+        relationship: str | None = None,
+    ) -> PersonaUpdatedEntry | None:
+        """若角色已有对话消息，则写入内部人设变更记录并返回；尚未开始对话时返回 None。"""
+        ordered_fields = _parse_persona_changed_fields(
+            changed_fields, reject_bare_string=True
+        )
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("角色名称不能为空。")
+        if relationship is not None and (
+            not isinstance(relationship, str) or not relationship.strip()
+        ):
+            raise ValueError("关系设定不能为空白字符串。")
+
+        entry_id = uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
+        payload = json.dumps(
+            {
+                "changed_fields": list(ordered_fields),
+                "name": name,
+                "relationship": relationship,
+            },
+            ensure_ascii=False,
+        )
+        with self.connection:
+            conv_row = self.connection.execute(
+                "SELECT id FROM conversations WHERE role_id = ?", (role_id,)
+            ).fetchone()
+            if conv_row is None:
+                return None
+            conversation_id = str(conv_row["id"])
+            has_message = self.connection.execute(
+                """SELECT 1 FROM conversation_entries
+                   WHERE conversation_id = ? AND kind = 'message'
+                   LIMIT 1""",
+                (conversation_id,),
+            ).fetchone()
+            if has_message is None:
+                return None
+            row = self.connection.execute(
+                """INSERT INTO conversation_entries
+                   (entry_id, conversation_id, position, kind, created_at, message_id, payload)
+                   SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'persona_updated', ?, NULL, ?
+                   FROM conversation_entries WHERE conversation_id = ?
+                   RETURNING position""",
+                (
+                    entry_id,
+                    conversation_id,
+                    created_at,
+                    payload,
+                    conversation_id,
+                ),
+            ).fetchone()
+        return PersonaUpdatedEntry(
+            entry_id=entry_id,
+            conversation_id=conversation_id,
+            position=row["position"],
+            created_at=created_at,
+            changed_fields=ordered_fields,
+            name=name,
+            relationship=relationship,
         )

@@ -270,6 +270,7 @@ class TraceSpan(BaseModel):
     finish_reason: SpanFinishReason | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
+    cached_tokens: NonNegativeInt | None = None
     tool_name: str | None = None
     tool_call_id: str | None = None
     tool_is_error: bool | None = None
@@ -297,6 +298,7 @@ class RunTrace(BaseModel):
     model: str | None = None
     input_tokens: NonNegativeInt | None = None
     output_tokens: NonNegativeInt | None = None
+    cached_tokens: NonNegativeInt | None = None
     round_count: NonNegativeInt = 0
     tool_call_count: NonNegativeInt = 0
     tool_error_count: NonNegativeInt = 0
@@ -403,6 +405,7 @@ class CompactionRecorded:
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
     summary_text: str | None = None
     updated_context_budget: ContextBudget | None = None
     updated_base_token_units: int = 0
@@ -429,6 +432,7 @@ class MemoryFlushRecorded:
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -451,6 +455,7 @@ class MemoryConsolidationRecorded:
     model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
 
 
 class RunObserver(Protocol):

@@ -69,6 +69,7 @@ class SummaryCallResult:
     summary_token_units: int = 0
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
     resolved_model: str | None = None
 
 
@@ -133,6 +134,7 @@ async def generate_compaction_summary(
     usage = terminal.usage if terminal is not None else None
     input_tokens = usage.input_tokens if usage is not None else None
     output_tokens = usage.output_tokens if usage is not None else None
+    cached_tokens = usage.cached_tokens if usage is not None else None
     resolved_model = (terminal.model if terminal is not None else None) or model_name
 
     if stop.is_set() or (
@@ -142,6 +144,7 @@ async def generate_compaction_summary(
             cancelled=True,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             resolved_model=resolved_model,
         )
 
@@ -157,6 +160,7 @@ async def generate_compaction_summary(
             rejected_reason=rejected_reason,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             resolved_model=resolved_model,
         )
 
@@ -168,6 +172,7 @@ async def generate_compaction_summary(
             rejected_reason="empty_summary",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             resolved_model=resolved_model,
         )
 
@@ -191,6 +196,7 @@ async def generate_compaction_summary(
             rejected_reason="no_net_gain",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
             resolved_model=resolved_model,
         )
 
@@ -200,5 +206,6 @@ async def generate_compaction_summary(
         summary_token_units=new_summary_units,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
         resolved_model=resolved_model,
     )

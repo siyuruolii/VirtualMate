@@ -10,6 +10,7 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
     ChatCompletionMessageToolCallParam,
 )
+from openai.types.completion_usage import CompletionUsage
 
 from virtualmate.adapters.provider import ModelInput
 from virtualmate.agent.provider_events import AssistantSnapshot, ProviderErrorKind
@@ -80,7 +81,7 @@ def _classify_provider_error(exc: Exception) -> ProviderErrorKind:
 
 
 def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageParam]:
-    """组装协议层消息列表，保持 system 纯净，摘要前置首条 user，按需召回前置末条 user。"""
+    """组装协议层消息列表，保持 system 纯净，摘要前置首条 user，人设过渡锚定目标 user，按需召回前置末条 user。"""
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": request.instructions}
     ]
@@ -92,6 +93,11 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
     recalled = (
         request.recalled_memories
         if request.recalled_memories and request.recalled_memories.strip()
+        else None
+    )
+    persona_update = (
+        request.persona_update
+        if request.persona_update is not None and request.persona_update.content.strip()
         else None
     )
 
@@ -121,6 +127,11 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
             prefixes: list[str] = []
             if index == 0 and summary_on_first_user and summary is not None:
                 prefixes.append(summary)
+            if (
+                persona_update is not None
+                and message.message_id == persona_update.target_message_id
+            ):
+                prefixes.append(persona_update.content)
             if index == last_user_idx and recalled is not None:
                 prefixes.append(recalled)
             if prefixes:
@@ -153,6 +164,23 @@ def to_provider_message(
     if calls:
         return {"role": "assistant", "content": text or None, "tool_calls": calls}
     return {"role": "assistant", "content": text}
+
+
+def _extract_cached_tokens(usage: CompletionUsage) -> int | None:
+    """从 OpenAI prompt_tokens_details 或兼容扩展字段提取非负整型缓存命中 token 数。"""
+    details = usage.prompt_tokens_details
+    if (
+        details is not None
+        and type(details.cached_tokens) is int
+        and details.cached_tokens >= 0
+    ):
+        return details.cached_tokens
+    extra = usage.model_extra
+    if isinstance(extra, dict):
+        hit = extra.get("prompt_cache_hit_tokens")
+        if type(hit) is int and hit >= 0:
+            return hit
+    return None
 
 
 class OpenAIChatModel(StreamingProvider):
@@ -233,6 +261,7 @@ class OpenAIChatModel(StreamingProvider):
                     usage=Usage(
                         input_tokens=usage.prompt_tokens,
                         output_tokens=usage.completion_tokens,
+                        cached_tokens=_extract_cached_tokens(usage),
                     )
                     if usage
                     else None

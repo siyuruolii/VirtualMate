@@ -7,7 +7,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from virtualmate.adapters.openai_chat import OpenAIChatModel, _classify_provider_error
-from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider import InlineUserNotice, ModelInput
 from virtualmate.agent import (
     AgentEndEvent,
     MessageEndEvent,
@@ -183,8 +183,119 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.finish_reason, "stop")
         assert message.usage is not None
         self.assertEqual(
-            (message.usage.input_tokens, message.usage.output_tokens), (12, 6)
+            (
+                message.usage.input_tokens,
+                message.usage.output_tokens,
+                message.usage.cached_tokens,
+            ),
+            (12, 6, None),
         )
+
+    async def test_extracts_cached_tokens_from_openai_details_and_deepseek_extra(
+        self,
+    ) -> None:
+        scenarios: tuple[tuple[str, dict[str, object], int | None], ...] = (
+            (
+                "openai_details_positive",
+                {
+                    "prompt_tokens": 128,
+                    "completion_tokens": 16,
+                    "total_tokens": 144,
+                    "prompt_tokens_details": {"cached_tokens": 64},
+                },
+                64,
+            ),
+            (
+                "openai_details_zero",
+                {
+                    "prompt_tokens": 128,
+                    "completion_tokens": 16,
+                    "total_tokens": 144,
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                },
+                0,
+            ),
+            (
+                "deepseek_prompt_cache_hit_tokens",
+                {
+                    "prompt_tokens": 128,
+                    "completion_tokens": 16,
+                    "total_tokens": 144,
+                    "prompt_cache_hit_tokens": 96,
+                    "prompt_cache_miss_tokens": 32,
+                },
+                96,
+            ),
+            (
+                "openai_details_takes_precedence_over_extra",
+                {
+                    "prompt_tokens": 128,
+                    "completion_tokens": 16,
+                    "total_tokens": 144,
+                    "prompt_tokens_details": {"cached_tokens": 48},
+                    "prompt_cache_hit_tokens": 96,
+                },
+                48,
+            ),
+            (
+                "invalid_bool_extra_ignored",
+                {
+                    "prompt_tokens": 128,
+                    "completion_tokens": 16,
+                    "total_tokens": 144,
+                    "prompt_cache_hit_tokens": True,
+                },
+                None,
+            ),
+            (
+                "invalid_negative_extra_ignored",
+                {
+                    "prompt_tokens": 128,
+                    "completion_tokens": 16,
+                    "total_tokens": 144,
+                    "prompt_cache_hit_tokens": -5,
+                },
+                None,
+            ),
+        )
+        for name, usage_payload, expected_cached in scenarios:
+            with self.subTest(case=name):
+                sse = b"".join(
+                    (
+                        chunk({"role": "assistant", "content": "ok"}),
+                        chunk({}, finish="stop"),
+                        frame({"choices": [], "usage": usage_payload}),
+                        b"data: [DONE]\n\n",
+                    )
+                )
+
+                def respond(request: httpx.Request) -> httpx.Response:
+                    return httpx.Response(
+                        200, headers={"content-type": "text/event-stream"}, content=sse
+                    )
+
+                async with AsyncOpenAI(
+                    api_key="unused",
+                    http_client=httpx.AsyncClient(
+                        transport=httpx.MockTransport(respond)
+                    ),
+                ) as client:
+                    events = [
+                        event
+                        async for event in run_turn(
+                            RoleProfile(name="test", soul="soul"),
+                            (),
+                            model=OpenAIChatModel(client, "synthetic-model"),
+                        )
+                    ]
+                message = next(
+                    event.message
+                    for event in events
+                    if isinstance(event, MessageEndEvent)
+                )
+                assert isinstance(message, AssistantMessage)
+                assert message.usage is not None
+                self.assertEqual(message.usage.cached_tokens, expected_cached)
 
     async def test_cancelling_a_pending_sse_read_closes_response_and_keeps_text(
         self,
@@ -590,3 +701,100 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0]["compaction_summary"], "summary-text")
         self.assertEqual(received[0]["max_output_tokens"], 1500)
+
+    async def test_persona_update_attaches_only_to_target_user_with_ordering_and_immutability(
+        self,
+    ) -> None:
+        """验证 persona_update 仅附着到目标 UserMessage，保持 summary -> persona_update -> recalled -> user_text 顺序。"""
+        sse = (
+            chunk({"role": "assistant", "content": "明白。"})
+            + chunk({}, finish="stop")
+            + b"data: [DONE]\n\n"
+        )
+        requests: list[dict[str, object]] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        u1 = UserMessage(message_id="u1", content=(TextContent(text="首轮问题"),))
+        a1 = AssistantMessage(
+            message_id="a1",
+            content=(TextContent(text="首轮回答"),),
+            finish_reason="stop",
+        )
+        u2 = UserMessage(message_id="u2", content=(TextContent(text="次轮问题"),))
+        summary = "<conversation_summary>背景摘要</conversation_summary>"
+        persona_notice = InlineUserNotice(
+            target_message_id="u1",
+            content="<persona_update>人设切换锚点</persona_update>",
+        )
+        recalled = "<recalled_memories>召回记忆</recalled_memories>"
+
+        model_input = ModelInput(
+            instructions="最新系统指令",
+            messages=(u1, a1, u2),
+            compaction_summary=summary,
+            persona_update=persona_notice,
+            recalled_memories=recalled,
+        )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model"
+                ).stream_response(model_input, asyncio.Event())
+            ]
+
+        self.assertEqual(events[-1].type, "done")
+        sent_messages = requests[0]["messages"]
+        self.assertEqual(
+            sent_messages,
+            [
+                {"role": "system", "content": "最新系统指令"},
+                {
+                    "role": "user",
+                    "content": f"{summary}\n\n{persona_notice.content}\n\n首轮问题",
+                },
+                {"role": "assistant", "content": "首轮回答"},
+                {"role": "user", "content": f"{recalled}\n\n次轮问题"},
+            ],
+        )
+        self.assertEqual(message_text(u1), "首轮问题")
+        self.assertEqual(message_text(u2), "次轮问题")
+
+        # 若 summary、persona_update 与 recalled 落在同一条 UserMessage 上，顺序严格为 summary -> persona_update -> recalled -> user_text
+        requests.clear()
+        same_target_input = ModelInput(
+            instructions="最新系统指令",
+            messages=(u1,),
+            compaction_summary=summary,
+            persona_update=persona_notice,
+            recalled_memories=recalled,
+        )
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            _ = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model"
+                ).stream_response(same_target_input, asyncio.Event())
+            ]
+        self.assertEqual(
+            requests[0]["messages"],
+            [
+                {"role": "system", "content": "最新系统指令"},
+                {
+                    "role": "user",
+                    "content": f"{summary}\n\n{persona_notice.content}\n\n{recalled}\n\n首轮问题",
+                },
+            ],
+        )

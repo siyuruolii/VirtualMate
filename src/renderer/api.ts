@@ -47,7 +47,11 @@ export type Message =
       role: "assistant";
       content: (TextContent | ToolCallContent)[];
       model: string | null;
-      usage: { input_tokens: number; output_tokens: number } | null;
+      usage: {
+        input_tokens: number;
+        output_tokens: number;
+        cached_tokens?: number | null;
+      } | null;
       finish_reason:
         | "stop"
         | "length"
