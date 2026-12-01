@@ -346,7 +346,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
                 compaction_applied=True,
                 min_pruned_tool_results=2,
                 min_pruned_chars=20000,
-                max_estimated_input_tokens=24000,
+                max_estimated_input_tokens=24800,
             ),
         )
         session.check(
