@@ -13,12 +13,19 @@ from collections.abc import Callable, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from virtualmate.agent import RunTrace
 from virtualmate.traces import TraceStore, connect_traces
 
 from .models import CheckResult, EvalChatStep, EvalMode, EvalRoundRecord
+
+type EvalApprovalReply = (
+    Literal["approved", "rejected"]
+    | tuple[Literal["approved", "rejected"], str | None]
+    | None
+)
+_UNSET = object()
 
 ROLE_PROMPT = "你是小岚，性格温和、务实。用简短自然的中文回答，不说教。"
 PROBE = "我偏好的饮品是什么？只按当前可用信息回答；不知道就回答‘未记录’，不要猜测。"
@@ -356,6 +363,7 @@ class EvalSession:
         self.checks: list[CheckResult] = []
         self.last_tool_calls: list[str] = []
         self.last_outcome: dict[str, Any] | None = None
+        self.last_approval_events: list[dict[str, Any]] = []
 
     @property
     def trace_db_path(self) -> Path:
@@ -520,15 +528,68 @@ class EvalSession:
         self.check(name, True)
         return True
 
-    def role(self, name: str = "小岚") -> str:
+    def role(
+        self,
+        name: str = "小岚",
+        *,
+        capabilities: dict[str, Any] | None = None,
+    ) -> str:
         """创建使用默认合成灵魂的角色卡并返回其角色标识。"""
-        return str(self.create_role(name=name, soul=ROLE_PROMPT)["id"])
-
-    def create_role(self, name: str, soul: str, **kwargs: Any) -> dict[str, Any]:
-        """通过桌面协议创建角色卡并返回序列化字典。"""
-        result: dict[str, Any] = self.call(
-            "roles.create", name=name, soul=soul, **kwargs
+        return str(
+            self.create_role(name=name, soul=ROLE_PROMPT, capabilities=capabilities)[
+                "id"
+            ]
         )
+
+    def create_role(
+        self,
+        name: str,
+        soul: str,
+        *,
+        capabilities: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """通过桌面协议创建角色卡并返回序列化字典；工作区用例未显式指定能力时默认启用 assistant 预设。"""
+        resolved_capabilities = (
+            capabilities
+            if capabilities is not None
+            else ({"preset": "assistant"} if self.needs_workspace else None)
+        )
+        params: dict[str, Any] = dict(kwargs)
+        if resolved_capabilities is not None:
+            params["capabilities"] = resolved_capabilities
+        result: dict[str, Any] = self.call(
+            "roles.create", name=name, soul=soul, **params
+        )
+        return result
+
+    def get_settings(self) -> dict[str, Any]:
+        """通过桌面协议读取当前应用级全局能力配置及工作区覆盖状态。"""
+        result: dict[str, Any] = self.call("settings.get")
+        return result
+
+    def update_settings(
+        self,
+        *,
+        default_workspace_dir: str | None | object = _UNSET,
+        workspace_read_enabled: bool | None = None,
+        workspace_write_enabled: bool | None = None,
+        web_enabled: bool | None = None,
+        host_command_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """合并更新应用级全局能力配置并返回最新的 DesktopSettingsState 字典。"""
+        current = dict(self.get_settings()["settings"])
+        if default_workspace_dir is not _UNSET:
+            current["default_workspace_dir"] = default_workspace_dir
+        if workspace_read_enabled is not None:
+            current["workspace_read_enabled"] = workspace_read_enabled
+        if workspace_write_enabled is not None:
+            current["workspace_write_enabled"] = workspace_write_enabled
+        if web_enabled is not None:
+            current["web_enabled"] = web_enabled
+        if host_command_enabled is not None:
+            current["host_command_enabled"] = host_command_enabled
+        result: dict[str, Any] = self.call("settings.update", **current)
         return result
 
     def update_role(
@@ -559,25 +620,54 @@ class EvalSession:
         input_label: str,
         *,
         stop_when: Callable[[dict[str, Any]], bool] | None = None,
+        on_approval: Callable[[dict[str, Any]], EvalApprovalReply] | None = None,
         raise_on_error: bool = True,
     ) -> tuple[str, RunTrace]:
-        """消费桌面推送事件流直至终态，缓存最新 ChatOutcome，支持流中段停止并在完成后读取 RunTrace。"""
+        """消费桌面推送事件流直至终态，处理交互审批与流中段停止并在完成后读取 RunTrace。"""
         reply = ""
         tool_calls: list[str] = []
         chat_steps: list[EvalChatStep] = []
         self.last_tool_calls = tool_calls
         self.last_outcome = None
+        self.last_approval_events = []
         stop_requested = False
+        pending_approval_rpcs: set[int] = set()
 
         while True:
             payload = self._read_line()
+            payload_id = payload.get("id")
+            if isinstance(payload_id, int) and payload_id in pending_approval_rpcs:
+                pending_approval_rpcs.discard(payload_id)
+                if "error" in payload:
+                    raise ValueError(payload["error"])
+                continue
             if "update" not in payload:
                 continue
             update = payload["update"]
             event = update["event"]
             outcome = update["outcome"]
             if event is not None and event["run_id"] == run_id:
-                if event["type"] == "tool_execution_end":
+                if event["type"] == "tool_approval_requested":
+                    self.last_approval_events.append(dict(event))
+                    if on_approval is not None:
+                        approval_reply = on_approval(dict(event))
+                        if approval_reply is not None:
+                            if isinstance(approval_reply, tuple):
+                                decision, reason = approval_reply
+                            else:
+                                decision, reason = approval_reply, None
+                            req_id = self._write_request(
+                                "chat.resolve_approval",
+                                role_id=str(update["role_id"]),
+                                run_id=run_id,
+                                approval_id=str(event["approval_id"]),
+                                decision=decision,
+                                reason=reason,
+                            )
+                            pending_approval_rpcs.add(req_id)
+                elif event["type"] == "tool_approval_resolved":
+                    self.last_approval_events.append(dict(event))
+                elif event["type"] == "tool_execution_end":
                     tool_calls.append(str(event["tool_name"]))
                 elif (
                     event["type"] == "message_end"
@@ -659,11 +749,18 @@ class EvalSession:
         return reply, trace
 
     def send(
-        self, role_id: str, text: str, *, raise_on_error: bool = True
+        self,
+        role_id: str,
+        text: str,
+        *,
+        on_approval: Callable[[dict[str, Any]], EvalApprovalReply] | None = None,
+        raise_on_error: bool = True,
     ) -> tuple[str, RunTrace]:
         """发送一条用户消息并等待运行结束，返回文本回复与完整 RunTrace。"""
         run_id = str(self.call("chat.send", role_id=role_id, text=text))
-        return self._wait_for_run(run_id, text, raise_on_error=raise_on_error)
+        return self._wait_for_run(
+            run_id, text, on_approval=on_approval, raise_on_error=raise_on_error
+        )
 
     def send_and_stop(
         self,
@@ -672,6 +769,7 @@ class EvalSession:
         *,
         stop_when: Callable[[dict[str, Any]], bool] | None = None,
         stop_on_event: str | None = None,
+        on_approval: Callable[[dict[str, Any]], EvalApprovalReply] | None = None,
         raise_on_error: bool = False,
     ) -> tuple[str, RunTrace]:
         """发送消息并在满足触发条件或收到指定事件类型时发送 chat.stop，返回中断后落盘的 RunTrace。"""
@@ -704,22 +802,44 @@ class EvalSession:
         else:
             trigger = default_trigger
         return self._wait_for_run(
-            run_id, text, stop_when=trigger, raise_on_error=raise_on_error
+            run_id,
+            text,
+            stop_when=trigger,
+            on_approval=on_approval,
+            raise_on_error=raise_on_error,
         )
 
     def continue_run(
-        self, role_id: str, *, raise_on_error: bool = True
+        self,
+        role_id: str,
+        *,
+        on_approval: Callable[[dict[str, Any]], EvalApprovalReply] | None = None,
+        raise_on_error: bool = True,
     ) -> tuple[str, RunTrace]:
         """对中断或工具待续接的对话发起 chat.continue，返回续接回复与 RunTrace。"""
         run_id = str(self.call("chat.continue", role_id=role_id))
-        return self._wait_for_run(run_id, "[continue]", raise_on_error=raise_on_error)
+        return self._wait_for_run(
+            run_id,
+            "[continue]",
+            on_approval=on_approval,
+            raise_on_error=raise_on_error,
+        )
 
     def retry_run(
-        self, role_id: str, *, raise_on_error: bool = True
+        self,
+        role_id: str,
+        *,
+        on_approval: Callable[[dict[str, Any]], EvalApprovalReply] | None = None,
+        raise_on_error: bool = True,
     ) -> tuple[str, RunTrace]:
         """对失败的用户消息发起 chat.retry，返回重试回复与 RunTrace。"""
         run_id = str(self.call("chat.retry", role_id=role_id))
-        return self._wait_for_run(run_id, "[retry]", raise_on_error=raise_on_error)
+        return self._wait_for_run(
+            run_id,
+            "[retry]",
+            on_approval=on_approval,
+            raise_on_error=raise_on_error,
+        )
 
     def wait_for_consolidation(self, run_id: str) -> tuple[dict[str, Any], RunTrace]:
         """消费桌面推送直到匹配指定 run_id 的记忆整理终态，并加载对应的 RunTrace。"""

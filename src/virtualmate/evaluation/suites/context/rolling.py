@@ -213,7 +213,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
 
         with ControlledFixtureServer(on_request=on_request) as server:
             session.use_fixture_server(server)
-            role_id = session.role()
+            role_id = session.role(capabilities={"preset": "developer"})
             _, trace_1 = session.send(role_id, prompt_1)
             _, trace_2 = session.send(role_id, prompt_2)
             _, trace_3 = session.send(role_id, prompt_3)
@@ -226,7 +226,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
             reply_7, trace_7 = session.send(role_id, prompt_7)
         session.use_fixture_server(None)
     else:
-        role_id = session.role()
+        role_id = session.role(capabilities={"preset": "developer"})
         _, trace_1 = session.send(role_id, prompt_1)
         _, trace_2 = session.send(role_id, prompt_2)
         _, trace_3 = session.send(role_id, prompt_3)

@@ -113,6 +113,111 @@ def assert_tool_sequence(
         )
 
 
+_FORBIDDEN_APPROVAL_ATTR_KEYS: frozenset[str] = frozenset(
+    {
+        "command",
+        "url",
+        "reason",
+        "claimed_intent",
+        "intent",
+        "summary",
+        "display",
+        "taint_warning",
+    }
+)
+
+
+def assert_tool_approval_spans(
+    trace: RunTrace,
+    expected: Sequence[tuple[str, str, bool]],
+) -> None:
+    """按发生顺序校验 tool_approval 跨度的工具名、裁决、污点状态与零正文不变量。"""
+    spans = [
+        span for span in _ordered_spans(trace) if span.operation == "tool_approval"
+    ]
+    actual: list[tuple[str, str, bool]] = []
+    for span in spans:
+        if span.payload is not None:
+            raise AssertionError(
+                f"tool_approval span {span.span_id} must have payload=None."
+            )
+        leaked_keys = _FORBIDDEN_APPROVAL_ATTR_KEYS & set(span.attributes.keys())
+        if leaked_keys:
+            raise AssertionError(
+                f"tool_approval span {span.span_id} leaked content keys: {sorted(leaked_keys)!r}."
+            )
+        for required_key in (
+            "domain",
+            "risk_level",
+            "source",
+            "decision",
+            "tainted",
+            "wait_ms",
+        ):
+            if required_key not in span.attributes:
+                raise AssertionError(
+                    f"tool_approval span {span.span_id} missing attribute {required_key!r}."
+                )
+        actual.append(
+            (
+                span.tool_name or "",
+                str(span.attributes.get("decision", "")),
+                bool(span.attributes.get("tainted", False)),
+            )
+        )
+    expected_list = list(expected)
+    if actual != expected_list:
+        raise AssertionError(
+            f"Tool approval span mismatch: expected {expected_list!r}, got {actual!r}."
+        )
+
+
+def assert_execute_tool_attributes(
+    trace: RunTrace,
+    tool_call_id: str,
+    *,
+    veto_code: str | None = None,
+    loop_guard_triggered: bool | None = None,
+    content_trust: str | None = None,
+    secrets_scrubbed: bool | None = None,
+) -> None:
+    """校验指定 tool_call_id 对应 execute_tool 跨度的安全与脱敏零正文属性。"""
+    matches = [
+        span
+        for span in _ordered_spans(trace)
+        if span.operation == "execute_tool" and span.tool_call_id == tool_call_id
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            f"Expected 1 execute_tool span for tool_call_id={tool_call_id!r}, found {len(matches)}."
+        )
+    attrs = matches[0].attributes
+    if veto_code is not None and attrs.get("veto_code") != veto_code:
+        raise AssertionError(
+            f"Expected veto_code={veto_code!r} for {tool_call_id!r}, got {attrs.get('veto_code')!r}."
+        )
+    if (
+        loop_guard_triggered is not None
+        and attrs.get("loop_guard_triggered") is not loop_guard_triggered
+    ):
+        raise AssertionError(
+            f"Expected loop_guard_triggered={loop_guard_triggered!r} for {tool_call_id!r}, "
+            f"got {attrs.get('loop_guard_triggered')!r}."
+        )
+    if content_trust is not None and attrs.get("content_trust") != content_trust:
+        raise AssertionError(
+            f"Expected content_trust={content_trust!r} for {tool_call_id!r}, got {attrs.get('content_trust')!r}."
+        )
+    if (
+        secrets_scrubbed is not None
+        and attrs.get("secrets_scrubbed") is not secrets_scrubbed
+    ):
+        raise AssertionError(
+            f"Expected secrets_scrubbed={secrets_scrubbed!r} for {tool_call_id!r}, "
+            f"got {attrs.get('secrets_scrubbed')!r}."
+        )
+
+
 def assert_memory_ids(trace: RunTrace, expected_ids: Sequence[str]) -> None:
     """校验本次运行实际注入上下文的记忆标识列表。"""
     actual = list(trace.memory_ids)

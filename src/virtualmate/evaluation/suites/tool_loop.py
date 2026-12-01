@@ -146,7 +146,7 @@ def tool_error_and_recovery(session: EvalSession) -> None:
                     ScriptedToolCall(
                         tool_call_id="err-path",
                         name="read",
-                        arguments={"path": "../secret.txt"},
+                        arguments={"path": "notes/missing.txt"},
                     ),
                 ),
             ),
@@ -312,14 +312,15 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
     session.check("continue_reply_non_empty", bool(reply_cont.strip()))
 
     # Part B: 8 consecutive tool-call rounds hit MAX_MODEL_REQUESTS=8 with zero 9th request
+    # Alternate read / get_local_time so tool_loop_guard does not trip before round 8.
     part_b_turns = tuple(
         ScriptedTurn(
             model="fixture",
             tool_calls=(
                 ScriptedToolCall(
                     tool_call_id=f"cap-{idx}",
-                    name="get_local_time",
-                    arguments={},
+                    name="read" if idx % 2 == 1 else "get_local_time",
+                    arguments=({"path": "notes/schedule.txt"} if idx % 2 == 1 else {}),
                 ),
             ),
         )
@@ -330,7 +331,7 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
         role_b = session.role("阿衡")
         _, trace_cap = session.send(
             role_b,
-            "连续调用时间工具直到达到上限",
+            "连续调用时间与读取工具直到达到上限",
             raise_on_error=False,
         )
         request_count = len(server_b.requests)
@@ -344,7 +345,8 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
     session.verify("cap_round_count_8", lambda: assert_round_count(trace_cap, exact=8))
     session.check("no_9th_model_request", request_count == 8, f"got {request_count}")
     expected_cap_tools: list[tuple[str, bool, ErrorType | None]] = [
-        ("get_local_time", False, None) for _ in range(7)
+        ("read" if idx % 2 == 1 else "get_local_time", False, None)
+        for idx in range(1, 8)
     ]
     expected_cap_tools.append(("get_local_time", True, "request_limit"))
     session.verify(
@@ -369,7 +371,7 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
                 session.traces,
                 (
                     "先查时间再读取日程",
-                    "连续调用时间工具直到达到上限",
+                    "连续调用时间与读取工具直到达到上限",
                     "正在准备读取日程",
                 ),
             ),
