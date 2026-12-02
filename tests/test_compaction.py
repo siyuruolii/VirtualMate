@@ -545,6 +545,15 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(persisted), 1)
         self.assertEqual(persisted[0].trigger, "overflow")
+        summary_requests = [
+            r for r in requests if r.instructions == COMPACTION_INITIAL_SYSTEM_PROMPT
+        ]
+        main_requests = [
+            r for r in requests if r.instructions != COMPACTION_INITIAL_SYSTEM_PROMPT
+        ]
+        self.assertEqual(len(summary_requests), 1)
+        self.assertEqual(summary_requests[0].max_retries_override, 1)
+        self.assertTrue(all(r.max_retries_override is None for r in main_requests))
         turn_ends = [e for e in events if isinstance(e, TurnEndEvent)]
         self.assertEqual(
             [(e.round_number, e.status, e.error_kind) for e in turn_ends],

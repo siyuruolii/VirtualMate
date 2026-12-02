@@ -23,6 +23,7 @@ from ..events import (
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
+    ModelRetryEvent,
     ToolApprovalRequestedEvent,
     ToolApprovalResolvedEvent,
     ToolExecutionEndEvent,
@@ -32,7 +33,7 @@ from ..events import (
     TurnStartEvent,
 )
 from ..permission import ApprovalOutcome
-from ..provider_events import AssistantSnapshot
+from ..provider_events import AssistantSnapshot, ProviderErrorKind
 from ._inference import (
     build_chat_payload,
     build_compaction_payload,
@@ -67,7 +68,7 @@ from .models import (
 
 @dataclass
 class _PendingChatSpan:
-    """跟踪进行中单轮模型调用跨度的起止时间、首字延迟与预算。"""
+    """跟踪进行中单轮模型调用跨度的起止时间、首字延迟、重试状态与预算。"""
 
     span_id: str
     sequence: int
@@ -77,6 +78,8 @@ class _PendingChatSpan:
     context_budget: ContextBudget | None
     first_token_perf: float | None = None
     model: str | None = None
+    retry_count: int = 0
+    last_retry_error_kind: ProviderErrorKind | None = None
 
 
 @dataclass
@@ -226,8 +229,10 @@ class TraceObserver:
         status: TraceStatus,
         error_type: ErrorType | None,
         assistant: AssistantMessage | None = None,
+        provider_error_kind: ProviderErrorKind | None = None,
+        http_status: int | None = None,
     ) -> None:
-        """闭合当前未结束的 chat 跨度，写入用量、TTFT 与可选正文预览。"""
+        """闭合当前未结束的 chat 跨度，写入用量、TTFT、重试与错误归因属性。"""
         pending = self._pending_chat
         if pending is None:
             return
@@ -272,7 +277,15 @@ class TraceObserver:
         if finish_reason is not None:
             self._last_finish_reason = finish_reason
 
-        chat_attributes: dict[str, JsonValue] = {}
+        chat_attributes: dict[str, JsonValue] = {
+            "retry_count": pending.retry_count,
+        }
+        if pending.last_retry_error_kind is not None:
+            chat_attributes["last_retry_error_kind"] = pending.last_retry_error_kind
+        if provider_error_kind is not None:
+            chat_attributes["provider_error_kind"] = provider_error_kind
+        if http_status is not None:
+            chat_attributes["http_status"] = http_status
         after_budget = self._round_context_budget()
         if pending.context_budget is not None and after_budget is not None:
             before_tokens = pending.context_budget.estimated_input_tokens
@@ -749,6 +762,15 @@ class TraceObserver:
                     started_perf=perf_counter(),
                     context_budget=round_budget,
                 )
+            case ModelRetryEvent(
+                attempt=attempt,
+                error_kind=retry_error_kind,
+            ):
+                if self._pending_chat is not None:
+                    self._pending_chat.retry_count = max(
+                        self._pending_chat.retry_count, attempt
+                    )
+                    self._pending_chat.last_retry_error_kind = retry_error_kind
             case MessageStartEvent(message=AssistantSnapshot() as snapshot):
                 if self._pending_chat is not None and snapshot.model is not None:
                     self._pending_chat.model = (
@@ -850,6 +872,7 @@ class TraceObserver:
                 status=turn_status,
                 tool_results=tool_results,
                 error_kind=error_kind,
+                status_code=status_code,
             ):
                 if self._pending_chat is not None:
                     turn_error_type: ErrorType | None = None
@@ -862,7 +885,29 @@ class TraceObserver:
                     self._close_pending_chat(
                         status=turn_status,
                         error_type=turn_error_type,
+                        provider_error_kind=error_kind
+                        if turn_status == "error"
+                        else None,
+                        http_status=status_code if turn_status == "error" else None,
                     )
+                elif turn_status == "error" and (
+                    error_kind is not None or status_code is not None
+                ):
+                    for idx in range(len(self._spans) - 1, -1, -1):
+                        span = self._spans[idx]
+                        if (
+                            span.operation == "chat"
+                            and span.round_number == round_number
+                        ):
+                            updated_attrs = dict(span.attributes)
+                            if error_kind is not None:
+                                updated_attrs["provider_error_kind"] = error_kind
+                            if status_code is not None:
+                                updated_attrs["http_status"] = status_code
+                            self._spans[idx] = span.model_copy(
+                                update={"attributes": updated_attrs}
+                            )
+                            break
                 if self._pending_approval is not None:
                     self._close_pending_approval(decision="interrupted")
                 if self._pending_tool is not None:

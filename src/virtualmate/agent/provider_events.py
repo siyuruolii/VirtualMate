@@ -95,7 +95,31 @@ class ToolCallEndEvent(WireModel):
 
 DoneReason = Literal["stop", "length", "toolUse", "interrupted"]
 ErrorReason = Literal["aborted", "error"]
-type ProviderErrorKind = Literal["provider_error", "context_overflow"]
+type ProviderErrorKind = Literal[
+    "config_error",
+    "auth_error",
+    "content_safety",
+    "not_found",
+    "bad_request",
+    "context_overflow",
+    "rate_limit",
+    "server_error",
+    "timeout",
+    "network_error",
+    "empty_response",
+    "provider_error",
+]
+
+
+class AssistantRetryEvent(WireModel):
+    """描述模型请求在首字输出前遇到可重试错误并准备退避重试的中间事件。"""
+
+    type: Literal["retry"] = "retry"
+    attempt: int
+    max_attempts: int
+    delay_seconds: float
+    error_kind: ProviderErrorKind
+    status_code: int | None = None
 
 
 class AssistantDoneEvent(WireModel):
@@ -111,6 +135,8 @@ class AssistantErrorEvent(WireModel):
     reason: ErrorReason
     error: AssistantSnapshot
     error_kind: ProviderErrorKind = "provider_error"
+    status_code: int | None = None
+    retry_attempts: int = 0
 
 
 type AssistantMessageEvent = Annotated[
@@ -124,6 +150,7 @@ type AssistantMessageEvent = Annotated[
     | ToolCallStartEvent
     | ToolCallDeltaEvent
     | ToolCallEndEvent
+    | AssistantRetryEvent
     | AssistantDoneEvent
     | AssistantErrorEvent,
     Field(discriminator="type"),
