@@ -21,19 +21,6 @@ class ProviderResponseStartEvent(BaseModel):
     response_provider: str | None = None
 
 
-class ProviderRetryEvent(BaseModel):
-    """The provider adapter is retrying a transient request failure."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    type: Literal["retry"] = "retry"
-    attempt: int
-    max_attempts: int
-    delay_seconds: float
-    message: str
-    data: dict[str, JSONValue] | None = None
-
-
 class ProviderTextDeltaEvent(BaseModel):
     """A streamed text fragment from the provider."""
 
@@ -81,12 +68,14 @@ class ProviderErrorEvent(BaseModel):
     data: dict[str, JSONValue] | None = None
     response_provider: str | None = None
     error_kind: ProviderErrorKind = "provider_error"
+    status_code: int | None = None
+    retryable: bool = False
+    retry_after_seconds: float | None = None
 
 
 type ProviderEvent = Annotated[
     (
         ProviderResponseStartEvent
-        | ProviderRetryEvent
         | ProviderTextDeltaEvent
         | ProviderThinkingDeltaEvent
         | ProviderToolCallEvent

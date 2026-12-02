@@ -59,6 +59,19 @@ class TurnEndEvent(RunEvent):
     status: RunStatus
     tool_results: list[ToolResultMessage] = Field(default_factory=list)
     error_kind: ProviderErrorKind | None = None
+    status_code: int | None = None
+
+
+class ModelRetryEvent(RunEvent):
+    """通知应用与界面层模型请求在首字前遇到可重试错误并准备退避重试。"""
+
+    type: Literal["model_retry"] = "model_retry"
+    round_number: int
+    attempt: int
+    max_attempts: int
+    delay_seconds: float
+    error_kind: ProviderErrorKind
+    status_code: int | None = None
 
 
 class CompactionStartEvent(RunEvent):
@@ -159,6 +172,7 @@ type AgentEvent = Annotated[
     | CompactionEndEvent
     | TurnStartEvent
     | TurnEndEvent
+    | ModelRetryEvent
     | MessageStartEvent
     | MessageUpdateEvent
     | MessageEndEvent

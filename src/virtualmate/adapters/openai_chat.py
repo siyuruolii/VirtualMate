@@ -1,7 +1,12 @@
 """在 OpenAI 兼容的 Chat Completions 与 Agent 模型接口之间转换消息和流式事件。"""
 
+import asyncio
 import json
-from collections.abc import AsyncGenerator
+import math
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import openai
 from openai import AsyncOpenAI
@@ -45,6 +50,42 @@ _OVERFLOW_MESSAGE_PATTERNS = (
     "too many tokens",
     "exceeds the maximum number of tokens",
 )
+_SAFETY_ERROR_CODES = frozenset(
+    {
+        "content_filter",
+        "content_policy_violation",
+        "safety",
+        "data_inspection_failed",
+        "inappropriate_content",
+        "moderation",
+        "sensitive_words",
+    }
+)
+_SAFETY_MESSAGE_PATTERNS = (
+    "content_filter",
+    "content filter",
+    "content_policy_violation",
+    "content policy violation",
+    "safety",
+    "data_inspection_failed",
+    "data inspection failed",
+    "inappropriate_content",
+    "inappropriate content",
+    "moderation",
+    "sensitive_words",
+    "sensitive words",
+)
+_RETRY_AFTER_CAP_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class _ClassifiedProviderError:
+    """封装供应商异常的受控分类、HTTP 状态码、可重试标记与 Retry-After 秒数。"""
+
+    error_kind: ProviderErrorKind
+    status_code: int | None = None
+    retryable: bool = False
+    retry_after_seconds: float | None = None
 
 
 def _extract_error_code_and_text(exc: openai.APIStatusError) -> tuple[str | None, str]:
@@ -66,18 +107,106 @@ def _extract_error_code_and_text(exc: openai.APIStatusError) -> tuple[str | None
     return code, " ".join(texts).lower()
 
 
-def _classify_provider_error(exc: Exception) -> ProviderErrorKind:
-    """将供应商异常分类为上下文超限或通用供应商错误，不向外部透传异常正文。"""
+def _parse_retry_after_seconds(headers: Mapping[str, str] | None) -> float | None:
+    """解析 Retry-After 响应头（支持相对秒数或 HTTP 日期），并钳制到 [0.0, 30.0]。"""
+    if headers is None:
+        return None
+    raw = headers.get("retry-after")
+    if raw is None:
+        raw = next(
+            (value for key, value in headers.items() if key.lower() == "retry-after"),
+            None,
+        )
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        seconds = float(stripped)
+    except ValueError:
+        try:
+            target_dt = parsedate_to_datetime(stripped)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if target_dt.tzinfo is None:
+            target_dt = target_dt.replace(tzinfo=UTC)
+        seconds = (target_dt - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, min(_RETRY_AFTER_CAP_SECONDS, seconds))
+
+
+def _classify_provider_exception(exc: Exception) -> _ClassifiedProviderError:
+    """将供应商异常分类为细粒度错误种类、可重试属性与退避秒数，绝不透传原始正文。"""
+    if isinstance(exc, (openai.APITimeoutError, TimeoutError)):
+        return _ClassifiedProviderError(error_kind="timeout", retryable=True)
+    if isinstance(exc, (openai.APIConnectionError, ConnectionError, OSError)):
+        return _ClassifiedProviderError(error_kind="network_error", retryable=True)
     if not isinstance(exc, openai.APIStatusError):
-        return "provider_error"
-    if exc.status_code not in (400, 413):
-        return "provider_error"
-    code, lowered_text = _extract_error_code_and_text(exc)
-    if code is not None and code.lower() in _OVERFLOW_ERROR_CODES:
-        return "context_overflow"
-    if any(pattern in lowered_text for pattern in _OVERFLOW_MESSAGE_PATTERNS):
-        return "context_overflow"
-    return "provider_error"
+        return _ClassifiedProviderError(error_kind="provider_error", retryable=False)
+
+    status_code = exc.status_code
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) if response is not None else None
+    retry_after = _parse_retry_after_seconds(headers)
+
+    if status_code in (401, 403):
+        return _ClassifiedProviderError(
+            error_kind="auth_error", status_code=status_code, retryable=False
+        )
+    if status_code == 404:
+        return _ClassifiedProviderError(
+            error_kind="not_found", status_code=status_code, retryable=False
+        )
+    if status_code == 429:
+        return _ClassifiedProviderError(
+            error_kind="rate_limit",
+            status_code=status_code,
+            retryable=True,
+            retry_after_seconds=retry_after,
+        )
+    if status_code >= 500:
+        return _ClassifiedProviderError(
+            error_kind="server_error",
+            status_code=status_code,
+            retryable=True,
+            retry_after_seconds=retry_after,
+        )
+    if status_code in (400, 413):
+        code, lowered_text = _extract_error_code_and_text(exc)
+        lowered_code = code.lower() if code is not None else None
+        if lowered_code in _OVERFLOW_ERROR_CODES or any(
+            pattern in lowered_text for pattern in _OVERFLOW_MESSAGE_PATTERNS
+        ):
+            return _ClassifiedProviderError(
+                error_kind="context_overflow",
+                status_code=status_code,
+                retryable=False,
+            )
+        if lowered_code in _SAFETY_ERROR_CODES or any(
+            pattern in lowered_text for pattern in _SAFETY_MESSAGE_PATTERNS
+        ):
+            return _ClassifiedProviderError(
+                error_kind="content_safety",
+                status_code=status_code,
+                retryable=False,
+            )
+        return _ClassifiedProviderError(
+            error_kind="bad_request", status_code=status_code, retryable=False
+        )
+    if status_code == 422:
+        return _ClassifiedProviderError(
+            error_kind="bad_request", status_code=status_code, retryable=False
+        )
+    return _ClassifiedProviderError(
+        error_kind="provider_error", status_code=status_code, retryable=False
+    )
+
+
+def _classify_provider_error(exc: Exception) -> ProviderErrorKind:
+    """将供应商异常分类为 ProviderErrorKind 枚举，不向外部透传异常正文。"""
+    return _classify_provider_exception(exc).error_kind
 
 
 def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageParam]:
@@ -185,8 +314,27 @@ def _extract_cached_tokens(usage: CompletionUsage) -> int | None:
 class OpenAIChatModel(StreamingProvider):
     """基于 OpenAI 兼容 Chat Completions 流式接口实现的模型适配器。"""
 
-    def __init__(self, client: AsyncOpenAI | None, model: str) -> None:
-        """接收调用方管理的异步客户端和模型名，允许客户端缺省以处理未配置凭据的场景。"""
+    def __init__(
+        self,
+        client: AsyncOpenAI | None,
+        model: str,
+        *,
+        max_retries: int = 2,
+        backoff_jitter: Callable[[float], float] | None = None,
+        sleep_fn: Callable[[float, asyncio.Event], Awaitable[None]] | None = None,
+    ) -> None:
+        """接收调用方管理的异步客户端和模型名，强制单层重试归属并允许客户端缺省。"""
+        super().__init__(
+            max_retries=max_retries,
+            backoff_jitter=backoff_jitter,
+            sleep_fn=sleep_fn,
+        )
+        if (
+            client is not None
+            and getattr(client, "max_retries", 0) != 0
+            and hasattr(client, "with_options")
+        ):
+            client = client.with_options(max_retries=0)
         self.client = client
         self.model = model
 
@@ -195,7 +343,7 @@ class OpenAIChatModel(StreamingProvider):
     ) -> AsyncGenerator[ProviderEvent]:
         """流式转发文本，从最终响应提取工具调用和用量，并将供应商异常分类转换为错误事件。"""
         if self.client is None:
-            yield ProviderErrorEvent()
+            yield ProviderErrorEvent(error_kind="config_error", retryable=False)
             return
         messages = _build_provider_messages(request)
         tools: list[ChatCompletionFunctionToolParam] = [
@@ -267,4 +415,10 @@ class OpenAIChatModel(StreamingProvider):
                 ),
             )
         except Exception as exc:
-            yield ProviderErrorEvent(error_kind=_classify_provider_error(exc))
+            classified = _classify_provider_exception(exc)
+            yield ProviderErrorEvent(
+                error_kind=classified.error_kind,
+                status_code=classified.status_code,
+                retryable=classified.retryable,
+                retry_after_seconds=classified.retry_after_seconds,
+            )

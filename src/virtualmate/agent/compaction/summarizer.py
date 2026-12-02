@@ -106,6 +106,7 @@ async def generate_compaction_summary(
         ),
         tools=(),
         max_output_tokens=policy.max_summary_output_tokens,
+        max_retries_override=1,
     )
 
     terminal: AssistantSnapshot | None = None
