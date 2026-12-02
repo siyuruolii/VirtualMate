@@ -14,6 +14,11 @@ from contextlib import closing
 from pathlib import Path
 from typing import IO, Any
 
+from pydantic import ValidationError
+
+from virtualmate.agent.events import ModelRetryEvent, TurnEndEvent
+from virtualmate.application import ChatUpdate
+from virtualmate.desktop.protocol import Notification
 from virtualmate.evaluation.session import (
     ControlledFixtureServer,
     ScriptedToolCall,
@@ -2104,3 +2109,75 @@ class DesktopTest(unittest.TestCase):
                     finally:
                         process.stdin.close()
                     self.assertEqual(process.wait(timeout=5), 0)
+
+
+class DesktopProtocolSerializationTest(unittest.TestCase):
+    def test_notification_round_trips_model_retry_and_turn_end_events(self) -> None:
+        retry_notification = Notification(
+            update=ChatUpdate(
+                role_id="role-1",
+                sequence=4,
+                event=ModelRetryEvent(
+                    run_id="run-1",
+                    round_number=2,
+                    attempt=1,
+                    max_attempts=2,
+                    delay_seconds=1.5,
+                    error_kind="rate_limit",
+                    status_code=429,
+                ),
+            )
+        )
+        retry_json = retry_notification.model_dump_json()
+        parsed_retry = Notification.model_validate_json(retry_json)
+        self.assertEqual(parsed_retry, retry_notification)
+        self.assertEqual(
+            json.loads(retry_json)["update"]["event"],
+            {
+                "run_id": "run-1",
+                "type": "model_retry",
+                "round_number": 2,
+                "attempt": 1,
+                "max_attempts": 2,
+                "delay_seconds": 1.5,
+                "error_kind": "rate_limit",
+                "status_code": 429,
+            },
+        )
+
+        turn_end_notification = Notification(
+            update=ChatUpdate(
+                role_id="role-1",
+                sequence=5,
+                event=TurnEndEvent(
+                    run_id="run-1",
+                    round_number=2,
+                    status="error",
+                    error_kind="timeout",
+                    status_code=None,
+                ),
+            )
+        )
+        turn_end_json = turn_end_notification.model_dump_json()
+        self.assertEqual(
+            Notification.model_validate_json(turn_end_json), turn_end_notification
+        )
+
+        with self.assertRaises(ValidationError):
+            Notification.model_validate(
+                {
+                    "update": {
+                        "role_id": "role-1",
+                        "sequence": 6,
+                        "event": {
+                            "run_id": "run-1",
+                            "type": "model_retry",
+                            "round_number": 1,
+                            "attempt": 1,
+                            "max_attempts": 2,
+                            "delay_seconds": 1.0,
+                            "error_kind": "unknown_kind",
+                        },
+                    }
+                }
+            )

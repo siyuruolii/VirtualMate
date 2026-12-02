@@ -457,3 +457,182 @@ test("approval events update and clear pendingApproval and syncHistory restores 
   });
   assert.equal(afterStaleHistory.run, undefined);
 });
+
+test("model_retry updates retryStatus across attempts and clears on progress or terminal events", () => {
+  let chat = update(emptyChat, 1, "run-1", "agent_start");
+  assert.equal(chat.run.retryStatus, undefined);
+
+  chat = update(chat, 2, "run-1", "model_retry", {
+    round_number: 1,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "rate_limit",
+    status_code: 429,
+  });
+  assert.deepEqual(chat.run.retryStatus, {
+    attempt: 1,
+    maxAttempts: 2,
+    errorKind: "rate_limit",
+    statusCode: 429,
+  });
+
+  // Stale sequence or mismatched run_id must be ignored.
+  assert.equal(
+    update(chat, 2, "run-1", "model_retry", {
+      round_number: 1,
+      attempt: 2,
+      max_attempts: 2,
+      delay_seconds: 2.0,
+      error_kind: "timeout",
+      status_code: null,
+    }),
+    chat,
+  );
+  assert.equal(
+    update(chat, 3, "other-run", "model_retry", {
+      round_number: 1,
+      attempt: 2,
+      max_attempts: 2,
+      delay_seconds: 2.0,
+      error_kind: "timeout",
+      status_code: null,
+    }),
+    chat,
+  );
+
+  // Second retry attempt updates retryStatus.
+  chat = update(chat, 3, "run-1", "model_retry", {
+    round_number: 1,
+    attempt: 2,
+    max_attempts: 2,
+    delay_seconds: 2.0,
+    error_kind: "timeout",
+    status_code: null,
+  });
+  assert.deepEqual(chat.run.retryStatus, {
+    attempt: 2,
+    maxAttempts: 2,
+    errorKind: "timeout",
+    statusCode: null,
+  });
+
+  // Clears on message_start (assistant).
+  chat = update(chat, 4, "run-1", "message_start", {
+    message_id: "msg-1",
+    message: { role: "assistant" },
+  });
+  assert.equal(chat.run.retryStatus, undefined);
+  assert.equal(chat.run.messageId, "msg-1");
+
+  // Clears on message_update without delta (e.g., text_start after pre-first-byte retry) and with text_delta.
+  chat = update(chat, 5, "run-1", "model_retry", {
+    round_number: 1,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "network_error",
+  });
+  assert.equal(chat.run.retryStatus.errorKind, "network_error");
+  assert.equal(chat.run.retryStatus.statusCode, null);
+  chat = update(chat, 6, "run-1", "message_update", {
+    message_id: "msg-1",
+    assistantMessageEvent: { type: "text_start" },
+  });
+  assert.equal(chat.run.retryStatus, undefined);
+
+  chat = update(chat, 7, "run-1", "model_retry", {
+    round_number: 1,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "server_error",
+    status_code: 503,
+  });
+  chat = update(chat, 8, "run-1", "message_update", {
+    message_id: "msg-1",
+    assistantMessageEvent: { type: "text_delta", delta: "你好" },
+  });
+  assert.equal(chat.run.retryStatus, undefined);
+  assert.deepEqual(chat.run.content, [{ type: "text", text: "你好" }]);
+
+  // Clears on turn_end, compaction_start, tool_execution_start.
+  chat = update(chat, 9, "run-1", "model_retry", {
+    round_number: 1,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "rate_limit",
+    status_code: 429,
+  });
+  chat = update(chat, 10, "run-1", "turn_end", {
+    round_number: 1,
+    status: "error",
+    error_kind: "rate_limit",
+    status_code: 429,
+  });
+  assert.equal(chat.run.retryStatus, undefined);
+
+  chat = update(chat, 11, "run-1", "model_retry", {
+    round_number: 2,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "timeout",
+    status_code: null,
+  });
+  chat = update(chat, 12, "run-1", "compaction_start", {
+    trigger: "watermark",
+    round_number: 2,
+  });
+  assert.equal(chat.run.retryStatus, undefined);
+  assert.equal(chat.run.compacting, true);
+
+  chat = update(chat, 13, "run-1", "compaction_end", {
+    trigger: "watermark",
+    round_number: 2,
+    status: "ok",
+  });
+  chat = update(chat, 14, "run-1", "model_retry", {
+    round_number: 2,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "network_error",
+    status_code: null,
+  });
+  chat = update(chat, 15, "run-1", "tool_execution_start", {
+    tool_call_id: "call-1",
+    tool_name: "read",
+  });
+  assert.equal(chat.run.retryStatus, undefined);
+  assert.equal(chat.run.toolCallId, "call-1");
+
+  // Stopping state is preserved alongside retryStatus and both clear on outcome.
+  chat = update(chat, 16, "run-1", "tool_execution_end", {
+    tool_call_id: "call-1",
+    tool_name: "read",
+    is_error: false,
+  });
+  chat = { ...chat, run: { ...chat.run, stopping: true } };
+  chat = update(chat, 17, "run-1", "model_retry", {
+    round_number: 3,
+    attempt: 1,
+    max_attempts: 2,
+    delay_seconds: 1.0,
+    error_kind: "server_error",
+    status_code: 502,
+  });
+  assert.equal(chat.run.stopping, true);
+  assert.equal(chat.run.retryStatus.errorKind, "server_error");
+
+  chat = update(chat, 18, "run-1", null, {}, null, {
+    run_id: "run-1",
+    status: "cancelled",
+    error: null,
+    warning: null,
+    recovery: "continue",
+  });
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.recovery, "continue");
+});

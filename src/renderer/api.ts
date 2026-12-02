@@ -218,13 +218,38 @@ export type MemoryUpdateInput = {
   ttl_days?: number | null;
 };
 
-type AgentEvent = { run_id: string } & (
+export type ProviderErrorKind =
+  | "config_error"
+  | "auth_error"
+  | "content_safety"
+  | "not_found"
+  | "bad_request"
+  | "context_overflow"
+  | "rate_limit"
+  | "server_error"
+  | "timeout"
+  | "network_error"
+  | "empty_response"
+  | "provider_error";
+
+export type AgentEvent = { run_id: string } & (
   | { type: "agent_start" }
   | { type: "turn_start"; round_number: number }
   | {
       type: "turn_end";
       round_number: number;
       status: "ok" | "error" | "cancelled";
+      error_kind?: ProviderErrorKind | null;
+      status_code?: number | null;
+    }
+  | {
+      type: "model_retry";
+      round_number: number;
+      attempt: number;
+      max_attempts: number;
+      delay_seconds: number;
+      error_kind: ProviderErrorKind;
+      status_code?: number | null;
     }
   | {
       type: "compaction_start";
@@ -312,6 +337,8 @@ type AgentEvent = { run_id: string } & (
       error: string | null;
     }
 );
+
+export type ModelRetryEvent = Extract<AgentEvent, { type: "model_retry" }>;
 
 export type Recovery = "continue" | "retry" | null;
 
