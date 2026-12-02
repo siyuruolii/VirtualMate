@@ -53,6 +53,7 @@ def local_time_tool(now: Callable[[], datetime] | None = None) -> Tool:
             requires_approval_always=False,
             content_trust="trusted",
             mutates_workspace=False,
+            idempotency="read_only",
         ),
         input_model=_LocalTimeInput,
     )

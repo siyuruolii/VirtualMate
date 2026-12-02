@@ -62,6 +62,7 @@ def archive_memory_tool(memory_store: MemoryStore) -> Tool:
             requires_approval_always=False,
             content_trust="trusted",
             mutates_workspace=False,
+            idempotency="idempotent_write",
         ),
         input_model=_ArchiveMemoryInput,
     )

@@ -43,7 +43,7 @@ class _EditInput(PathInput):
 
 def _edit(root: Path, request: _EditInput) -> ToolResult:
     """在一份原文上校验所有替换区间，再一次性提交修改。"""
-    original = read_text(target(root, request.path))
+    original = read_text(target(root, request.path), rel_path=request.path)
     spans: list[tuple[int, int, str]] = []
     for index, edit in enumerate(request.edits, start=1):
         start = original.find(edit.oldText)
@@ -93,6 +93,7 @@ def edit_tool(root: Path) -> Tool:
             requires_approval_always=False,
             content_trust="trusted",
             mutates_workspace=True,
+            idempotency="idempotent_write",
         ),
         workspace=root,
         input_model=_EditInput,

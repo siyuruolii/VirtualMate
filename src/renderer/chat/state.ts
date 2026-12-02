@@ -4,9 +4,17 @@ import type {
   ChatUpdate,
   Content,
   MessageEntry,
+  ProviderErrorKind,
   Recovery,
   TextContent,
 } from "../api";
+
+export interface RetryStatus {
+  attempt: number;
+  maxAttempts: number;
+  errorKind: ProviderErrorKind;
+  statusCode?: number | null;
+}
 
 export interface ActiveRun {
   id: string;
@@ -14,6 +22,7 @@ export interface ActiveRun {
   content: Content[];
   stopping: boolean;
   compacting?: boolean;
+  retryStatus?: RetryStatus;
   toolCallId?: string;
   toolName?: string;
   toolIntent?: string | null;
@@ -143,15 +152,37 @@ export function applyUpdate(
   if (!run || run.id !== event.run_id) return chat;
   switch (event.type) {
     case "turn_start":
-    case "turn_end":
       return state;
+    case "turn_end":
+      return run.retryStatus
+        ? { ...state, run: { ...run, retryStatus: undefined } }
+        : state;
+    case "model_retry":
+      return {
+        ...state,
+        run: {
+          ...run,
+          retryStatus: {
+            attempt: event.attempt,
+            maxAttempts: event.max_attempts,
+            errorKind: event.error_kind,
+            statusCode: event.status_code ?? null,
+          },
+        },
+      };
     case "compaction_start":
-      return { ...state, run: { ...run, compacting: true } };
+      return {
+        ...state,
+        run: { ...run, compacting: true, retryStatus: undefined },
+      };
     case "compaction_end":
       return { ...state, run: { ...run, compacting: false } };
     case "message_start":
       if (event.message.role === "tool") return state;
-      return { ...state, run: { ...run, messageId: event.message_id } };
+      return {
+        ...state,
+        run: { ...run, messageId: event.message_id, retryStatus: undefined },
+      };
     case "message_update": {
       if (event.message_id !== run.messageId) return chat;
       const last = run.content.at(-1);
@@ -162,7 +193,11 @@ export function applyUpdate(
           : update.type === "toolcall_end"
             ? update.tool_call
             : undefined;
-      if (!delta) return state;
+      if (!delta) {
+        return run.retryStatus
+          ? { ...state, run: { ...run, retryStatus: undefined } }
+          : state;
+      }
       const content =
         last?.type === "text" && delta.type === "text"
           ? [
@@ -170,7 +205,10 @@ export function applyUpdate(
               { type: "text" as const, text: last.text + delta.text },
             ]
           : [...run.content, delta];
-      return { ...state, run: { ...run, content } };
+      return {
+        ...state,
+        run: { ...run, content, retryStatus: undefined },
+      };
     }
     case "message_end":
       return {
@@ -227,6 +265,7 @@ export function applyUpdate(
           toolName: event.tool_name,
           toolIntent: normalizedIntent || null,
           toolProgress: undefined,
+          retryStatus: undefined,
         },
       };
     }

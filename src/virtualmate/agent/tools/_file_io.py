@@ -1,6 +1,7 @@
 """提供文件工具共用的路径检查、文本替换和进程级文件锁。"""
 
 import asyncio
+import errno
 import fnmatch
 import os
 import stat
@@ -19,7 +20,7 @@ from ..permission.path_guard import (
     check_workspace_path,
     is_sensitive_path,
 )
-from ..tool import INTERRUPTED, StopSignal, ToolError
+from ..tool import INTERRUPTED, StopSignal, ToolError, TransientToolError
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 _file_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -50,12 +51,53 @@ def is_link_or_reparse(entry: os.stat_result) -> bool:
     )
 
 
-def _check_entry(path: Path, *, directory: bool) -> bool:
+def _is_transient_file_lock(exc: OSError) -> bool:
+    """判断系统文件异常是否属于提交前的瞬时锁或共享冲突。"""
+    winerror = getattr(exc, "winerror", None)
+    return winerror in (32, 33) or exc.errno in (errno.EBUSY, errno.EAGAIN)
+
+
+def _translate_os_error(exc: OSError, rel_path: str | None = None) -> ToolError:
+    """将文件系统 OSError 转为不含绝对宿主路径的中文 ToolError 或 TransientToolError。"""
+    label = f" {rel_path}" if rel_path else ""
+    if _is_transient_file_lock(exc):
+        return TransientToolError(
+            f"目标文件{label} 暂时被其他程序占用或锁定，请稍后重试。",
+            side_effect_state="not_committed",
+        )
+    if exc.errno == errno.ENOSPC:
+        return ToolError(f"磁盘空间不足，无法写入{label}。")
+    if isinstance(exc, IsADirectoryError) or exc.errno == errno.EISDIR:
+        return ToolError(f"目标路径{label} 是目录，仅支持常规文件。")
+    if isinstance(exc, NotADirectoryError) or exc.errno == errno.ENOTDIR:
+        return ToolError(f"目标路径{label} 的父目录无效。")
+    if exc.errno == errno.ENAMETOOLONG:
+        return ToolError(f"文件路径过长，无法操作{label}。")
+    if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
+        return ToolError(f"没有权限访问或修改{label}。")
+    if isinstance(exc, FileNotFoundError) or exc.errno == errno.ENOENT:
+        return ToolError(f"目标路径{label} 不存在。")
+    return ToolError(f"文件操作{label} 失败。")
+
+
+def _cleanup_temp_file(temporary: Path | None) -> None:
+    """安全清理尚未替换的同目录临时文件。"""
+    if temporary is None:
+        return
+    try:
+        temporary.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _check_entry(path: Path, *, directory: bool, rel_path: str | None = None) -> bool:
     """检查已有路径项，不跟随链接、目录联接或其他重解析点。"""
     try:
         entry = path.lstat()
     except FileNotFoundError:
         return False
+    except OSError as error:
+        raise _translate_os_error(error, rel_path) from error
     if is_link_or_reparse(entry):
         raise ToolError("工作区路径不能经过链接或重解析点。")
     if directory:
@@ -71,14 +113,21 @@ def target(root: Path, raw: str, *, create_parents: bool = False) -> Path:
     parts = _parts(raw)
     if not root.is_absolute():
         raise ValueError("文件工具根目录必须是绝对路径。")
+    rel_posix = "/".join(parts)
     current = Path(root.anchor)
     for part in (*root.parts[1:], *parts[:-1]):
         current = current / part
-        if not _check_entry(current, directory=True) and create_parents:
-            current.mkdir(exist_ok=True)
-            _check_entry(current, directory=True)
+        if (
+            not _check_entry(current, directory=True, rel_path=rel_posix)
+            and create_parents
+        ):
+            try:
+                current.mkdir(exist_ok=True)
+            except OSError as error:
+                raise _translate_os_error(error, rel_posix) from error
+            _check_entry(current, directory=True, rel_path=rel_posix)
     destination = current / parts[-1]
-    _check_entry(destination, directory=False)
+    _check_entry(destination, directory=False, rel_path=rel_posix)
     return destination
 
 
@@ -95,11 +144,11 @@ def resolve_workspace_entry(
     current = Path(root.anchor)
     for part in root.parts[1:]:
         current = current / part
-        if not _check_entry(current, directory=True):
+        if not _check_entry(current, directory=True, rel_path=normalized):
             raise ToolError("工作区目录不存在。")
     for part in parts[:-1]:
         current = current / part
-        if not _check_entry(current, directory=True):
+        if not _check_entry(current, directory=True, rel_path=normalized):
             raise ToolError("目标路径不存在。")
     if not parts:
         return ".", current
@@ -108,6 +157,8 @@ def resolve_workspace_entry(
         entry = resolved.lstat()
     except FileNotFoundError as error:
         raise ToolError("目标路径不存在。") from error
+    except OSError as error:
+        raise _translate_os_error(error, normalized) from error
     if is_link_or_reparse(entry):
         raise ToolError("工作区路径不能经过链接或重解析点。")
     if not (
@@ -204,6 +255,8 @@ def delete_regular_file(root: Path, raw_path: str) -> tuple[str, str]:
         entry = source.lstat()
     except FileNotFoundError as error:
         raise ToolError("目标文件不存在。") from error
+    except OSError as error:
+        raise _translate_os_error(error, normalized) from error
     if is_link_or_reparse(entry):
         raise ToolError("工作区路径不能经过链接或重解析点。")
     if stat.S_ISDIR(entry.st_mode):
@@ -212,9 +265,12 @@ def delete_regular_file(root: Path, raw_path: str) -> tuple[str, str]:
         raise ToolError("只允许删除工作区内没有硬链接的常规文件。")
 
     trash_dir = root / TRASH_DIR_NAME
-    if not _check_entry(trash_dir, directory=True):
-        trash_dir.mkdir(exist_ok=True)
-        if not _check_entry(trash_dir, directory=True):
+    if not _check_entry(trash_dir, directory=True, rel_path=TRASH_DIR_NAME):
+        try:
+            trash_dir.mkdir(exist_ok=True)
+        except OSError as error:
+            raise _translate_os_error(error, TRASH_DIR_NAME) from error
+        if not _check_entry(trash_dir, directory=True, rel_path=TRASH_DIR_NAME):
             raise ToolError("工作区恢复区目录无效。")
 
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
@@ -224,7 +280,10 @@ def delete_regular_file(root: Path, raw_path: str) -> tuple[str, str]:
 
     # 在原子替换前最后一次复核源路径，缩窄 TOCTOU 窗口。
     verified_source = target(root, normalized, create_parents=False)
-    os.replace(verified_source, trash_dest)
+    try:
+        os.replace(verified_source, trash_dest)
+    except OSError as error:
+        raise _translate_os_error(error, normalized) from error
     return normalized, f"{TRASH_DIR_NAME}/{trash_name}"
 
 
@@ -262,13 +321,15 @@ def _file_lock_for(root: Path, raw: str) -> asyncio.Lock:
     return lock
 
 
-def read_text(target: Path) -> str:
+def read_text(target: Path, *, rel_path: str | None = None) -> str:
     """在文件大小上限内读取原始 UTF-8 文本，不变换换行。"""
     try:
         with target.open("rb") as source:
             content = source.read(MAX_FILE_BYTES + 1)
     except FileNotFoundError as error:
         raise ToolError("文件不存在。") from error
+    except OSError as error:
+        raise _translate_os_error(error, rel_path) from error
     if len(content) > MAX_FILE_BYTES:
         raise ToolError("文件超出 8 MiB 的处理上限。")
     try:
@@ -283,18 +344,22 @@ def replace_text(root: Path, path: str, content: str, *, create_parents: bool) -
     if len(payload) > MAX_FILE_BYTES:
         raise ToolError("写入内容超出 8 MiB 的处理上限。")
     destination = target(root, path, create_parents=create_parents)
-    temporary = None
+    temporary: Path | None = None
     try:
-        with NamedTemporaryFile(
-            mode="wb", dir=destination.parent, delete=False
-        ) as output:
-            temporary = Path(output.name)
-            output.write(payload)
-        target(root, path)
-        temporary.replace(destination)
+        try:
+            with NamedTemporaryFile(
+                mode="wb", dir=destination.parent, delete=False
+            ) as output:
+                temporary = Path(output.name)
+                output.write(payload)
+            target(root, path)
+            temporary.replace(destination)
+        except OSError as error:
+            _cleanup_temp_file(temporary)
+            temporary = None
+            raise _translate_os_error(error, path) from error
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        _cleanup_temp_file(temporary)
 
 
 @asynccontextmanager

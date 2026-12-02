@@ -2,7 +2,7 @@
 
 Electron 管理窗口和本机 Python 后端的生命周期，React 负责界面。后端负责协调对话、保存业务数据和调用模型。部署与数据流见 [ADR 0001](adr/0001-local-single-user-desktop.md)。
 
-当前桌面应用支持持续角色聊天、统一消息、可中断流式回复、两层上下文治理（历史工具结果水位裁剪与长对话滚动摘要压缩）、可治理长期角色记忆（双级上下文注入、热窗缓存冻结、主动工具/冲刷写入与可控整理）以及独立本机运行轨迹观测。设计取舍见[设计记录](data-model-redesign.md)、[ADR 0005](adr/0005-messages-entries-and-events.md)、[ADR 0006](adr/0006-continuous-role-chat.md)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md)、[ADR 0010](adr/0010-unified-conversation-entries.md)、[Trace 与 Eval 架构设计](design/trace-eval.md)、[历史工具结果裁剪设计](design/tool-result-pruning.md)、[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)、[记忆治理设计](design/memory-governance.md)、[记忆治理决策](decisions-memory-governance.md)与[System Prompt 分层装配与热窗缓存设计](design/prompt-cache-and-system-prompt.md)。
+当前桌面应用支持持续角色聊天、统一消息、可中断流式回复、两层上下文治理（历史工具结果水位裁剪与长对话滚动摘要压缩）、可治理长期角色记忆（双级上下文注入、热窗缓存冻结、主动工具/冲刷写入与可控整理）、模型/工具错误弹性治理以及独立本机运行轨迹观测。设计取舍见[设计记录](data-model-redesign.md)、[ADR 0005](adr/0005-messages-entries-and-events.md)、[ADR 0006](adr/0006-continuous-role-chat.md)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md)、[ADR 0010](adr/0010-unified-conversation-entries.md)、[Trace 与 Eval 架构设计](design/trace-eval.md)、[历史工具结果裁剪设计](design/tool-result-pruning.md)、[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)、[记忆治理设计](design/memory-governance.md)、[记忆治理决策](decisions-memory-governance.md)、[System Prompt 分层装配与热窗缓存设计](design/prompt-cache-and-system-prompt.md)、[模型与运行弹性设计](design/resilience.md)与[弹性设计决策](decisions-resilience.md)。
 
 ## Python 包布局
 
@@ -32,12 +32,12 @@ src/virtualmate/
 │   │   ├── summarizer.py # 双模滚动摘要提示词（以最新 system 角色设定为准）、无状态摘要流生成与净收益门控
 │   │   └── governor.py   # ContextGovernor 轮前/轮间/超限压缩治理状态机与压缩后提醒清理/指令刷新
 │   ├── harness.py        # 组装双级记忆与运行上下文、装配 BeforeCompactionHook 与 ContextGovernor 并发出边界事实，提供 run_observed_turn
-│   ├── loop.py           # 唯一 AgentEvent 生成点，编排模型、工具轮次与轮前/轮间/超限治理（零 trace 依赖）
-│   ├── events.py         # 对应用层发布的 AgentEvent
-│   ├── provider_events.py # Provider 交给 Agent 的助手流事件
-│   ├── tool.py           # 工具接口、ToolMetadata 声明式元数据与调用结果构造（含 error_type 元数据）
-│   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 执行、流式/终态脱敏、数据围栏与单调污点更新）
-│   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含 D11 核心硬底线与 tool_loop_guard）
+│   ├── loop.py           # 唯一 AgentEvent 生成点（含 ModelRetryEvent），编排模型、工具轮次、双保险循环熔断与轮前/轮间/超限治理（零 trace 依赖）
+│   ├── events.py         # 对应用层发布的 AgentEvent（含 ModelRetryEvent）
+│   ├── provider_events.py # Provider 交给 Agent 的助手流事件（含 12 类 ProviderErrorKind 与 AssistantRetryEvent）
+│   ├── tool.py           # 工具接口、ToolMetadata（含三态 idempotency 幂等性）、TransientToolError 与调用结果构造（含 error_type 元数据）
+│   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 幂等门控 TransientToolError 外层重试、执行、流式/终态脱敏、数据围栏与单调污点更新）
+│   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含 D11 核心硬底线、连续相同签名与连续失败次数熔断阈值）
 │   ├── tools/            # 13 枚内置工具（core/memory/workspace_read/workspace_write/web/host_command）与 _file_io/_env/_ssrf 辅助模块
 │   ├── memory/
 │   │   ├── context.py    # Tier 1 预算裁剪/溢出目录与 Tier 2 recalled_memories 渲染纯函数
@@ -51,9 +51,9 @@ src/virtualmate/
 │   └── _redaction.py     # 先脱敏后截断的纯函数（仅受控开启正文捕获时使用）
 ├── adapters/
 │   ├── provider.py       # 供应商无关的模型请求与流式接口
-│   ├── openai_chat.py    # OpenAI 请求、SDK 生命周期、user 层级摘要/Tier 2 召回注入与超限错误分类
+│   ├── openai_chat.py    # OpenAI 请求、分段 httpx.Timeout、SDK 单层重试收口（max_retries=0）、12 类模型错误分类与 Retry-After 解析、user 层级摘要/Tier 2 召回注入
 │   ├── _provider_events.py # 适配器内部的解析事件
-│   └── provider_stream.py # 归并解析事件，管理流交接和停止
+│   └── provider_stream.py # 归并解析事件，执行首字输出前可取消等幅抖动指数退避重试，管理流交接和停止
 ├── roles/                # 角色、角色卡与 RoleCapabilities 能力配置
 │   ├── role.py           # 角色字段模型、能力预设/分域权限校验与单对象文本/头像文件名校验
 │   ├── repository.py     # 角色 SQLite CRUD（含 capabilities JSON 列）与 RETURNING 级联删除
@@ -100,8 +100,10 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
    - 随后通过 `make_pre_compaction_memory_hook` 将[记忆冲刷与钩子模块](../src/virtualmate/agent/memory/flush.py)注入 `ContextGovernor` 的 `BeforeCompactionHook`（压缩子包本身零记忆依赖），经 `ContextGovernor.prepare_initial_context`（定义于[压缩治理模块](../src/virtualmate/agent/compaction/governor.py)，策略与纯函数位于[上下文子包](../src/virtualmate/agent/context/__init__.py)）将既有 `CompactionState` 包装为 `<conversation_summary>` 边界段置入 `ModelInput.compaction_summary`。
    - 完成轮前 L1 历史工具结果裁剪后通过 `on_context` 发出 `ContextPrepared`（含 `message_ids`、`memory_ids`、双级记忆计数与 `newly_pruned_tool_result_ids`）；若产生新增裁剪，`Chat` 在模型请求发出前追加持久化 `ToolResultPrunedEntry`（详见 [ADR 0010](adr/0010-unified-conversation-entries.md)），并由 `Chat` 注入基于 `role_memory/` 与 `conversations/`（FTS5）的 `MemoryStore` / `HistoryReader` 适配器，经 `_turn_runner.py` 传入 `on_refresh_memories` 至 `run_turn`（由 `harness.py` 适配为 `ContextGovernor(on_refresh_instructions=...)`）进入 `run_agent_loop`。
 
-3. **Loop 多轮编排与三处治理检查点（[loop.py](../src/virtualmate/agent/loop.py)）**：
+3. **Loop 多轮编排、三处治理检查点与弹性熔断（[loop.py](../src/virtualmate/agent/loop.py)）**：
    - `run_agent_loop`（唯一 `AgentEvent` 生成点，零 `trace` 依赖）在发出 `AgentStartEvent` 后进入最多 8 轮的模型与工具循环。内置工具除工作区文件/命令工具外还提供 `save_memory`、`archive_memory`、`search_memories` 与 `search_history`（各自独立文件位于 `agent/tools/`），通过注入的 `MemoryStore` / `HistoryReader` 适配器调用 `role_memory/`、`storage/_fts.py` 与 `conversations/` 完成准入红线（拦截凭据/密钥并避免原样回显）、`ttl_days` 本地日期换算、`source_entry_id` 校验、语义近重去重更新与 `pinned` 保护，以及按 FTS5 召回已被摘要压缩折叠的 `conversation_entries` 原始消息。
+   - **模型侧错误分类与首字前重试**：[OpenAIChatModel](../src/virtualmate/adapters/openai_chat.py) 强制 `max_retries=0` 并将异常统一归类为 12 类 `ProviderErrorKind`（区分 `config_error`、`auth_error`、`content_safety`、`not_found`、`bad_request`、`context_overflow`、`rate_limit`、`server_error`、`timeout`、`network_error`、`empty_response` 与 `provider_error`），配置分段 `httpx.Timeout`（`connect<=15s`、`read` 默认 `90s`、`write=30s`、`pool=15s`）；[StreamingProvider](../src/virtualmate/adapters/provider_stream.py) 仅在**首字输出前**对可重试错误执行可受 `stop` 信号立即中断的等幅抖动指数退避重试（尊重钳位至 `30s` 的 `Retry-After`），并经 `AssistantRetryEvent` 由 `loop.py` 转发为 `ModelRetryEvent`，终态按受控 `(error_kind, status_code, retry_attempts)` 生成零正文泄露的中文可操作提示（详见[弹性架构设计](design/resilience.md)与[弹性设计决策](decisions-resilience.md)）。
+   - **工具三态幂等重试与双保险循环熔断**：[tool.py](../src/virtualmate/agent/tool.py) 为工具定义三态 `ToolMetadata.idempotency`（`read_only` / `idempotent_write` / `non_idempotent`，默认 `non_idempotent`）与 `TransientToolError(side_effect_state=...)`；[tool_execution.py](../src/virtualmate/agent/tool_execution.py) 严格在 Stage 1 策略与 Stage 2 人工审批之后、Stage 3 执行外层按幂等性及副作用提交状态执行有界可取消退避重试（`read_only` 最多 2 次、`idempotent_write` 仅限 `"not_committed"`、`"non_idempotent"` 或 `"uncertain"` 永不自动重试）。每次工具调用终态后，`loop.py` 均通过 `RunSecurityState.record_tool_outcome` 更新连续失败计数（成功清零、`"interrupted"` 忽略），与既有**连续相同参数签名熔断**（[evaluator.py](../src/virtualmate/agent/permission/evaluator.py)：忽略 `intent`，第 3 次软警告、第 4 次熔断）形成双保险——当连续工具失败达到 `MAX_CONSECUTIVE_TOOL_FAILURES`（`4` 次）且未取消时，同样跳过同批剩余调用（填充 `veto_code="loop_guard"`、`loop_guard_triggered=True`），设置 `wrap_up_only=True` 并在下一轮剥离 `tools=()` 促使模型直接向用户总结说明。
    - `ContextGovernor` 在三处检查点协同治理：
      - **轮前**（Round 1）：达到 `75%` 窗口水位（封顶 `160K`）且存在满足尾部保护与最小前缀门槛的安全切分时，**先**执行 `Pre-Compaction Flush`（`"长期记忆提取器"` 提示词含本地日期锚点、`tools=()`，取消零落盘，失败或无效 JSON 不阻塞后续压缩；若冲刷后活跃记忆 `> 30` 且配置回调，则按 4 条硬护栏执行非阻塞溢出联动整理），再触发 `watermark` 滚动摘要压缩；
      - **8 轮工具循环轮间**（Round `>= 2`）：先跑 L1 裁剪，仍超水位则同样先 `Pre-Compaction Flush` 再触发 `inter_round` 压缩；
@@ -109,8 +111,8 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
    - 摘要调用复用会话 `Model`（`tools=()`、`max_output_tokens=1500`），明确历史对话称呼与约定若冲突则以最新 `system` 角色设定为准，校验净收益门控并在落盘前二次拦截 `stop.is_set()` 取消。当发生压缩切分或非超限尾部截断降级时，`ContextGovernor` 仅保留锚定在 `kept[1:]` 内的 `inline_notices` 并通过 `on_refresh_instructions` 在当轮重建最新 `system`（取消或超限失败时保持原样不动）。协议发送时，`OpenAIChatModel` 保持 `system` 纯净，在命中 `UserMessage` 上严格按 `summary -> inline_notices（persona_update -> memory_update） -> recalled -> user_text` 注入；[适配器的流处理](../src/virtualmate/adapters/provider_stream.py)按[模型适配层的 Provider 接口](../src/virtualmate/adapters/provider.py)交付助手流。
 
 4. **外层观察者与轨迹持久化（`TraceObserver`）**：
-   - `Chat` 在运行外层创建 `TraceObserver`（实现 `RunObserver` 协议）及可选 `observer_factories` 额外订阅者，按实际发生顺序扇出 `ContextPrepared`、`MemoryFlushRecorded`、`CompactionRecorded`、每个 `AgentEvent` 以及带 `PersistenceKind`（`user_message`、`messages`、`tool_result_pruned`、`compaction`）的 `PersistenceRecorded` 边界事实。
-   - `TraceObserver` 记录 `memory_flush` 跨度（`saved_count`/`archived_count`/`deduplicated_count`/`rejected_count`/`skipped_count` 等受控整数，零记忆正文与零 `keywords`）与 `compaction` 跨度；对于桌面端或溢出触发的可控记忆整理，`RoleMemoryLifecycle` 与 `Chat.record_consolidation_trace` 写入 `trigger="consolidate"` 的 `RunTrace` 与 `memory_consolidation` 跨度，并通过 `ChatUpdate`（`memories_changed`、`consolidation`）通知界面。
+   - `Chat` 在运行外层创建 `TraceObserver`（实现 `RunObserver` 协议）及可选 `observer_factories` 额外订阅者，按实际发生顺序扇出 `ContextPrepared`、`MemoryFlushRecorded`、`CompactionRecorded`、每个 `AgentEvent`（含 `ModelRetryEvent`）以及带 `PersistenceKind`（`user_message`、`messages`、`tool_result_pruned`、`compaction`）的 `PersistenceRecorded` 边界事实。
+   - `TraceObserver` 在 `chat` 跨度 `attributes` 中记录模型重试与错误归因（`retry_count`、`last_retry_error_kind`、`provider_error_kind`、`http_status`），在 `execute_tool` 跨度 `attributes` 中记录正整数工具重试次数（`retry_count`），并记录 `memory_flush` 跨度（`saved_count`/`archived_count`/`deduplicated_count`/`rejected_count`/`skipped_count` 等受控整数，零记忆正文与零 `keywords`）与 `compaction` 跨度；对于桌面端或溢出触发的可控记忆整理，`RoleMemoryLifecycle` 与 `Chat.record_consolidation_trace` 写入 `trigger="consolidate"` 的 `RunTrace` 与 `memory_consolidation` 跨度，并通过 `ChatUpdate`（`memories_changed`、`consolidation`）通知界面。
    - 默认 `capture_content=False` 下 `SpanPayload` 恒为 `None`，`attributes` 严守零记忆正文、零 `keywords` 原文、零检索词原文、零摘要正文与零路径原文契约。
 
 流式复现入口见[流式运行验收](evaluations/streaming-v1.md)。`evaluation/` 通过桌面协议子进程运行合成与真实模型用例，详见[评估指南](evaluation.md)。

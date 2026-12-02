@@ -29,6 +29,7 @@ from ._env import build_minimal_env
 from ._windows_job import WindowsJob
 
 COMMAND_TOOL_NAME = "bash"
+MAX_TIMEOUT_SECONDS = 600.0
 _MAX_OUTPUT_BYTES = 50 * 1024
 _SHELL = {"win32": "PowerShell", "darwin": "Zsh"}.get(sys.platform, "Bash")
 type _CommandTermination = Literal["exited", "cancelled", "timeout", "process_error"]
@@ -56,7 +57,11 @@ class _CommandInput(BaseModel):
     )
     timeout: Annotated[
         FiniteFloat,
-        Field(gt=0, description="超时秒数（正数，按命令耗时合理设置，如 15 或 60）。"),
+        Field(
+            gt=0,
+            le=MAX_TIMEOUT_SECONDS,
+            description="超时秒数（正数，最大 600 秒，按命令耗时合理设置，如 15 或 60）。",
+        ),
     ]
 
 
@@ -276,6 +281,7 @@ def bash_tool(workspace: Path) -> Tool:
             requires_approval_always=True,
             content_trust="workspace",
             mutates_workspace=True,
+            idempotency="non_idempotent",
         ),
         workspace=workspace,
         input_model=_CommandInput,

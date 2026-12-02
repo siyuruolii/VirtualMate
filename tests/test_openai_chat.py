@@ -1,26 +1,60 @@
 import asyncio
 import json
+import os
 import unittest
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from unittest.mock import patch
 
 import httpx
+import openai
 from openai import AsyncOpenAI
 
-from virtualmate.adapters.openai_chat import OpenAIChatModel, _classify_provider_error
+from virtualmate import smoke
+from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
+    ProviderEvent,
+    ProviderResponseEndEvent,
+    ProviderResponseStartEvent,
+    ProviderTextDeltaEvent,
+    ProviderThinkingDeltaEvent,
+    ProviderToolCallEvent,
+)
+from virtualmate.adapters.openai_chat import (
+    OpenAIChatModel,
+    _classify_provider_error,
+    _classify_provider_exception,
+    _parse_retry_after_seconds,
+    build_model_timeout,
+    parse_model_max_retries,
+    parse_model_timeout_seconds,
+)
 from virtualmate.adapters.provider import InlineUserNotice, ModelInput
+from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     AgentEndEvent,
+    AssistantRetryEvent,
     MessageEndEvent,
     MessageUpdateEvent,
+    ProviderErrorKind,
     RoleProfile,
     local_time_tool,
     run_turn,
 )
-from virtualmate.agent.provider_events import AssistantErrorEvent, TextDeltaEvent
+from virtualmate.agent.provider_events import (
+    AssistantDoneEvent,
+    AssistantErrorEvent,
+    AssistantSnapshot,
+    AssistantStartEvent,
+    TextDeltaEvent,
+)
+from virtualmate.desktop import __main__ as desktop_main
 from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.messages import (
     AssistantMessage,
     TextContent,
+    ToolCallContent,
     UserMessage,
     message_text,
 )
@@ -532,8 +566,8 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
     async def test_classifies_context_overflow_and_preserves_other_provider_errors(
         self,
     ) -> None:
-        """验证 400/413 上下文超限错误映射为 context_overflow，401/403/429 与普通 400 保持 provider_error。"""
-        scenarios: tuple[tuple[str, int, dict[str, object], str], ...] = (
+        """验证 400/413 上下文超限、安全审核、请求错误、鉴权、404、限流与服务端错误分类。"""
+        scenarios: tuple[tuple[str, int, dict[str, object], ProviderErrorKind], ...] = (
             (
                 "openai_400_code",
                 400,
@@ -587,7 +621,31 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                         "code": "invalid_value",
                     }
                 },
-                "provider_error",
+                "bad_request",
+            ),
+            (
+                "unprocessable_422",
+                422,
+                {"error": {"message": "Missing required field."}},
+                "bad_request",
+            ),
+            (
+                "safety_content_filter_400",
+                400,
+                {"error": {"code": "content_filter", "message": "Blocked."}},
+                "content_safety",
+            ),
+            (
+                "safety_data_inspection_400",
+                400,
+                {"error": {"code": "data_inspection_failed", "message": "Unsafe."}},
+                "content_safety",
+            ),
+            (
+                "safety_moderation_413",
+                413,
+                {"error": {"message": "Blocked by moderation policy."}},
+                "content_safety",
             ),
             (
                 "unauthorized_401",
@@ -598,13 +656,19 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                         "code": "context_length_exceeded",
                     }
                 },
-                "provider_error",
+                "auth_error",
             ),
             (
                 "forbidden_403",
                 403,
                 {"error": {"message": "context length exceeded spoofed in 403"}},
-                "provider_error",
+                "auth_error",
+            ),
+            (
+                "not_found_404",
+                404,
+                {"error": {"message": "Model not found."}},
+                "not_found",
             ),
             (
                 "rate_limit_429",
@@ -614,6 +678,18 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                         "message": "Rate limit reached; too many tokens per minute."
                     }
                 },
+                "rate_limit",
+            ),
+            (
+                "server_error_529",
+                529,
+                {"error": {"message": "Service overloaded."}},
+                "server_error",
+            ),
+            (
+                "unknown_status_418",
+                418,
+                {"error": {"message": "I am a teapot."}},
                 "provider_error",
             ),
         )
@@ -634,7 +710,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                     events = [
                         event
                         async for event in OpenAIChatModel(
-                            client, "synthetic-model"
+                            client, "synthetic-model", max_retries=0
                         ).stream_response(
                             ModelInput(instructions="sys", messages=()),
                             asyncio.Event(),
@@ -646,6 +722,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 assert isinstance(terminal, AssistantErrorEvent)
                 self.assertEqual(terminal.reason, "error")
                 self.assertEqual(terminal.error_kind, expected_kind)
+                self.assertEqual(terminal.status_code, status_code)
                 self.assertEqual(terminal.error.content, ())
 
         self.assertEqual(
@@ -811,3 +888,514 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 },
             ],
         )
+
+    async def test_single_layer_retry_ownership_missing_client_and_transport_classification(
+        self,
+    ) -> None:
+        """验证 OpenAIChatModel 强制 SDK max_retries=0、缺省客户端报 config_error 以及超时/网络/安全码分类。"""
+        async with AsyncOpenAI(api_key="unused", max_retries=2) as raw_client:
+            model = OpenAIChatModel(raw_client, "synthetic-model")
+            assert model.client is not None
+            self.assertEqual(model.client.max_retries, 0)
+
+        missing_events = [
+            event
+            async for event in OpenAIChatModel(None, "synthetic-model").stream_response(
+                ModelInput(instructions="sys", messages=()),
+                asyncio.Event(),
+            )
+        ]
+        self.assertEqual(len(missing_events), 1)
+        terminal = missing_events[0]
+        assert isinstance(terminal, AssistantErrorEvent)
+        self.assertEqual(terminal.error_kind, "config_error")
+        self.assertIsNone(terminal.status_code)
+        self.assertEqual(terminal.retry_attempts, 0)
+
+        dummy_req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+        api_timeout = openai.APITimeoutError(request=dummy_req)
+        api_conn = openai.APIConnectionError(request=dummy_req)
+        for exc, expected_kind, expected_retryable in (
+            (api_timeout, "timeout", True),
+            (TimeoutError("timed out"), "timeout", True),
+            (api_conn, "network_error", True),
+            (ConnectionError("reset"), "network_error", True),
+            (OSError("socket down"), "network_error", True),
+        ):
+            classified = _classify_provider_exception(exc)
+            self.assertEqual(classified.error_kind, expected_kind)
+            self.assertEqual(classified.retryable, expected_retryable)
+
+        for pattern in (
+            "content_filter",
+            "content_policy_violation",
+            "safety",
+            "data_inspection_failed",
+            "inappropriate_content",
+            "moderation",
+            "sensitive_words",
+        ):
+            status_exc = openai.BadRequestError(
+                message=f"Rejected due to {pattern}",
+                response=httpx.Response(400, request=dummy_req),
+                body={"error": {"code": pattern, "message": "blocked"}},
+            )
+            classified = _classify_provider_exception(status_exc)
+            self.assertEqual(classified.error_kind, "content_safety")
+            self.assertFalse(classified.retryable)
+
+        for server_status in (500, 502, 503, 504, 529):
+            server_exc = openai.APIStatusError(
+                message="server failure",
+                response=httpx.Response(server_status, request=dummy_req),
+                body=None,
+            )
+            classified = _classify_provider_exception(server_exc)
+            self.assertEqual(classified.error_kind, "server_error")
+            self.assertEqual(classified.status_code, server_status)
+            self.assertTrue(classified.retryable)
+
+    def test_retry_after_header_parsing_and_clamping(self) -> None:
+        """验证 Retry-After 支持相对秒数与 HTTP 日期解析，并严格钳制到 [0.0, 30.0]。"""
+        self.assertIsNone(_parse_retry_after_seconds(None))
+        self.assertIsNone(_parse_retry_after_seconds({}))
+        self.assertIsNone(_parse_retry_after_seconds({"Retry-After": "not-a-date"}))
+        self.assertIsNone(_parse_retry_after_seconds({"Retry-After": "nan"}))
+        self.assertEqual(_parse_retry_after_seconds({"Retry-After": "-3"}), 0.0)
+        self.assertEqual(_parse_retry_after_seconds({"Retry-After": "4.5"}), 4.5)
+        self.assertEqual(_parse_retry_after_seconds({"Retry-After": "120"}), 30.0)
+
+        future_http_date = format_datetime(
+            datetime.now(UTC) + timedelta(seconds=12), usegmt=True
+        )
+        parsed_future = _parse_retry_after_seconds({"Retry-After": future_http_date})
+        assert parsed_future is not None
+        self.assertGreater(parsed_future, 5.0)
+        self.assertLessEqual(parsed_future, 30.0)
+
+        far_future_date = format_datetime(
+            datetime.now(UTC) + timedelta(seconds=180), usegmt=True
+        )
+        self.assertEqual(
+            _parse_retry_after_seconds({"Retry-After": far_future_date}), 30.0
+        )
+
+        past_date = format_datetime(
+            datetime.now(UTC) - timedelta(seconds=60), usegmt=True
+        )
+        self.assertEqual(_parse_retry_after_seconds({"Retry-After": past_date}), 0.0)
+
+    async def test_pre_first_byte_retry_respects_retry_after_and_single_start_event(
+        self,
+    ) -> None:
+        """验证 429/529/超时在首字前退避重试、尊重 Retry-After、仅发一次 Start 且可耗尽失败。"""
+        sse = (
+            chunk({"role": "assistant", "content": "恢复成功"})
+            + chunk({}, finish="stop")
+            + b"data: [DONE]\n\n"
+        )
+        sleeps: list[float] = []
+
+        async def zero_sleep(delay: float, _stop: asyncio.Event) -> None:
+            sleeps.append(delay)
+
+        # 1) 429 (Retry-After: 5) -> 529 -> 200 success
+        attempts = 0
+
+        def respond_recover(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "5"},
+                    json={"error": {"message": "too many requests"}},
+                )
+            if attempts == 2:
+                return httpx.Response(
+                    529,
+                    headers={"Retry-After": "99"},
+                    json={"error": {"message": "overloaded"}},
+                )
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            max_retries=0,
+            http_client=httpx.AsyncClient(
+                transport=httpx.MockTransport(respond_recover)
+            ),
+        ) as client:
+            model = OpenAIChatModel(
+                client,
+                "synthetic-model",
+                max_retries=2,
+                backoff_jitter=lambda base: base,
+                sleep_fn=zero_sleep,
+            )
+            events = [
+                event
+                async for event in model.stream_response(
+                    ModelInput(instructions="sys", messages=()),
+                    asyncio.Event(),
+                )
+            ]
+
+        self.assertEqual(attempts, 3)
+        self.assertEqual(sleeps, [5.0, 30.0])
+        retries = [e for e in events if isinstance(e, AssistantRetryEvent)]
+        self.assertEqual(len(retries), 2)
+        self.assertEqual(
+            [
+                (
+                    r.attempt,
+                    r.max_attempts,
+                    r.delay_seconds,
+                    r.error_kind,
+                    r.status_code,
+                )
+                for r in retries
+            ],
+            [(1, 2, 5.0, "rate_limit", 429), (2, 2, 30.0, "server_error", 529)],
+        )
+        done = events[-1]
+        assert isinstance(done, AssistantDoneEvent)
+        self.assertEqual(done.reason, "stop")
+
+        # 2) Pre-first-byte error AFTER response_start still emits AssistantStartEvent at most once
+        class FlakyStartModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(
+                    max_retries=2,
+                    backoff_jitter=lambda base: base * 0.5,
+                    sleep_fn=zero_sleep,
+                )
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                if self.calls == 1:
+                    yield ProviderErrorEvent(error_kind="timeout", retryable=True)
+                    return
+                yield ProviderTextDeltaEvent(delta="ok")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        sleeps.clear()
+        flaky_events = [
+            event
+            async for event in FlakyStartModel().stream_response(
+                ModelInput(instructions="sys", messages=()),
+                asyncio.Event(),
+            )
+        ]
+        self.assertEqual(
+            sum(isinstance(e, AssistantStartEvent) for e in flaky_events), 1
+        )
+        self.assertEqual(
+            sum(isinstance(e, AssistantRetryEvent) for e in flaky_events), 1
+        )
+        self.assertIsInstance(flaky_events[-1], AssistantDoneEvent)
+
+        # 3) Exhausted retries propagate retry_attempts and status_code
+        class Always503Model(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(
+                    max_retries=2,
+                    backoff_jitter=lambda base: base,
+                    sleep_fn=zero_sleep,
+                )
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderErrorEvent(
+                    error_kind="server_error", status_code=503, retryable=True
+                )
+
+        exhausted = [
+            event
+            async for event in Always503Model().stream_response(
+                ModelInput(instructions="sys", messages=()),
+                asyncio.Event(),
+            )
+        ]
+        terminal = exhausted[-1]
+        assert isinstance(terminal, AssistantErrorEvent)
+        self.assertEqual(terminal.error_kind, "server_error")
+        self.assertEqual(terminal.status_code, 503)
+        self.assertEqual(terminal.retry_attempts, 2)
+
+    async def test_mid_stream_errors_do_not_retry_and_preserve_partial_content(
+        self,
+    ) -> None:
+        """验证首字/思考/工具调用发出后遭遇超时或网络异常绝不重试且保留部分内容。"""
+        sleeps: list[float] = []
+
+        async def zero_sleep(delay: float, _stop: asyncio.Event) -> None:
+            sleeps.append(delay)
+
+        class MidTextTimeoutModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(max_retries=2, sleep_fn=zero_sleep)
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="前半句")
+                yield ProviderErrorEvent(error_kind="timeout", retryable=True)
+
+        text_model = MidTextTimeoutModel()
+        events = [
+            event
+            async for event in text_model.stream_response(
+                ModelInput(instructions="sys", messages=()), asyncio.Event()
+            )
+        ]
+        self.assertEqual(text_model.calls, 1)
+        self.assertEqual(sleeps, [])
+        self.assertFalse(any(isinstance(e, AssistantRetryEvent) for e in events))
+        terminal = events[-1]
+        assert isinstance(terminal, AssistantErrorEvent)
+        self.assertEqual(terminal.error_kind, "timeout")
+        self.assertEqual(terminal.retry_attempts, 0)
+        self.assertEqual(terminal.error.content, (TextContent(text="前半句"),))
+
+        class MidThinkingNetworkModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(max_retries=2, sleep_fn=zero_sleep)
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderThinkingDeltaEvent(delta="思考中")
+                yield ProviderErrorEvent(error_kind="network_error", retryable=True)
+
+        thinking_model = MidThinkingNetworkModel()
+        thinking_events = [
+            event
+            async for event in thinking_model.stream_response(
+                ModelInput(instructions="sys", messages=()), asyncio.Event()
+            )
+        ]
+        self.assertEqual(thinking_model.calls, 1)
+        assert isinstance(thinking_events[-1], AssistantErrorEvent)
+        self.assertEqual(thinking_events[-1].error_kind, "network_error")
+        self.assertEqual(thinking_events[-1].retry_attempts, 0)
+
+        class MidToolCallErrorModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(max_retries=2, sleep_fn=zero_sleep)
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderToolCallEvent(
+                    tool_call=ToolCallContent(
+                        tool_call_id="tc1", name="get_local_time", arguments={}
+                    )
+                )
+                yield ProviderErrorEvent(error_kind="timeout", retryable=True)
+
+        tool_model = MidToolCallErrorModel()
+        tool_events = [
+            event
+            async for event in tool_model.stream_response(
+                ModelInput(instructions="sys", messages=()), asyncio.Event()
+            )
+        ]
+        self.assertEqual(tool_model.calls, 1)
+        assert isinstance(tool_events[-1], AssistantErrorEvent)
+        self.assertEqual(len(tool_events[-1].error.content), 1)
+
+    async def test_empty_terminal_classification_stop_during_backoff_and_max_retries_override(
+        self,
+    ) -> None:
+        """验证空响应分类（content_safety vs empty_response）、退避期立即取消以及 max_retries_override。"""
+
+        class EmptyTerminalModel(StreamingProvider):
+            def __init__(self, finish_reason: str) -> None:
+                super().__init__(max_retries=2)
+                self.finish_reason = finish_reason
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderResponseEndEvent(
+                    finish_reason=self.finish_reason, message=AssistantSnapshot()
+                )
+
+        for reason, expected_kind in (
+            ("content_filter", "content_safety"),
+            ("stop", "empty_response"),
+            ("length", "empty_response"),
+            ("tool_calls", "empty_response"),
+        ):
+            with self.subTest(finish_reason=reason):
+                m = EmptyTerminalModel(reason)
+                events = [
+                    e
+                    async for e in m.stream_response(
+                        ModelInput(instructions="sys", messages=()), asyncio.Event()
+                    )
+                ]
+                self.assertEqual(m.calls, 1)
+                terminal = events[-1]
+                assert isinstance(terminal, AssistantErrorEvent)
+                self.assertEqual(terminal.error_kind, expected_kind)
+                self.assertEqual(terminal.retry_attempts, 0)
+
+        # Immediate stop cancellation during real backoff sleep (10s Retry-After woken immediately)
+        stop = asyncio.Event()
+
+        class SlowBackoffModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(max_retries=2, backoff_jitter=lambda base: base)
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderErrorEvent(
+                    error_kind="rate_limit",
+                    status_code=429,
+                    retryable=True,
+                    retry_after_seconds=10.0,
+                )
+
+        backoff_model = SlowBackoffModel()
+        collected: list[object] = []
+
+        async def consume() -> None:
+            async for ev in backoff_model.stream_response(
+                ModelInput(instructions="sys", messages=()), stop
+            ):
+                collected.append(ev)
+                if isinstance(ev, AssistantRetryEvent):
+                    stop.set()
+
+        async with asyncio.timeout(1.5):
+            await consume()
+
+        self.assertEqual(backoff_model.calls, 1)
+        self.assertIsInstance(collected[-1], AssistantDoneEvent)
+        assert isinstance(collected[-1], AssistantDoneEvent)
+        self.assertEqual(collected[-1].reason, "interrupted")
+
+        # max_retries_override caps retries cleanly
+        async def zero_sleep(_delay: float, _stop: asyncio.Event) -> None:
+            return None
+
+        class CountingRetryModel(StreamingProvider):
+            def __init__(self, max_retries: int) -> None:
+                super().__init__(
+                    max_retries=max_retries,
+                    backoff_jitter=lambda base: base,
+                    sleep_fn=zero_sleep,
+                )
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                yield ProviderErrorEvent(error_kind="timeout", retryable=True)
+
+        for configured, override, expected_calls in (
+            (2, None, 3),
+            (2, 1, 2),
+            (2, 0, 1),
+            (1, 5, 2),
+        ):
+            with self.subTest(configured=configured, override=override):
+                counting_model = CountingRetryModel(configured)
+                events = [
+                    e
+                    async for e in counting_model.stream_response(
+                        ModelInput(
+                            instructions="sys",
+                            messages=(),
+                            max_retries_override=override,
+                        ),
+                        asyncio.Event(),
+                    )
+                ]
+                self.assertEqual(counting_model.calls, expected_calls)
+                assert isinstance(events[-1], AssistantErrorEvent)
+                self.assertEqual(events[-1].retry_attempts, expected_calls - 1)
+
+    def test_runtime_timeout_and_retry_env_parsing(self) -> None:
+        """验证共享模型环境变量解析、分段超时构造、非法输入拒绝与入口复用。"""
+        for module in (desktop_main, smoke):
+            self.assertIs(
+                getattr(module, "parse_model_timeout_seconds"),
+                parse_model_timeout_seconds,
+            )
+            self.assertIs(
+                getattr(module, "parse_model_max_retries"),
+                parse_model_max_retries,
+            )
+            self.assertIs(
+                getattr(module, "build_model_timeout"),
+                build_model_timeout,
+            )
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(parse_model_timeout_seconds(), 90.0)
+            self.assertEqual(parse_model_max_retries(), 2)
+
+        with patch.dict(
+            os.environ,
+            {
+                "VIRTUALMATE_MODEL_TIMEOUT_SECONDS": "10.5",
+                "VIRTUALMATE_MODEL_MAX_RETRIES": "5",
+            },
+            clear=True,
+        ):
+            timeout = build_model_timeout(parse_model_timeout_seconds())
+            self.assertEqual(timeout.connect, 10.5)
+            self.assertEqual(timeout.read, 10.5)
+            self.assertEqual(timeout.write, 30.0)
+            self.assertEqual(timeout.pool, 15.0)
+            self.assertEqual(parse_model_max_retries(), 5)
+
+        large_timeout = build_model_timeout(120.0)
+        self.assertEqual(large_timeout.connect, 15.0)
+        self.assertEqual(large_timeout.read, 120.0)
+
+        for bad_timeout in ("0", "-1", "abc", "nan", "inf"):
+            with patch.dict(
+                os.environ,
+                {"VIRTUALMATE_MODEL_TIMEOUT_SECONDS": bad_timeout},
+                clear=True,
+            ):
+                with self.assertRaises(ValueError):
+                    parse_model_timeout_seconds()
+
+        for bad_retries in ("-1", "6", "1.5", "abc"):
+            with patch.dict(
+                os.environ,
+                {"VIRTUALMATE_MODEL_MAX_RETRIES": bad_retries},
+                clear=True,
+            ):
+                with self.assertRaises(ValueError):
+                    parse_model_max_retries()

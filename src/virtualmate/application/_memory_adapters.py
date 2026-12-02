@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import sqlite3
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 
 from virtualmate.agent import (
     ConsolidationApplyResult,
@@ -20,6 +22,8 @@ from virtualmate.agent import (
     MemorySearchItem,
     MemoryStore,
     Tool,
+    ToolError,
+    TransientToolError,
 )
 from virtualmate.conversations import Conversations
 from virtualmate.messages import Message, UserMessage, message_text
@@ -68,6 +72,23 @@ def _merge_turn_tools(
     return (*base_tools, *extras)
 
 
+@contextmanager
+def _translate_sqlite_errors() -> Iterator[None]:
+    """将 SQLite 锁/忙异常转为可重试瞬时错误，其余数据库异常转为非瞬时 ToolError。"""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        message = str(exc).lower()
+        if "locked" in message or "busy" in message:
+            raise TransientToolError(
+                "本机数据库暂时繁忙，请稍后重试。",
+                side_effect_state="not_committed",
+            ) from exc
+        raise ToolError("本机记忆或历史数据读写失败，请稍后重试。") from exc
+    except sqlite3.Error as exc:
+        raise ToolError("本机记忆或历史数据读写失败，请稍后重试。") from exc
+
+
 class _RoleMemoryStoreAdapter(MemoryStore):
     """按当前角色、触发消息来源与本地日期闭包的 Agent 记忆存储适配器。"""
 
@@ -89,14 +110,14 @@ class _RoleMemoryStoreAdapter(MemoryStore):
 
     def list_active(self) -> tuple[Memory, ...]:
         """返回当前角色全部活跃记忆的 Agent 只读投影。"""
-        return tuple(
-            _to_agent_memory(item)
-            for item in self._memories.list_for_role(self._role_id, status="active")
-        )
+        with _translate_sqlite_errors():
+            items = self._memories.list_for_role(self._role_id, status="active")
+        return tuple(_to_agent_memory(item) for item in items)
 
     def active_count(self) -> int:
         """返回当前角色的活跃记忆条数。"""
-        return self._memories.maintenance_state(self._role_id).active_count
+        with _translate_sqlite_errors():
+            return self._memories.maintenance_state(self._role_id).active_count
 
     def save(
         self,
@@ -116,18 +137,19 @@ class _RoleMemoryStoreAdapter(MemoryStore):
             if source_entry_id is not None
             else self._default_source_entry_id
         )
-        result = self._memories.save_governed(
-            self._role_id,
-            text=text,
-            category=category,
-            keywords=keywords,
-            replaces_ids=replaces_ids,
-            pinned=pinned,
-            expires_at=expires_at,
-            ttl_days=ttl_days,
-            source_entry_id=effective_source,
-            today_local=self._today_local,
-        )
+        with _translate_sqlite_errors():
+            result = self._memories.save_governed(
+                self._role_id,
+                text=text,
+                category=category,
+                keywords=keywords,
+                replaces_ids=replaces_ids,
+                pinned=pinned,
+                expires_at=expires_at,
+                ttl_days=ttl_days,
+                source_entry_id=effective_source,
+                today_local=self._today_local,
+            )
         if self._on_mutated is not None:
             self._on_mutated()
         return MemorySaveResult(
@@ -139,7 +161,8 @@ class _RoleMemoryStoreAdapter(MemoryStore):
 
     def archive(self, memory_id: str) -> str:
         """将当前角色的指定活跃记忆移入已归档安全网并推送变更通知。"""
-        archived = self._memories.archive(self._role_id, memory_id)
+        with _translate_sqlite_errors():
+            archived = self._memories.archive(self._role_id, memory_id)
         if self._on_mutated is not None:
             self._on_mutated()
         return archived.id
@@ -153,13 +176,14 @@ class _RoleMemoryStoreAdapter(MemoryStore):
         limit: int = 5,
     ) -> tuple[MemorySearchItem, ...]:
         """检索或按分类浏览当前角色的记忆条目。"""
-        rows = self._memories.search_for_role(
-            self._role_id,
-            query,
-            category=category,
-            include_archived=include_archived,
-            limit=limit,
-        )
+        with _translate_sqlite_errors():
+            rows = self._memories.search_for_role(
+                self._role_id,
+                query,
+                category=category,
+                include_archived=include_archived,
+                limit=limit,
+            )
         return tuple(
             MemorySearchItem(
                 id=row.id,
@@ -198,11 +222,12 @@ class _RoleMemoryStoreAdapter(MemoryStore):
                 ConsolidationArchiveOp(memory_id=op.memory_id) for op in archives
             ),
         )
-        result = self._memories.apply_consolidation_plan(
-            self._role_id,
-            plan,
-            today_local=self._today_local,
-        )
+        with _translate_sqlite_errors():
+            result = self._memories.apply_consolidation_plan(
+                self._role_id,
+                plan,
+                today_local=self._today_local,
+            )
         if (
             not result.circuit_breaker_tripped
             and (result.created_count > 0 or result.archived_count > 0)
@@ -295,12 +320,13 @@ class _RoleHistoryReaderAdapter(HistoryReader):
         context_window: int = 1,
     ) -> tuple[HistorySearchItem, ...]:
         """检索当前角色完整历史消息及邻近上下文片段。"""
-        hits = self._conversations.search_history_for_role(
-            self._role_id,
-            query,
-            limit=limit,
-            context_window=context_window,
-        )
+        with _translate_sqlite_errors():
+            hits = self._conversations.search_history_for_role(
+                self._role_id,
+                query,
+                limit=limit,
+                context_window=context_window,
+            )
         return tuple(
             HistorySearchItem(
                 entry_id=hit.entry_id,

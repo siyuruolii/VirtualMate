@@ -1056,12 +1056,16 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
             # 2) Invalid JSON / provider error during flush does NOT block compaction or main reply
             for mode in ("invalid_json", "provider_error"):
                 with self.subTest(mode=mode):
+                    captured_overrides: list[tuple[str, int | None]] = []
 
                     class FlakyFlushModel(StreamingProvider):
                         async def _stream_provider_events(
                             self, request: ModelInput
                         ) -> AsyncGenerator[ProviderEvent]:
                             if "长期记忆提取器" in request.instructions:
+                                captured_overrides.append(
+                                    ("flush", request.max_retries_override)
+                                )
                                 if mode == "provider_error":
                                     yield ProviderErrorEvent(message="boom")
                                     return
@@ -1072,6 +1076,9 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
                                 )
                                 return
                             if "纪要整理者" in request.instructions:
+                                captured_overrides.append(
+                                    ("summary", request.max_retries_override)
+                                )
                                 yield ProviderResponseStartEvent(model="fixture")
                                 yield ProviderTextDeltaEvent(
                                     delta="### 关键事实与用户决策\n- 压缩正常完成"
@@ -1080,6 +1087,9 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
                                     finish_reason="stop", message=AssistantSnapshot()
                                 )
                                 return
+                            captured_overrides.append(
+                                ("main", request.max_retries_override)
+                            )
                             yield ProviderResponseStartEvent(model="fixture")
                             yield ProviderTextDeltaEvent(delta="主回复继续成功。")
                             yield ProviderResponseEndEvent(
@@ -1121,6 +1131,10 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
                         s for s in trace.spans if s.operation == "compaction"
                     )
                     self.assertEqual(comp_span.status, "ok")
+                    self.assertEqual(
+                        captured_overrides,
+                        [("flush", 1), ("summary", 1), ("main", None)],
+                    )
 
     async def test_overflow_skips_flush_and_consolidation_span_tracks_usage(
         self,

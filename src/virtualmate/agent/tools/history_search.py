@@ -127,6 +127,7 @@ def search_history_tool(history_reader: HistoryReader) -> Tool:
             requires_approval_always=False,
             content_trust="trusted",
             mutates_workspace=False,
+            idempotency="read_only",
         ),
         input_model=_SearchHistoryInput,
     )

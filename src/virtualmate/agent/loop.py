@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from typing import Literal
 from uuid import uuid4
 
 from virtualmate.adapters.provider import Model, ModelInput
@@ -27,6 +28,7 @@ from .events import (
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
+    ModelRetryEvent,
     RunStatus,
     ToolApprovalRequestedEvent,
     ToolApprovalResolvedEvent,
@@ -43,10 +45,12 @@ from .permission import (
     default_permission_policy,
     filter_permitted_tools,
 )
+from .permission.evaluator import should_trip_consecutive_failures
 from .provider_events import (
     AssistantDoneEvent,
     AssistantErrorEvent,
     AssistantMessageEvent,
+    AssistantRetryEvent,
     AssistantSnapshot,
     AssistantStartEvent,
     ProviderErrorKind,
@@ -64,15 +68,99 @@ from .tool_execution import (
 MAX_MODEL_REQUESTS = 8
 REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
 RUN_FAILURE = "本次运行失败，请重新查看聊天记录。"
+_LOOP_GUARD_WRAP_UP_TEXT = "工具循环已熔断，请直接根据已有结果生成最终回复。"
+_REPEAT_LOOP_GUARD_SKIPPED_TEXT = (
+    "工具循环已因连续重复调用被熔断，已跳过后续调用并进入收尾回复。"
+)
+_FAILURE_LOOP_GUARD_SKIPPED_TEXT = (
+    "连续多次工具调用失败，已暂停继续调用工具，请基于现有结果直接向用户说明情况。"
+)
+
+
+def _loop_guard_tool_result(call: ToolCallContent, text: str) -> ToolResultMessage:
+    """构造带 loop_guard 熔断元数据的错误工具结果消息。"""
+    return tool_result(
+        call,
+        ToolResult.from_text(
+            text,
+            is_error=True,
+            metadata={
+                "error_type": "denied",
+                "veto_code": "loop_guard",
+                "loop_guard_triggered": True,
+            },
+        ),
+    )
+
+
+def _extract_tool_error_type(result: ToolResultMessage) -> str | None:
+    """从工具终态消息元数据中提取受控错误分类（含命令取消映射）。"""
+    raw_error_type = result.metadata.get("error_type")
+    if isinstance(raw_error_type, str):
+        return raw_error_type
+    if result.is_error and result.metadata.get("termination") == "cancelled":
+        return "interrupted"
+    return None
 
 
 @dataclass(frozen=True)
 class _ModelRoundResult:
-    """单轮模型流结束后向主循环回传的状态、错误摘要与供应商错误分类。"""
+    """单轮模型流结束后向主循环回传的状态、错误摘要、供应商错误分类与状态码。"""
 
     status: RunStatus
     error: str | None
     error_kind: ProviderErrorKind | None = None
+    status_code: int | None = None
+
+
+def _format_model_error_message(
+    error_kind: ProviderErrorKind | None,
+    status_code: int | None,
+    retry_attempts: int,
+) -> str:
+    """将受控的供应商错误分类、状态码与重试次数映射为可操作的中文提示，不透传原始异常正文。"""
+    if error_kind == "config_error":
+        return "尚未配置模型 API 密钥或服务地址，请先检查环境配置后重试。"
+    if error_kind == "auth_error":
+        if status_code is not None:
+            return f"模型服务鉴权失败（HTTP {status_code}），请检查 API 密钥或访问权限后重试。"
+        return "模型服务鉴权失败，请检查 API 密钥或访问权限后重试。"
+    if error_kind == "content_safety":
+        return "请求或生成内容未通过模型服务安全审核，请调整表述后重试。"
+    if error_kind == "not_found":
+        if status_code is not None:
+            return f"请求的模型或服务地址不存在（HTTP {status_code}），请检查模型名称与服务地址配置。"
+        return "请求的模型或服务地址不存在，请检查模型名称与服务地址配置。"
+    if error_kind == "bad_request":
+        if status_code is not None:
+            return f"模型请求参数被服务端拒绝（HTTP {status_code}），请检查模型配置或输入后重试。"
+        return "模型请求参数被服务端拒绝，请检查模型配置或输入后重试。"
+    if error_kind == "context_overflow":
+        return "当前上下文已超出模型长度限制，请重试。"
+    if error_kind == "rate_limit":
+        if retry_attempts > 0:
+            return f"模型服务当前请求过于频繁（限流，已重试 {retry_attempts} 次），请稍后再试。"
+        return "模型服务当前请求过于频繁（限流），请稍后再试。"
+    if error_kind == "server_error":
+        details: list[str] = []
+        if status_code is not None:
+            details.append(f"HTTP {status_code}")
+        if retry_attempts > 0:
+            details.append(f"已重试 {retry_attempts} 次")
+        if details:
+            return f"模型服务暂时不可用（{'，'.join(details)}），请稍后重试。"
+        return "模型服务暂时不可用，请稍后重试。"
+    if error_kind == "timeout":
+        if retry_attempts > 0:
+            return f"等待模型响应超时（已重试 {retry_attempts} 次），请检查网络或稍后重试。"
+        return "等待模型响应超时，请稍后重试。"
+    if error_kind == "network_error":
+        if retry_attempts > 0:
+            return f"连接模型服务失败（已重试 {retry_attempts} 次），请检查网络连接或服务地址后重试。"
+        return "连接模型服务失败，请检查网络连接或服务地址后重试。"
+    if error_kind == "empty_response":
+        return "模型本次未返回任何有效内容，请重试。"
+    return "模型回复失败，请检查模型配置或稍后重试。"
 
 
 async def run_agent_loop(
@@ -166,7 +254,11 @@ async def run_agent_loop(
             assistant = None
             round_result: _ModelRoundResult | None = None
             async with aclosing(
-                _stream_message(model.stream_response(request, stop), run_id)
+                _stream_message(
+                    model.stream_response(request, stop),
+                    run_id,
+                    round_number=number,
+                )
             ) as stream:
                 async for event in stream:
                     if isinstance(event, _ModelRoundResult):
@@ -182,6 +274,7 @@ async def run_agent_loop(
             status = round_result.status
             error = round_result.error
             error_kind = round_result.error_kind
+            status_code = round_result.status_code
             calls = (
                 [
                     block
@@ -198,6 +291,7 @@ async def run_agent_loop(
                     status=status,
                     message=assistant,
                     error_kind=error_kind,
+                    status_code=status_code,
                 )
                 if (
                     status == "error"
@@ -243,7 +337,7 @@ async def run_agent_loop(
             history: list[Message] = [*request.messages, assistant]
             tool_results: list[ToolResultMessage] = []
             capped = number == MAX_MODEL_REQUESTS
-            finalize_turn_triggered = False
+            finalize_reason: Literal["repeat", "consecutive_failures"] | None = None
             for call in calls:
                 if stop.is_set() or status == "cancelled":
                     result = failed_tool_result(
@@ -254,34 +348,18 @@ async def run_agent_loop(
                         call, "模型未完成工具调用。", error_type="incomplete_call"
                     )
                 elif wrap_up_only:
-                    result = tool_result(
-                        call,
-                        ToolResult.from_text(
-                            "工具循环已熔断，请直接根据已有结果生成最终回复。",
-                            is_error=True,
-                            metadata={
-                                "error_type": "denied",
-                                "veto_code": "loop_guard",
-                                "loop_guard_triggered": True,
-                            },
-                        ),
-                    )
+                    result = _loop_guard_tool_result(call, _LOOP_GUARD_WRAP_UP_TEXT)
                 elif capped:
                     result = failed_tool_result(
                         call, REQUEST_LIMIT, error_type="request_limit"
                     )
-                elif finalize_turn_triggered:
-                    result = tool_result(
-                        call,
-                        ToolResult.from_text(
-                            "工具循环已因连续重复调用被熔断，已跳过后续调用并进入收尾回复。",
-                            is_error=True,
-                            metadata={
-                                "error_type": "denied",
-                                "veto_code": "loop_guard",
-                                "loop_guard_triggered": True,
-                            },
-                        ),
+                elif finalize_reason == "repeat":
+                    result = _loop_guard_tool_result(
+                        call, _REPEAT_LOOP_GUARD_SKIPPED_TEXT
+                    )
+                elif finalize_reason == "consecutive_failures":
+                    result = _loop_guard_tool_result(
+                        call, _FAILURE_LOOP_GUARD_SKIPPED_TEXT
                     )
                 else:
                     outcome: ToolCallOutcome | None = None
@@ -343,9 +421,16 @@ async def run_agent_loop(
                                     outcome = exec_step
                     assert outcome is not None
                     result = outcome.message
-                    security = outcome.security
+                    security = outcome.security.record_tool_outcome(
+                        is_error=result.is_error,
+                        error_type=_extract_tool_error_type(result),
+                    )
                     if outcome.finalize_turn:
-                        finalize_turn_triggered = True
+                        finalize_reason = "repeat"
+                    elif (
+                        should_trip_consecutive_failures(security) and not stop.is_set()
+                    ):
+                        finalize_reason = "consecutive_failures"
                     yield ToolExecutionEndEvent(
                         run_id=run_id,
                         tool_call_id=call.tool_call_id,
@@ -381,13 +466,14 @@ async def run_agent_loop(
                 message=assistant,
                 tool_results=tool_results,
                 error_kind=error_kind,
+                status_code=status_code,
             )
             if status != "ok":
                 yield finish(status, error)
                 return
             if compactor is not None:
                 compactor.on_round_succeeded()
-            if finalize_turn_triggered:
+            if finalize_reason is not None:
                 wrap_up_only = True
                 request = replace(request, messages=tuple(history), tools=())
             else:
@@ -399,12 +485,16 @@ async def run_agent_loop(
 async def _stream_message(
     source: AsyncGenerator[AssistantMessageEvent],
     run_id: str,
+    *,
+    round_number: int,
 ) -> AsyncGenerator[AgentEvent | _ModelRoundResult]:
-    """为助手流分配消息标识，并将供应商终态映射为消息和轮内状态。"""
+    """为助手流分配消息标识，转发模型重试事件，并将供应商终态映射为消息和轮内状态。"""
     message_id = uuid4().hex
     model_name = None
     terminal: AssistantSnapshot | None = None
     error_kind: ProviderErrorKind | None = None
+    status_code: int | None = None
+    retry_attempts = 0
     async with aclosing(source) as stream:
         async for event in stream:
             match event:
@@ -413,12 +503,35 @@ async def _stream_message(
                     yield MessageStartEvent(
                         run_id=run_id, message_id=message_id, message=message
                     )
+                case AssistantRetryEvent(
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    delay_seconds=delay_seconds,
+                    error_kind=retry_error_kind,
+                    status_code=retry_status_code,
+                ):
+                    yield ModelRetryEvent(
+                        run_id=run_id,
+                        round_number=round_number,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        delay_seconds=delay_seconds,
+                        error_kind=retry_error_kind,
+                        status_code=retry_status_code,
+                    )
                 case AssistantDoneEvent(message=message):
                     terminal = message
                     break
-                case AssistantErrorEvent(error=message, error_kind=kind):
+                case AssistantErrorEvent(
+                    error=message,
+                    error_kind=kind,
+                    status_code=code,
+                    retry_attempts=attempts,
+                ):
                     terminal = message
                     error_kind = kind
+                    status_code = code
+                    retry_attempts = attempts
                     break
                 case _:
                     yield MessageUpdateEvent(
@@ -434,16 +547,14 @@ async def _stream_message(
     if finish == "interrupted":
         status = "cancelled"
         error_kind = None
+        status_code = None
     elif finish is None or finish == "error":
         status = "error"
-        error = (
-            "当前上下文已超出模型长度限制，请重试。"
-            if error_kind == "context_overflow"
-            else "模型回复失败，请检查模型配置或稍后重试。"
-        )
+        error = _format_model_error_message(error_kind, status_code, retry_attempts)
     else:
         status = "ok"
         error_kind = None
+        status_code = None
 
     usage = terminal.usage if terminal is not None else None
     if terminal is not None:
@@ -457,4 +568,4 @@ async def _stream_message(
                 finish_reason=finish or "error",
             )
             yield MessageEndEvent(run_id=run_id, message_id=message_id, message=reply)
-    yield _ModelRoundResult(status, error, error_kind)
+    yield _ModelRoundResult(status, error, error_kind, status_code)

@@ -62,6 +62,7 @@ def write_tool(root: Path) -> Tool:
             requires_approval_always=False,
             content_trust="trusted",
             mutates_workspace=True,
+            idempotency="idempotent_write",
         ),
         workspace=root,
         input_model=_WriteInput,

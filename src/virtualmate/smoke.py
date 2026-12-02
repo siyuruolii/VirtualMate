@@ -9,7 +9,12 @@ from typing import TextIO
 
 from openai import AsyncOpenAI
 
-from virtualmate.adapters.openai_chat import OpenAIChatModel
+from virtualmate.adapters.openai_chat import (
+    OpenAIChatModel,
+    build_model_timeout,
+    parse_model_max_retries,
+    parse_model_timeout_seconds,
+)
 from virtualmate.agent import (
     AgentEndEvent,
     AgentEvent,
@@ -84,11 +89,16 @@ async def main() -> int:
         elif isinstance(event, AgentEndEvent) and event.status != "ok":
             terminal_error = event.error or "Harness run was interrupted."
 
-    async with AsyncOpenAI(base_url=args.base_url, timeout=30, max_retries=0) as client:
+    read_timeout = parse_model_timeout_seconds()
+    max_retries = parse_model_max_retries()
+    timeout = build_model_timeout(read_timeout)
+    async with AsyncOpenAI(
+        base_url=args.base_url, timeout=timeout, max_retries=0
+    ) as client:
         trace = await run_observed_turn(
             RoleProfile(name="小岚", soul=SOUL),
             MESSAGES,
-            model=OpenAIChatModel(client, args.model),
+            model=OpenAIChatModel(client, args.model, max_retries=max_retries),
             capture=TraceCaptureConfig(capture_content=args.capture_content),
             on_event=handle_event,
         )

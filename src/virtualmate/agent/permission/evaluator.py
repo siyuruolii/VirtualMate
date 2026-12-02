@@ -31,6 +31,7 @@ from .shell_guard import check_shell_command
 WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
     {"read", "write", "edit", "delete_file", "find_files", "search_files"}
 )
+MAX_CONSECUTIVE_TOOL_FAILURES = 4
 _WORKSPACE_REQUIRED_DOMAINS: frozenset[str] = frozenset(
     {"workspace_read", "workspace_write", "host_command"}
 )
@@ -398,6 +399,11 @@ def evaluate_decision(
         ),
         next_security,
     )
+
+
+def should_trip_consecutive_failures(security: RunSecurityState) -> bool:
+    """判断单次运行内的连续工具失败次数是否达到熔断阈值。"""
+    return security.consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES
 
 
 def default_permission_policy(

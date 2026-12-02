@@ -192,6 +192,7 @@ class ConsolidationOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(model.requests), 3)
         for req in model.requests:
             self.assertEqual(req.tools, ())
+            self.assertIsNone(req.max_retries_override)
             self.assertIn("当前本地日期：2026-11-28", req.instructions)
             self.assertIn("碎片合并", req.instructions)
             self.assertIn("跨区冲突消解", req.instructions)

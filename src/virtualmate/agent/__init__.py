@@ -36,6 +36,7 @@ from .events import CompactionStartEvent as CompactionStartEvent
 from .events import MessageEndEvent as MessageEndEvent
 from .events import MessageStartEvent as MessageStartEvent
 from .events import MessageUpdateEvent as MessageUpdateEvent
+from .events import ModelRetryEvent as ModelRetryEvent
 from .events import RunStatus as RunStatus
 from .events import ToolApprovalRequestedEvent as ToolApprovalRequestedEvent
 from .events import ToolApprovalResolvedEvent as ToolApprovalResolvedEvent
@@ -108,14 +109,19 @@ from .permission import default_permission_policy as default_permission_policy
 from .permission import extract_user_urls as extract_user_urls
 from .permission import filter_permitted_tools as filter_permitted_tools
 from .permission import normalize_url as normalize_url
+from .provider_events import AssistantRetryEvent as AssistantRetryEvent
 from .provider_events import ProviderErrorKind as ProviderErrorKind
 from .tool import CapabilityDomain as CapabilityDomain
 from .tool import ContentTrust as ContentTrust
 from .tool import RiskLevel as RiskLevel
+from .tool import SideEffectState as SideEffectState
 from .tool import StopSignal as StopSignal
 from .tool import Tool as Tool
+from .tool import ToolError as ToolError
+from .tool import ToolIdempotency as ToolIdempotency
 from .tool import ToolMetadata as ToolMetadata
 from .tool import ToolSource as ToolSource
+from .tool import TransientToolError as TransientToolError
 from .tools import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
 from .tools import COMMAND_TOOL_NAME as COMMAND_TOOL_NAME
 from .tools import DELETE_FILE_TOOL as DELETE_FILE_TOOL

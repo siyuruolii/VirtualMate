@@ -31,7 +31,9 @@ from virtualmate.agent import (
     Memory,
     MemoryUpdateItem,
     MessageEndEvent,
+    ModelRetryEvent,
     PersistenceRecorded,
+    ProviderErrorKind,
     RoleProfile,
     RunTrace,
     Tool,
@@ -40,6 +42,7 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     TraceObserver,
     TraceSpan,
+    TurnEndEvent,
     build_instructions,
     format_memory_update_section,
     local_time_tool,
@@ -1545,3 +1548,199 @@ class CompactionRefreshHarnessTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(cancelled_trace.status, "cancelled")
         self.assertEqual(refresh_calls, 0)
+
+    async def test_model_retry_event_error_mapping_and_zero_content_trace_attributes(
+        self,
+    ) -> None:
+        """验证运行循环转发 ModelRetryEvent、映射 12 类中文报错且轨迹仅记录受控重试与错误属性。"""
+
+        async def zero_sleep(_delay: float, _stop: asyncio.Event) -> None:
+            return None
+
+        # 1) Retried twice (429 -> 529) then succeeded -> ModelRetryEvent + chat span retry_count/last_retry_error_kind
+        class RecoverAfterTwoRetriesModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__(
+                    max_retries=2,
+                    backoff_jitter=lambda base: base,
+                    sleep_fn=zero_sleep,
+                )
+                self.calls = 0
+                self.requests: list[ModelInput] = []
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                self.requests.append(request)
+                if self.calls == 1:
+                    yield ProviderErrorEvent(
+                        error_kind="rate_limit",
+                        status_code=429,
+                        retryable=True,
+                        message="sk-secret-do-not-leak",
+                    )
+                    return
+                if self.calls == 2:
+                    yield ProviderErrorEvent(
+                        error_kind="server_error",
+                        status_code=529,
+                        retryable=True,
+                        message="C:\\Users\\secret\\path",
+                    )
+                    return
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="重试后回复成功。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        retry_events: list[AgentEvent] = []
+        recover_model = RecoverAfterTwoRetriesModel()
+        recover_trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (UserMessage(message_id="u1", content=(TextContent(text="你好"),)),),
+            model=recover_model,
+            on_event=retry_events.append,
+        )
+        self.assertIsNone(recover_model.requests[0].max_retries_override)
+        self.assertEqual(recover_trace.status, "ok")
+        model_retries = [e for e in retry_events if isinstance(e, ModelRetryEvent)]
+        self.assertEqual(len(model_retries), 2)
+        self.assertEqual(
+            [
+                (r.round_number, r.attempt, r.max_attempts, r.error_kind, r.status_code)
+                for r in model_retries
+            ],
+            [(1, 1, 2, "rate_limit", 429), (1, 2, 2, "server_error", 529)],
+        )
+        chat_span = next(s for s in recover_trace.spans if s.operation == "chat")
+        self.assertEqual(chat_span.attributes["retry_count"], 2)
+        self.assertEqual(chat_span.attributes["last_retry_error_kind"], "server_error")
+        self.assertNotIn("provider_error_kind", chat_span.attributes)
+        self.assertNotIn("http_status", chat_span.attributes)
+        serialized_recover = recover_trace.model_dump_json()
+        self.assertNotIn("sk-secret-do-not-leak", serialized_recover)
+        self.assertNotIn("C:\\\\Users\\\\secret\\\\path", serialized_recover)
+
+        # 2) All 12 ProviderErrorKind values map to clear Chinese messages with zero vendor secret leakage
+        error_scenarios: tuple[
+            tuple[ProviderErrorKind, int | None, int, str, str], ...
+        ] = (
+            ("config_error", None, 0, "尚未配置模型 API 密钥", "model_error"),
+            ("auth_error", 401, 0, "鉴权失败（HTTP 401）", "model_error"),
+            ("content_safety", 400, 0, "安全审核", "model_error"),
+            ("not_found", 404, 0, "不存在（HTTP 404）", "model_error"),
+            ("bad_request", 422, 0, "请求参数被服务端拒绝（HTTP 422）", "model_error"),
+            ("context_overflow", 400, 0, "超出模型长度限制", "context_overflow"),
+            ("rate_limit", 429, 2, "已重试 2 次", "model_error"),
+            ("server_error", 529, 2, "HTTP 529", "model_error"),
+            ("timeout", None, 2, "响应超时（已重试 2 次）", "model_error"),
+            (
+                "network_error",
+                None,
+                2,
+                "连接模型服务失败（已重试 2 次）",
+                "model_error",
+            ),
+            ("empty_response", None, 0, "未返回任何有效内容", "model_error"),
+            ("provider_error", None, 0, "模型回复失败", "model_error"),
+        )
+        for (
+            kind,
+            status_code,
+            expected_retries,
+            expected_substr,
+            expected_trace_err,
+        ) in error_scenarios:
+            with self.subTest(error_kind=kind):
+                secret_token = "sk-live-secret-vendor-body-99999"
+
+                class FailingKindModel(StreamingProvider):
+                    def __init__(
+                        self, err_kind: ProviderErrorKind, code: int | None
+                    ) -> None:
+                        super().__init__(
+                            max_retries=2,
+                            backoff_jitter=lambda base: base,
+                            sleep_fn=zero_sleep,
+                        )
+                        self._kind = err_kind
+                        self._code = code
+
+                    async def _stream_provider_events(
+                        self, request: ModelInput
+                    ) -> AsyncGenerator[ProviderEvent]:
+                        yield ProviderErrorEvent(
+                            error_kind=self._kind,
+                            status_code=self._code,
+                            retryable=self._kind
+                            in (
+                                "rate_limit",
+                                "server_error",
+                                "timeout",
+                                "network_error",
+                            ),
+                            message=secret_token,
+                        )
+
+                seen_events: list[AgentEvent] = []
+                err_trace = await run_observed_turn(
+                    RoleProfile(name="小岚", soul="温和"),
+                    (UserMessage(message_id="u1", content=(TextContent(text="hi"),)),),
+                    model=FailingKindModel(kind, status_code),
+                    on_event=seen_events.append,
+                )
+                end_event = seen_events[-1]
+                assert isinstance(end_event, AgentEndEvent)
+                self.assertEqual(end_event.status, "error")
+                assert end_event.error is not None
+                self.assertIn(expected_substr, end_event.error)
+                self.assertNotIn(secret_token, end_event.error)
+
+                turn_end = next(e for e in seen_events if isinstance(e, TurnEndEvent))
+                self.assertEqual(turn_end.error_kind, kind)
+                self.assertEqual(turn_end.status_code, status_code)
+
+                self.assertFalse(err_trace.content_captured)
+                self.assertNotIn(secret_token, err_trace.model_dump_json())
+                err_chat_span = next(
+                    s for s in err_trace.spans if s.operation == "chat"
+                )
+                self.assertEqual(err_chat_span.error_type, expected_trace_err)
+                self.assertEqual(
+                    err_chat_span.attributes["retry_count"], expected_retries
+                )
+                self.assertEqual(err_chat_span.attributes["provider_error_kind"], kind)
+                if status_code is not None:
+                    self.assertEqual(
+                        err_chat_span.attributes["http_status"], status_code
+                    )
+                else:
+                    self.assertNotIn("http_status", err_chat_span.attributes)
+                if expected_retries > 0:
+                    self.assertEqual(
+                        err_chat_span.attributes["last_retry_error_kind"], kind
+                    )
+                else:
+                    self.assertNotIn("last_retry_error_kind", err_chat_span.attributes)
+
+        # 3) Mid-stream timeout after partial content records provider_error_kind on closed chat span
+        class MidStreamTimeoutModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="半截回复")
+                yield ProviderErrorEvent(error_kind="timeout", retryable=True)
+
+        mid_trace = await run_observed_turn(
+            RoleProfile(name="小岚", soul="温和"),
+            (UserMessage(message_id="u1", content=(TextContent(text="hi"),)),),
+            model=MidStreamTimeoutModel(),
+        )
+        mid_chat_span = next(s for s in mid_trace.spans if s.operation == "chat")
+        self.assertEqual(mid_chat_span.error_type, "model_error")
+        self.assertEqual(mid_chat_span.attributes["retry_count"], 0)
+        self.assertEqual(mid_chat_span.attributes["provider_error_kind"], "timeout")
+        self.assertNotIn("http_status", mid_chat_span.attributes)

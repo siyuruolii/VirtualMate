@@ -39,7 +39,9 @@ class _ReadInput(PathInput):
 
 def _read(root: Path, request: _ReadInput) -> ToolResult:
     """返回限制行数及 UTF-8 字节数的片段，标出可继续读取的行。"""
-    lines = read_text(target(root, request.path)).splitlines(keepends=True)
+    lines = read_text(target(root, request.path), rel_path=request.path).splitlines(
+        keepends=True
+    )
     if not lines:
         return ToolResult.from_text(
             "文件为空。", metadata={"path": request.path, "next_offset": None}
@@ -102,6 +104,7 @@ def read_tool(root: Path) -> Tool:
             requires_approval_always=False,
             content_trust="workspace",
             mutates_workspace=False,
+            idempotency="read_only",
         ),
         workspace=root,
         input_model=_ReadInput,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ApprovalDecision, ApprovalDetails, Content, Role } from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
-import type { ChatState } from "./state";
+import type { ActiveRun, ChatState, RetryStatus } from "./state";
 
 const DISPLAY_FIELD_LABELS: Record<string, string> = {
   command: "原始命令",
@@ -10,6 +10,46 @@ const DISPLAY_FIELD_LABELS: Record<string, string> = {
   path: "目标路径",
   url: "目标 URL",
 };
+
+function formatRetryStatus({
+  attempt,
+  maxAttempts,
+  errorKind,
+}: RetryStatus): string {
+  let prefix: string;
+  switch (errorKind) {
+    case "rate_limit":
+      prefix = "模型请求受限，正在重试";
+      break;
+    case "timeout":
+      prefix = "模型响应超时，正在重试";
+      break;
+    case "network_error":
+      prefix = "网络连接异常，正在重试";
+      break;
+    default:
+      prefix = "模型服务暂时异常，正在重试";
+      break;
+  }
+  return `${prefix}（第 ${attempt}/${maxAttempts} 次）…`;
+}
+
+function formatRunStatus(
+  run: ActiveRun,
+  pendingApproval?: ApprovalDetails,
+): string {
+  if (run.stopping) return "正在停止…";
+  if (pendingApproval) return "等待人工审批…";
+  if (run.retryStatus) return formatRetryStatus(run.retryStatus);
+  if (run.compacting) return "正在整理早期对话…";
+  if (run.toolCallId) {
+    return (
+      run.toolProgress?.map((block) => block.text).join("") ||
+      (run.toolIntent ? `正在执行：${run.toolIntent}…` : "正在调用工具…")
+    );
+  }
+  return "正在回复…";
+}
 
 function ContentBlocks({
   blocks,
@@ -252,18 +292,7 @@ export function ChatPanel({
         )}
         {run && (
           <p className="thinking" role="status">
-            {run.stopping
-              ? "正在停止…"
-              : pendingApproval
-                ? "等待人工审批…"
-                : run.compacting
-                  ? "正在整理早期对话…"
-                  : run.toolCallId
-                    ? run.toolProgress?.map((block) => block.text).join("") ||
-                      (run.toolIntent
-                        ? `正在执行：${run.toolIntent}…`
-                        : "正在调用工具…")
-                    : "正在回复…"}
+            {formatRunStatus(run, pendingApproval)}
           </p>
         )}
         <div ref={end} />

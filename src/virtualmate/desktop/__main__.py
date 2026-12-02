@@ -13,7 +13,12 @@ from typing import Literal, assert_never
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
-from virtualmate.adapters.openai_chat import OpenAIChatModel
+from virtualmate.adapters.openai_chat import (
+    OpenAIChatModel,
+    build_model_timeout,
+    parse_model_max_retries,
+    parse_model_timeout_seconds,
+)
 from virtualmate.agent import (
     CompactionPolicy,
     Model,
@@ -470,20 +475,22 @@ async def run(data_dir: Path) -> None:
             model_name = "fixture"
         else:
             model_name = os.environ.get("OPENAI_MODEL", "deepseek-flash")
+            read_timeout = parse_model_timeout_seconds()
+            max_retries = parse_model_max_retries()
             client = (
                 await stack.enter_async_context(
                     AsyncOpenAI(
                         base_url=os.environ.get(
                             "OPENAI_BASE_URL", "https://api.deepseek.com"
                         ),
-                        timeout=30,
+                        timeout=build_model_timeout(read_timeout),
                         max_retries=0,
                     )
                 )
                 if os.environ.get("OPENAI_API_KEY")
                 else None
             )
-            model = OpenAIChatModel(client, model_name)
+            model = OpenAIChatModel(client, model_name, max_retries=max_retries)
         project_root = os.environ.get("VIRTUALMATE_PROJECT_ROOT")
         await serve(
             data_dir,

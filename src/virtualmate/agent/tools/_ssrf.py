@@ -4,16 +4,19 @@ import asyncio
 import gzip
 import http.client
 import ipaddress
+import math
 import socket
 import ssl
 import threading
 import zlib
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 from ..permission.path_guard import check_url_ssrf_precheck
-from ..tool import INTERRUPTED, StopSignal, ToolError
+from ..tool import INTERRUPTED, StopSignal, ToolError, TransientToolError
 
 MAX_REDIRECT_HOPS = 5
 FETCH_TIMEOUT_SECONDS = 15.0
@@ -24,6 +27,7 @@ DEFAULT_ACCEPT_HEADER = (
 _USER_AGENT = "VirtualMate/1.0 (+https://github.com/siyuruolii/VirtualMate)"
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _READ_CHUNK_BYTES = 64 * 1024
 
 
@@ -314,6 +318,69 @@ def _read_bounded_body(
     return payload
 
 
+def _parse_retry_after(raw: str | None) -> float | None:
+    """解析 HTTP Retry-After 响应头（秒数或 HTTP-date），无效时返回 None。"""
+    if raw is None:
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    try:
+        seconds = float(trimmed)
+    except ValueError:
+        seconds = math.nan
+    if math.isfinite(seconds):
+        return max(0.0, seconds)
+    try:
+        parsed = parsedate_to_datetime(trimmed)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    delta = (parsed - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(delta):
+        return None
+    return max(0.0, delta)
+
+
+def _translate_http_io_error(
+    error: BaseException,
+    abort_handle: _AbortHandle,
+    timeout_seconds: float,
+    *,
+    phase: str,
+) -> ToolError:
+    """将 HTTP 请求或正文读取阶段的底层网络异常归类为可重试瞬时错误或不可重试错误。"""
+    if abort_handle.aborted:
+        return ToolError(INTERRUPTED)
+    if isinstance(error, TimeoutError):
+        return TransientToolError(
+            f"网页抓取超时（超过 {timeout_seconds:g} 秒）。",
+            side_effect_state="not_committed",
+        )
+    if isinstance(error, ssl.SSLError):
+        return ToolError(f"TLS 证书或握手校验失败：{error}")
+    if isinstance(
+        error,
+        (
+            http.client.RemoteDisconnected,
+            http.client.IncompleteRead,
+            ConnectionResetError,
+            BrokenPipeError,
+        ),
+    ):
+        return TransientToolError(
+            f"{phase}中断：{error}",
+            side_effect_state="not_committed",
+        )
+    if isinstance(error, OSError):
+        return TransientToolError(
+            f"{phase}失败：{error}",
+            side_effect_state="not_committed",
+        )
+    return ToolError(f"HTTP 协议解析失败：{error}")
+
+
 def _open_pinned_connection(
     scheme: str,
     host: str,
@@ -323,7 +390,7 @@ def _open_pinned_connection(
     abort_handle: _AbortHandle,
     timeout: float,
 ) -> http.client.HTTPConnection:
-    """依次尝试已校验公网 IP 建立连接，失败时抛出明确的 ToolError。"""
+    """依次尝试已校验公网 IP 建立连接，失败时抛出 ToolError 或 TransientToolError。"""
     last_error: OSError | None = None
     for addr in addresses:
         if abort_handle.aborted:
@@ -340,11 +407,18 @@ def _open_pinned_connection(
             return conn
         except ssl.SSLError as error:
             conn.close()
+            if abort_handle.aborted:
+                raise ToolError(INTERRUPTED) from error
             raise ToolError(f"TLS 证书或握手校验失败：{error}") from error
         except OSError as error:
             conn.close()
             last_error = error
-    raise ToolError(f"无法连接到目标服务器 {host}：{last_error}")
+    if abort_handle.aborted:
+        raise ToolError(INTERRUPTED)
+    raise TransientToolError(
+        f"无法连接到目标服务器 {host}：{last_error}",
+        side_effect_state="not_committed",
+    ) from last_error
 
 
 def _fetch_sync(
@@ -377,11 +451,15 @@ def _fetch_sync(
 
         remaining = deadline - monotonic()
         if remaining <= 0:
-            raise ToolError(f"网页抓取超时（超过 {timeout_seconds:g} 秒）。")
+            raise TransientToolError(
+                f"网页抓取超时（超过 {timeout_seconds:g} 秒）。",
+                side_effect_state="not_committed",
+            )
 
         conn = _open_pinned_connection(
             parsed.scheme, host, port, addresses, resolved_ssl, abort_handle, remaining
         )
+        response: http.client.HTTPResponse | None = None
         try:
             target = parsed.path or "/"
             if parsed.query:
@@ -395,16 +473,10 @@ def _fetch_sync(
             try:
                 conn.request("GET", target, headers=headers)
                 response = conn.getresponse()
-            except TimeoutError as error:
-                raise ToolError(
-                    f"网页抓取超时（超过 {timeout_seconds:g} 秒）。"
+            except (TimeoutError, OSError, http.client.HTTPException) as error:
+                raise _translate_http_io_error(
+                    error, abort_handle, timeout_seconds, phase="网页请求"
                 ) from error
-            except OSError as error:
-                if abort_handle.aborted:
-                    raise ToolError(INTERRUPTED) from error
-                raise ToolError(f"网页请求失败：{error}") from error
-            except http.client.HTTPException as error:
-                raise ToolError(f"HTTP 协议解析失败：{error}") from error
 
             status = response.status
             if status in _REDIRECT_STATUSES:
@@ -426,6 +498,14 @@ def _fetch_sync(
                 current_url = next_norm
                 continue
 
+            if status in _TRANSIENT_HTTP_STATUSES:
+                retry_after = _parse_retry_after(response.getheader("Retry-After"))
+                raise TransientToolError(
+                    f"网页请求遇到瞬时状态码 {status}。",
+                    side_effect_state="not_committed",
+                    retry_after=retry_after,
+                )
+
             if status >= 400:
                 raise ToolError(f"网页请求失败，HTTP 状态码 {status}。")
 
@@ -440,7 +520,14 @@ def _fetch_sync(
                     f"不支持的响应内容类型：{media_type}，仅允许 text/*、application/json 或 application/xml。"
                 )
 
-            body_bytes = _read_bounded_body(response, abort_handle)
+            try:
+                body_bytes = _read_bounded_body(response, abort_handle)
+            except ToolError:
+                raise
+            except (TimeoutError, OSError, http.client.HTTPException) as error:
+                raise _translate_http_io_error(
+                    error, abort_handle, timeout_seconds, phase="网页正文读取"
+                ) from error
             charset = response.headers.get_content_charset() or "utf-8"
             try:
                 text = body_bytes.decode(charset, errors="replace")
@@ -453,6 +540,8 @@ def _fetch_sync(
                 text=text,
             )
         finally:
+            if response is not None:
+                response.close()
             if conn.sock is not None:
                 abort_handle.clear_socket(conn.sock)
             conn.close()
