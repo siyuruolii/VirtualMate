@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from typing import Literal
 from uuid import uuid4
 
 from virtualmate.adapters.provider import Model, ModelInput
@@ -44,6 +45,7 @@ from .permission import (
     default_permission_policy,
     filter_permitted_tools,
 )
+from .permission.evaluator import should_trip_consecutive_failures
 from .provider_events import (
     AssistantDoneEvent,
     AssistantErrorEvent,
@@ -66,6 +68,39 @@ from .tool_execution import (
 MAX_MODEL_REQUESTS = 8
 REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
 RUN_FAILURE = "本次运行失败，请重新查看聊天记录。"
+_LOOP_GUARD_WRAP_UP_TEXT = "工具循环已熔断，请直接根据已有结果生成最终回复。"
+_REPEAT_LOOP_GUARD_SKIPPED_TEXT = (
+    "工具循环已因连续重复调用被熔断，已跳过后续调用并进入收尾回复。"
+)
+_FAILURE_LOOP_GUARD_SKIPPED_TEXT = (
+    "连续多次工具调用失败，已暂停继续调用工具，请基于现有结果直接向用户说明情况。"
+)
+
+
+def _loop_guard_tool_result(call: ToolCallContent, text: str) -> ToolResultMessage:
+    """构造带 loop_guard 熔断元数据的错误工具结果消息。"""
+    return tool_result(
+        call,
+        ToolResult.from_text(
+            text,
+            is_error=True,
+            metadata={
+                "error_type": "denied",
+                "veto_code": "loop_guard",
+                "loop_guard_triggered": True,
+            },
+        ),
+    )
+
+
+def _extract_tool_error_type(result: ToolResultMessage) -> str | None:
+    """从工具终态消息元数据中提取受控错误分类（含命令取消映射）。"""
+    raw_error_type = result.metadata.get("error_type")
+    if isinstance(raw_error_type, str):
+        return raw_error_type
+    if result.is_error and result.metadata.get("termination") == "cancelled":
+        return "interrupted"
+    return None
 
 
 @dataclass(frozen=True)
@@ -302,7 +337,7 @@ async def run_agent_loop(
             history: list[Message] = [*request.messages, assistant]
             tool_results: list[ToolResultMessage] = []
             capped = number == MAX_MODEL_REQUESTS
-            finalize_turn_triggered = False
+            finalize_reason: Literal["repeat", "consecutive_failures"] | None = None
             for call in calls:
                 if stop.is_set() or status == "cancelled":
                     result = failed_tool_result(
@@ -313,34 +348,18 @@ async def run_agent_loop(
                         call, "模型未完成工具调用。", error_type="incomplete_call"
                     )
                 elif wrap_up_only:
-                    result = tool_result(
-                        call,
-                        ToolResult.from_text(
-                            "工具循环已熔断，请直接根据已有结果生成最终回复。",
-                            is_error=True,
-                            metadata={
-                                "error_type": "denied",
-                                "veto_code": "loop_guard",
-                                "loop_guard_triggered": True,
-                            },
-                        ),
-                    )
+                    result = _loop_guard_tool_result(call, _LOOP_GUARD_WRAP_UP_TEXT)
                 elif capped:
                     result = failed_tool_result(
                         call, REQUEST_LIMIT, error_type="request_limit"
                     )
-                elif finalize_turn_triggered:
-                    result = tool_result(
-                        call,
-                        ToolResult.from_text(
-                            "工具循环已因连续重复调用被熔断，已跳过后续调用并进入收尾回复。",
-                            is_error=True,
-                            metadata={
-                                "error_type": "denied",
-                                "veto_code": "loop_guard",
-                                "loop_guard_triggered": True,
-                            },
-                        ),
+                elif finalize_reason == "repeat":
+                    result = _loop_guard_tool_result(
+                        call, _REPEAT_LOOP_GUARD_SKIPPED_TEXT
+                    )
+                elif finalize_reason == "consecutive_failures":
+                    result = _loop_guard_tool_result(
+                        call, _FAILURE_LOOP_GUARD_SKIPPED_TEXT
                     )
                 else:
                     outcome: ToolCallOutcome | None = None
@@ -402,9 +421,16 @@ async def run_agent_loop(
                                     outcome = exec_step
                     assert outcome is not None
                     result = outcome.message
-                    security = outcome.security
+                    security = outcome.security.record_tool_outcome(
+                        is_error=result.is_error,
+                        error_type=_extract_tool_error_type(result),
+                    )
                     if outcome.finalize_turn:
-                        finalize_turn_triggered = True
+                        finalize_reason = "repeat"
+                    elif (
+                        should_trip_consecutive_failures(security) and not stop.is_set()
+                    ):
+                        finalize_reason = "consecutive_failures"
                     yield ToolExecutionEndEvent(
                         run_id=run_id,
                         tool_call_id=call.tool_call_id,
@@ -447,7 +473,7 @@ async def run_agent_loop(
                 return
             if compactor is not None:
                 compactor.on_round_succeeded()
-            if finalize_turn_triggered:
+            if finalize_reason is not None:
                 wrap_up_only = True
                 request = replace(request, messages=tuple(history), tools=())
             else:

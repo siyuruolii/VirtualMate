@@ -12,6 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from pydantic import JsonValue
+
 from virtualmate.agent import (
     AgentEndEvent,
     AgentToolResult,
@@ -1343,6 +1345,7 @@ class TracesStoreTest(unittest.TestCase):
         self.assertIs(exec_span.attributes["secrets_scrubbed"], True)
         self.assertIs(exec_span.attributes["loop_guard_triggered"], False)
         self.assertEqual(exec_span.attributes["veto_code"], "sensitive_path")
+        self.assertNotIn("retry_count", exec_span.attributes)
 
         with TemporaryDirectory() as directory:
             db_path = Path(directory) / "traces.sqlite3"
@@ -1358,6 +1361,59 @@ class TracesStoreTest(unittest.TestCase):
                 self.assertEqual(loaded, trace)
             finally:
                 close_traces(conn)
+
+    def test_execute_tool_span_records_positive_int_retry_count_only(self) -> None:
+        """验证 execute_tool 跨度仅记录正整数 retry_count（排除 bool/0），且维持零正文不变量。"""
+        run_id = "e" * 32
+        secret_arg = "SECRET_ARG_VALUE"
+        secret_out = "SECRET_OUTPUT_VALUE"
+        observer = TraceObserver(run_id, role_id="role-1", trigger="send")
+        observer.on_event(TurnStartEvent(run_id=run_id, round_number=1))
+        detail_cases: tuple[dict[str, JsonValue], ...] = (
+            {"retry_count": 2, "content_trust": "trusted"},
+            {"retry_count": 0, "content_trust": "trusted"},
+            {"retry_count": True, "content_trust": "trusted"},
+        )
+        for idx, details in enumerate(detail_cases, start=1):
+            tc_id = f"tc-retry-{idx}"
+            observer.on_event(
+                ToolExecutionStartEvent(
+                    run_id=run_id,
+                    tool_call_id=tc_id,
+                    tool_name="read",
+                    args={"path": secret_arg},
+                )
+            )
+            observer.on_event(
+                ToolExecutionEndEvent(
+                    run_id=run_id,
+                    tool_call_id=tc_id,
+                    tool_name="read",
+                    result=AgentToolResult(
+                        content=(TextContent(text=secret_out),),
+                        details=details,
+                    ),
+                    is_error=False,
+                )
+            )
+        observer.on_event(
+            TurnEndEvent(run_id=run_id, round_number=1, status="ok", tool_results=[])
+        )
+        observer.on_event(AgentEndEvent(run_id=run_id, messages=[], status="ok"))
+        trace = observer.finalize("ok")
+
+        self.assertFalse(trace.content_captured)
+        serialized = trace.model_dump_json()
+        self.assertNotIn(secret_arg, serialized)
+        self.assertNotIn(secret_out, serialized)
+
+        exec_spans = [s for s in trace.spans if s.operation == "execute_tool"]
+        self.assertEqual(len(exec_spans), 3)
+        self.assertEqual(exec_spans[0].attributes.get("retry_count"), 2)
+        self.assertNotIn("retry_count", exec_spans[1].attributes)
+        self.assertNotIn("retry_count", exec_spans[2].attributes)
+        for span in exec_spans:
+            self.assertIsNone(span.payload)
 
 
 if __name__ == "__main__":

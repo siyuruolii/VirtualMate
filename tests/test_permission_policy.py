@@ -31,6 +31,10 @@ from virtualmate.agent.permission import (
     extract_user_urls,
     normalize_url,
 )
+from virtualmate.agent.permission.evaluator import (
+    MAX_CONSECUTIVE_TOOL_FAILURES,
+    should_trip_consecutive_failures,
+)
 from virtualmate.agent.tool import with_intent_schema
 from virtualmate.agent.tools import (
     delete_file_tool,
@@ -807,3 +811,32 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertEqual(policy.workspace_root, ws)
             self.assertIn("workspace_read", policy.enabled_domains)
             self.assertIn("workspace_write", policy.enabled_domains)
+
+    def test_record_tool_outcome_tracks_consecutive_failures_and_ignores_interrupted(
+        self,
+    ) -> None:
+        self.assertEqual(MAX_CONSECUTIVE_TOOL_FAILURES, 4)
+        state = RunSecurityState()
+        self.assertEqual(state.consecutive_failures, 0)
+        # Success when already 0 returns self unchanged
+        self.assertIs(state.record_tool_outcome(is_error=False, error_type=None), state)
+
+        # Increment across error types, ignoring interrupted
+        s1 = state.record_tool_outcome(is_error=True, error_type="invalid_args")
+        self.assertEqual(s1.consecutive_failures, 1)
+        s_int = s1.record_tool_outcome(is_error=True, error_type="interrupted")
+        self.assertIs(s_int, s1)
+        self.assertEqual(s_int.consecutive_failures, 1)
+        s2 = s_int.record_tool_outcome(is_error=True, error_type="tool_error")
+        s3 = s2.record_tool_outcome(is_error=True, error_type=None)
+        self.assertEqual(s3.consecutive_failures, 3)
+        self.assertFalse(should_trip_consecutive_failures(s3))
+
+        # Success resets counter to 0
+        s_reset = s3.record_tool_outcome(is_error=False, error_type=None)
+        self.assertEqual(s_reset.consecutive_failures, 0)
+
+        # Reaching threshold trips helper
+        s4 = s3.record_tool_outcome(is_error=True, error_type="denied")
+        self.assertEqual(s4.consecutive_failures, 4)
+        self.assertTrue(should_trip_consecutive_failures(s4))
