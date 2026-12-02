@@ -405,6 +405,13 @@ class TraceObserver:
                 if isinstance(loop_guard_triggered, bool)
                 else False
             )
+            retry_count = details.get("retry_count")
+            if (
+                isinstance(retry_count, int)
+                and not isinstance(retry_count, bool)
+                and retry_count > 0
+            ):
+                tool_attributes["retry_count"] = retry_count
         if self._base_context is not None:
             before_units = self._base_total_token_units + self._extra_token_units
             result_units = text_token_units(result_text) if result_text else 0

@@ -37,12 +37,13 @@ class RunPermissionPolicy:
 
 @dataclass(frozen=True)
 class RunSecurityState:
-    """单次运行内单调演进的污点状态与连续重复调用计数。"""
+    """单次运行内单调演进的污点状态、连续重复调用计数与连续失败计数。"""
 
     tainted: bool = False
     taint_sources: tuple[str, ...] = ()
     last_call_signature: tuple[str, str] | None = None
     consecutive_repeats: int = 0
+    consecutive_failures: int = 0
 
     def mark_tainted(self, source: str) -> "RunSecurityState":
         """记录新的污点来源并返回不可变更新后的安全状态。"""
@@ -61,6 +62,20 @@ class RunSecurityState:
         if self.last_call_signature == signature:
             return replace(self, consecutive_repeats=self.consecutive_repeats + 1)
         return replace(self, last_call_signature=signature, consecutive_repeats=1)
+
+    def record_tool_outcome(
+        self, *, is_error: bool, error_type: str | None
+    ) -> "RunSecurityState":
+        """按单次工具调用结果更新连续失败计数（中断不计入，成功则清零）。"""
+        if error_type == "interrupted":
+            return self
+        if not is_error:
+            return (
+                self
+                if self.consecutive_failures == 0
+                else replace(self, consecutive_failures=0)
+            )
+        return replace(self, consecutive_failures=self.consecutive_failures + 1)
 
 
 @dataclass(frozen=True)
