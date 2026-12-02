@@ -259,6 +259,7 @@ def web_fetch_tool(
             requires_approval_always=False,
             content_trust="external",
             mutates_workspace=False,
+            idempotency="read_only",
         ),
         input_model=_WebFetchInput,
     )

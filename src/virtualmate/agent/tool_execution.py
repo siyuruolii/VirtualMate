@@ -1,8 +1,9 @@
 """单次工具调用生命周期：执行 Stage 1 策略校验、Stage 2 顺序异步审批与 Stage 3 脱敏/围栏执行。"""
 
 import asyncio
+import math
 import re
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from pydantic import JsonValue, ValidationError
@@ -31,7 +32,9 @@ from .tool import (
     ContentTrust,
     Tool,
     ToolError,
+    ToolIdempotency,
     ToolProgress,
+    TransientToolError,
     failed_tool_result,
     format_validation_error,
     run_tainted_scope,
@@ -41,6 +44,14 @@ from .tool import (
 _CLOSING_UNTRUSTED_TAG_RE = re.compile(
     r"</untrusted_content(?:\s[^>]*)?>", re.IGNORECASE
 )
+_READ_ONLY_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
+_IDEMPOTENT_WRITE_RETRY_DELAYS: tuple[float, ...] = (0.15, 0.3)
+_MAX_RETRY_AFTER_SECONDS = 10.0
+_UNCERTAIN_SIDE_EFFECT_GUIDANCE = (
+    "操作结果不确定，可能已部分或全部生效；请先核实当前状态，确认后再决定是否重试。"
+)
+
+type RetrySleep = Callable[[float], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -133,6 +144,109 @@ def _fence_untrusted_result(
     )
 
 
+def _retry_delays_for(idempotency: ToolIdempotency) -> tuple[float, ...]:
+    """根据工具幂等性等级返回 Stage 3 瞬时错误的退避延迟序列。"""
+    if idempotency == "read_only":
+        return _READ_ONLY_RETRY_DELAYS
+    if idempotency == "idempotent_write":
+        return _IDEMPOTENT_WRITE_RETRY_DELAYS
+    return ()
+
+
+def _resolve_retry_delay(base_delay: float, retry_after: float | None) -> float:
+    """结合基础退避与钳位至 10 秒的 retry_after 计算实际等待秒数。"""
+    if retry_after is None or not math.isfinite(retry_after):
+        return base_delay
+    clamped = min(max(0.0, retry_after), _MAX_RETRY_AFTER_SECONDS)
+    return max(base_delay, clamped)
+
+
+def _can_retry_transient(
+    error: TransientToolError,
+    idempotency: ToolIdempotency,
+    retries_used: int,
+    max_retries: int,
+    stop: asyncio.Event,
+) -> bool:
+    """判定瞬时错误在当前幂等性、副作用提交状态与重试额度下是否允许自动重试。"""
+    return (
+        max_retries > 0
+        and (idempotency == "read_only" or error.side_effect_state == "not_committed")
+        and retries_used < max_retries
+        and not stop.is_set()
+    )
+
+
+def _format_tool_error_message(
+    error: ToolError,
+    idempotency: ToolIdempotency,
+) -> str:
+    """脱敏工具异常文案，并在非只读不确定副作用场景附带状态核实提示。"""
+    cleaned = scrub_text(str(error)).strip()
+    if (
+        isinstance(error, TransientToolError)
+        and error.side_effect_state == "uncertain"
+        and idempotency != "read_only"
+    ):
+        if "不确定" in cleaned and "核实" in cleaned:
+            return cleaned
+        return (
+            f"{cleaned}（{_UNCERTAIN_SIDE_EFFECT_GUIDANCE}）"
+            if cleaned
+            else _UNCERTAIN_SIDE_EFFECT_GUIDANCE
+        )
+    return cleaned
+
+
+def _with_retry_count(
+    message: ToolResultMessage, retries_used: int
+) -> ToolResultMessage:
+    """在发生过瞬时重试时向工具结果消息元数据记录 retry_count。"""
+    if retries_used <= 0:
+        return message
+    return message.model_copy(
+        update={"metadata": {**message.metadata, "retry_count": retries_used}}
+    )
+
+
+async def _sleep_retry_backoff(
+    stop: asyncio.Event,
+    delay: float,
+    retry_sleep: RetrySleep | None = None,
+) -> bool:
+    """在瞬时错误退避期间可中断地等待；收到停止信号返回 False，否则返回 True。"""
+    if stop.is_set():
+        return False
+    if retry_sleep is not None:
+
+        async def _invoke_sleep() -> None:
+            """包装可注入的退避等待对象为协程以便与停止信号竞争。"""
+            await retry_sleep(delay)
+
+        sleep_task = asyncio.create_task(_invoke_sleep())
+        stop_task = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait(
+                (sleep_task, stop_task), return_when=asyncio.FIRST_COMPLETED
+            )
+            if stop.is_set():
+                return False
+            await sleep_task
+            return not stop.is_set()
+        finally:
+            for task in (sleep_task, stop_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(sleep_task, stop_task, return_exceptions=True)
+    if delay <= 0:
+        return True
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=delay)
+        return False
+    except TimeoutError:
+        return not stop.is_set()
+
+
 async def _run_tool_body(
     call: ToolCallContent,
     tool: Tool,
@@ -141,43 +255,99 @@ async def _run_tool_body(
     report: ToolProgress,
     *,
     tainted: bool = False,
+    retry_sleep: RetrySleep | None = None,
 ) -> _ExecutionResult:
-    """执行工具主体并完成终态脱敏与数据围栏，返回终态消息与输出产生标记。"""
-    try:
-        with run_tainted_scope(tainted):
-            raw_result = await tool.execute(arguments, report, stop)
-    except ValidationError as exc:
-        return _ExecutionResult(
-            failed_tool_result(
-                call,
-                format_validation_error(exc, arguments),
-                error_type="invalid_args",
-            ),
-            False,
-        )
-    except ToolError as error:
-        raw_message = str(error)
-        if stop.is_set() and raw_message == INTERRUPTED:
+    """执行工具主体（含幂等门控的瞬时重试）并完成终态脱敏与数据围栏。"""
+    idempotency = tool.metadata.idempotency
+    delays = _retry_delays_for(idempotency)
+    max_retries = len(delays)
+    retries_used = 0
+
+    while True:
+        try:
+            with run_tainted_scope(tainted):
+                raw_result = await tool.execute(dict(arguments), report, stop)
+            break
+        except ValidationError as exc:
             return _ExecutionResult(
-                failed_tool_result(call, raw_message, error_type="interrupted"),
+                _with_retry_count(
+                    failed_tool_result(
+                        call,
+                        format_validation_error(exc, arguments),
+                        error_type="invalid_args",
+                    ),
+                    retries_used,
+                ),
                 False,
             )
-        return _ExecutionResult(
-            failed_tool_result(call, scrub_text(raw_message), error_type="tool_error"),
-            False,
-        )
-    except Exception:
-        return _ExecutionResult(
-            failed_tool_result(call, "工具执行失败。", error_type="unexpected_error"),
-            False,
-        )
+        except ToolError as error:
+            raw_message = str(error)
+            if stop.is_set() and raw_message == INTERRUPTED:
+                return _ExecutionResult(
+                    _with_retry_count(
+                        failed_tool_result(call, raw_message, error_type="interrupted"),
+                        retries_used,
+                    ),
+                    False,
+                )
+            if isinstance(error, TransientToolError) and _can_retry_transient(
+                error, idempotency, retries_used, max_retries, stop
+            ):
+                delay = _resolve_retry_delay(delays[retries_used], error.retry_after)
+                attempt = retries_used + 1
+                report(
+                    (
+                        TextContent(
+                            text=f"工具暂遇瞬时错误，正在重试（第 {attempt}/{max_retries} 次）…"
+                        ),
+                    )
+                )
+                continued = await _sleep_retry_backoff(
+                    stop, delay, retry_sleep=retry_sleep
+                )
+                if not continued:
+                    return _ExecutionResult(
+                        _with_retry_count(
+                            failed_tool_result(
+                                call, INTERRUPTED, error_type="interrupted"
+                            ),
+                            retries_used,
+                        ),
+                        False,
+                    )
+                retries_used += 1
+                continue
+            return _ExecutionResult(
+                _with_retry_count(
+                    failed_tool_result(
+                        call,
+                        _format_tool_error_message(error, idempotency),
+                        error_type="tool_error",
+                    ),
+                    retries_used,
+                ),
+                False,
+            )
+        except Exception:
+            return _ExecutionResult(
+                _with_retry_count(
+                    failed_tool_result(
+                        call, "工具执行失败。", error_type="unexpected_error"
+                    ),
+                    retries_used,
+                ),
+                False,
+            )
 
     scrubbed = scrub_tool_result(raw_result, record_metadata=True)
     final_result = _fence_untrusted_result(
         call.name, scrubbed, tool.metadata.content_trust
     )
     produced_output = any(block.text for block in final_result.content)
-    return _ExecutionResult(tool_result(call, final_result), produced_output)
+    return _ExecutionResult(
+        _with_retry_count(tool_result(call, final_result), retries_used),
+        produced_output,
+    )
 
 
 async def _stream_coalesced_execution(
@@ -187,6 +357,7 @@ async def _stream_coalesced_execution(
     stop: asyncio.Event,
     *,
     tainted: bool = False,
+    retry_sleep: RetrySleep | None = None,
 ) -> AsyncGenerator[tuple[TextContent, ...] | _ExecutionResult]:
     """复用 latest 合并通道流式脱敏预览快照，并在终态交付 _ExecutionResult。"""
     changed = asyncio.Event()
@@ -210,6 +381,7 @@ async def _stream_coalesced_execution(
                 stop,
                 report,
                 tainted=tainted,
+                retry_sleep=retry_sleep,
             )
         finally:
             changed.set()
@@ -237,6 +409,7 @@ async def execute_tool(
     policy: RunPermissionPolicy,
     security: RunSecurityState = RunSecurityState(),
     approval_gate: ApprovalGate | None = None,
+    retry_sleep: RetrySleep | None = None,
 ) -> AsyncGenerator[ToolExecutionStep]:
     """执行完整三段单次工具调用生命周期（策略校验 -> 顺序异步审批 -> 脱敏/围栏执行）。"""
     if stop.is_set():
@@ -339,6 +512,7 @@ async def execute_tool(
         dict(normalized_args),
         stop,
         tainted=next_security.tainted,
+        retry_sleep=retry_sleep,
     ):
         if isinstance(item, _ExecutionResult):
             outcome = item

@@ -55,11 +55,13 @@ type CapabilityDomain = Literal[
 type RiskLevel = Literal["L0", "L1", "L2", "L3"]
 type ToolSource = Literal["builtin", "external"]
 type ContentTrust = Literal["trusted", "workspace", "external"]
+type ToolIdempotency = Literal["read_only", "idempotent_write", "non_idempotent"]
+type SideEffectState = Literal["not_committed", "uncertain"]
 
 
 @dataclass(frozen=True)
 class ToolMetadata:
-    """描述单个工具的能力归属、风险等级、审批要求、内容可信度与扩展位。"""
+    """描述单个工具的能力归属、风险等级、审批要求、内容可信度、幂等性与扩展位。"""
 
     domain: CapabilityDomain
     risk_level: RiskLevel
@@ -69,6 +71,7 @@ class ToolMetadata:
     mutates_workspace: bool = False
     always_on: bool = True
     search_hint: tuple[str, ...] = ()
+    idempotency: ToolIdempotency = "non_idempotent"
 
 
 class StopSignal(Protocol):
@@ -85,6 +88,22 @@ class StopSignal(Protocol):
 
 class ToolError(Exception):
     """可以安全回送模型的工具错误。"""
+
+
+class TransientToolError(ToolError):
+    """表示可能随重试自愈的瞬时工具错误，并显式记录副作用提交状态。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        side_effect_state: SideEffectState = "uncertain",
+        retry_after: float | None = None,
+    ) -> None:
+        """初始化瞬时工具错误，携带副作用状态与可选退避建议秒数。"""
+        super().__init__(message)
+        self.side_effect_state: SideEffectState = side_effect_state
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)

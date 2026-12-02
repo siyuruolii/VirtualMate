@@ -117,6 +117,7 @@ def find_files_tool(root: Path) -> Tool:
             requires_approval_always=False,
             content_trust="workspace",
             mutates_workspace=False,
+            idempotency="read_only",
         ),
         workspace=root,
         input_model=_FindFilesInput,
