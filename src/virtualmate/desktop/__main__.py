@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import json
-import math
 import os
 import sqlite3
 import sys
@@ -11,11 +10,15 @@ from contextlib import AsyncExitStack, closing, suppress
 from pathlib import Path
 from typing import Literal, assert_never
 
-import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
-from virtualmate.adapters.openai_chat import OpenAIChatModel
+from virtualmate.adapters.openai_chat import (
+    OpenAIChatModel,
+    build_model_timeout,
+    parse_model_max_retries,
+    parse_model_timeout_seconds,
+)
 from virtualmate.agent import (
     CompactionPolicy,
     Model,
@@ -104,54 +107,6 @@ def _parse_model_context_window() -> int | None:
             f"VIRTUALMATE_MODEL_CONTEXT_WINDOW 必须大于 0，当前值无效：{raw!r}。"
         )
     return value
-
-
-def _parse_model_timeout_seconds() -> float:
-    """从环境变量解析模型读取超时秒数（正浮点数，默认 90.0）。"""
-    raw = os.environ.get("VIRTUALMATE_MODEL_TIMEOUT_SECONDS")
-    if raw is None or not raw.strip():
-        return 90.0
-    stripped = raw.strip()
-    try:
-        value = float(stripped)
-    except ValueError as exc:
-        raise ValueError(
-            f"VIRTUALMATE_MODEL_TIMEOUT_SECONDS 必须为正数，当前值无效：{raw!r}。"
-        ) from exc
-    if not math.isfinite(value) or value <= 0.0:
-        raise ValueError(
-            f"VIRTUALMATE_MODEL_TIMEOUT_SECONDS 必须大于 0，当前值无效：{raw!r}。"
-        )
-    return value
-
-
-def _parse_model_max_retries() -> int:
-    """从环境变量解析模型请求最大重试次数（0..5 整数，默认 2）。"""
-    raw = os.environ.get("VIRTUALMATE_MODEL_MAX_RETRIES")
-    if raw is None or not raw.strip():
-        return 2
-    stripped = raw.strip()
-    try:
-        value = int(stripped)
-    except ValueError as exc:
-        raise ValueError(
-            f"VIRTUALMATE_MODEL_MAX_RETRIES 必须为 0 到 5 的整数，当前值无效：{raw!r}。"
-        ) from exc
-    if not (0 <= value <= 5):
-        raise ValueError(
-            f"VIRTUALMATE_MODEL_MAX_RETRIES 必须在 0 到 5 之间，当前值无效：{raw!r}。"
-        )
-    return value
-
-
-def _build_model_timeout(read_timeout: float) -> httpx.Timeout:
-    """构造分段模型 HTTP 超时策略（连接 15 秒上限、写入 30 秒、连接池 15 秒、读取按配置）。"""
-    return httpx.Timeout(
-        connect=min(15.0, read_timeout),
-        read=read_timeout,
-        write=30.0,
-        pool=15.0,
-    )
 
 
 def _project_root_override(project_root: Path | None) -> str | None:
@@ -520,15 +475,15 @@ async def run(data_dir: Path) -> None:
             model_name = "fixture"
         else:
             model_name = os.environ.get("OPENAI_MODEL", "deepseek-flash")
-            read_timeout = _parse_model_timeout_seconds()
-            max_retries = _parse_model_max_retries()
+            read_timeout = parse_model_timeout_seconds()
+            max_retries = parse_model_max_retries()
             client = (
                 await stack.enter_async_context(
                     AsyncOpenAI(
                         base_url=os.environ.get(
                             "OPENAI_BASE_URL", "https://api.deepseek.com"
                         ),
-                        timeout=_build_model_timeout(read_timeout),
+                        timeout=build_model_timeout(read_timeout),
                         max_retries=0,
                     )
                 )

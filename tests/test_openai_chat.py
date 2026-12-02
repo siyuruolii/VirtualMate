@@ -26,6 +26,9 @@ from virtualmate.adapters.openai_chat import (
     _classify_provider_error,
     _classify_provider_exception,
     _parse_retry_after_seconds,
+    build_model_timeout,
+    parse_model_max_retries,
+    parse_model_timeout_seconds,
 )
 from virtualmate.adapters.provider import InlineUserNotice, ModelInput
 from virtualmate.adapters.provider_stream import StreamingProvider
@@ -1341,12 +1344,24 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(events[-1].retry_attempts, expected_calls - 1)
 
     def test_runtime_timeout_and_retry_env_parsing(self) -> None:
-        """验证 desktop 与 smoke 的分段超时与重试次数环境变量解析和非法输入拒绝。"""
+        """验证共享模型环境变量解析、分段超时构造、非法输入拒绝与入口复用。"""
+        for module in (desktop_main, smoke):
+            self.assertIs(
+                getattr(module, "parse_model_timeout_seconds"),
+                parse_model_timeout_seconds,
+            )
+            self.assertIs(
+                getattr(module, "parse_model_max_retries"),
+                parse_model_max_retries,
+            )
+            self.assertIs(
+                getattr(module, "build_model_timeout"),
+                build_model_timeout,
+            )
+
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(desktop_main._parse_model_timeout_seconds(), 90.0)
-            self.assertEqual(desktop_main._parse_model_max_retries(), 2)
-            self.assertEqual(smoke._parse_model_timeout_seconds(), 90.0)
-            self.assertEqual(smoke._parse_model_max_retries(), 2)
+            self.assertEqual(parse_model_timeout_seconds(), 90.0)
+            self.assertEqual(parse_model_max_retries(), 2)
 
         with patch.dict(
             os.environ,
@@ -1356,18 +1371,14 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
             },
             clear=True,
         ):
-            timeout = desktop_main._build_model_timeout(
-                desktop_main._parse_model_timeout_seconds()
-            )
+            timeout = build_model_timeout(parse_model_timeout_seconds())
             self.assertEqual(timeout.connect, 10.5)
             self.assertEqual(timeout.read, 10.5)
             self.assertEqual(timeout.write, 30.0)
             self.assertEqual(timeout.pool, 15.0)
-            self.assertEqual(desktop_main._parse_model_max_retries(), 5)
-            self.assertEqual(smoke._parse_model_timeout_seconds(), 10.5)
-            self.assertEqual(smoke._parse_model_max_retries(), 5)
+            self.assertEqual(parse_model_max_retries(), 5)
 
-        large_timeout = desktop_main._build_model_timeout(120.0)
+        large_timeout = build_model_timeout(120.0)
         self.assertEqual(large_timeout.connect, 15.0)
         self.assertEqual(large_timeout.read, 120.0)
 
@@ -1378,9 +1389,7 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 clear=True,
             ):
                 with self.assertRaises(ValueError):
-                    desktop_main._parse_model_timeout_seconds()
-                with self.assertRaises(ValueError):
-                    smoke._parse_model_timeout_seconds()
+                    parse_model_timeout_seconds()
 
         for bad_retries in ("-1", "6", "1.5", "abc"):
             with patch.dict(
@@ -1389,6 +1398,4 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 clear=True,
             ):
                 with self.assertRaises(ValueError):
-                    desktop_main._parse_model_max_retries()
-                with self.assertRaises(ValueError):
-                    smoke._parse_model_max_retries()
+                    parse_model_max_retries()

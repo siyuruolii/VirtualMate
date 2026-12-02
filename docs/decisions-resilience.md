@@ -42,5 +42,5 @@ Verified against: `main@bd6f6bb` (2026-12-02)
 
 - **外部写入幂等性账本（External Write Idempotency Ledger）**：本阶段暂不引入跨进程持久化的外部写操作状态机（`pending / sent / failed / uncertain` 账本表）；若未来接入具备外部副作用的网络写工具或 MCP 动作，需通过独立幂等键与状态账本确认是否已提交，防止重试造成重复发信/重复下单。
 - **空回复自动追问（Optional Empty-Reply Nudge）**：当前模型返回 `finish_reason in ("stop", "length", "tool_calls")` 且无任何内容时，直接分类为 `empty_response` 并报错结束由用户重试；未来可在配置化开关下评估是否对空回复追加一次轻量 nudge 轮次，而非在无感知的情况下静默掩盖供应商异常。
-- **桌面端 IPC 超时与 React ErrorBoundary（P2）**：本轮聚焦 Python 后端的模型与工具弹性闭环，暂不改动 `src/desktop/` 主进程 IPC 超时策略、`desktop/protocol.py` 协议或 `src/renderer/` React `ErrorBoundary` / 重试提示横幅渲染。
+- **桌面端 IPC 超时与 React ErrorBoundary（P2）**：本轮聚焦 Python 后端的模型与工具弹性闭环及聊天状态行重试提示（Slice 2 已在 `src/renderer/chat/ChatPanel.tsx` 接入 `retryStatus` 状态行展示），暂不改动 `src/desktop/` 主进程 IPC 超时策略与 `src/renderer/` React `ErrorBoundary`。
 - **跨模型/跨供应商自动熔断切换（Provider Failover）**：单角色当前绑定单一 `Model` 实例，本阶段不做多模型端点自动降级路由。
