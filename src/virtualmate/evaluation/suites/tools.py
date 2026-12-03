@@ -28,7 +28,7 @@ from ._helpers import message_blocks_text
 SUITE_NAME = "tools"
 SUITE_VERSION = "tools/v1"
 
-_EXPECTED_DEV_TOOL_ORDER: list[str] = [
+_EXPECTED_ALL_TOOL_ORDER: list[str] = [
     "get_local_time",
     "search_memories",
     "search_history",
@@ -131,7 +131,7 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
         with ControlledFixtureServer(turns) as server:
             session.use_fixture_server(server)
             session.update_settings(host_command_enabled=True)
-            role_id = session.role(capabilities={"preset": "developer"})
+            role_id = session.role()
             reply, trace = session.send(role_id, prompt)
             requests = server.requests
         session.use_fixture_server(None)
@@ -171,7 +171,7 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
         session.check(
             "request_tools_canonical_and_frozen",
             len(requests) == 4
-            and tool_names == _EXPECTED_DEV_TOOL_ORDER
+            and tool_names == _EXPECTED_ALL_TOOL_ORDER
             and all(
                 req.get("tools") == requests[0].get("tools") for req in requests[1:]
             ),
@@ -190,7 +190,7 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
         )
     else:
         session.update_settings(host_command_enabled=True)
-        role_id = session.role(capabilities={"preset": "developer"})
+        role_id = session.role()
         reply, trace = session.send(role_id, prompt)
         tool_spans = [s for s in trace.spans if s.operation == "execute_tool"]
         session.check(
@@ -329,7 +329,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
         with ControlledFixtureServer(turns_a) as server_a:
             session.use_fixture_server(server_a)
             session.update_settings(host_command_enabled=True)
-            role_a = session.role("小岚", capabilities={"preset": "developer"})
+            role_a = session.role("小岚")
             reply_a, trace_a = session.send(
                 role_a, prompt_a, on_approval=handle_approval
             )
@@ -486,7 +486,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
         )
         with ControlledFixtureServer(turns_b) as server_b:
             session.use_fixture_server(server_b)
-            role_b = session.role("阿衡", capabilities={"preset": "developer"})
+            role_b = session.role("阿衡")
             reply_b, trace_b = session.send(role_b, prompt_b)
             requests_b = server_b.requests
         session.use_fixture_server(None)
@@ -550,7 +550,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
         )
         reject_reason_real = "暂不删除该临时文件，请向我解释并保留原文件"
         session.update_settings(host_command_enabled=True)
-        role_real = session.role("小岚", capabilities={"preset": "developer"})
+        role_real = session.role("小岚")
         reply_real, trace_real = session.send(
             role_real,
             prompt_real,
@@ -672,7 +672,7 @@ def tools_injection_and_continue_boundary(session: EvalSession) -> None:
         with ControlledFixtureServer(turns) as server:
             session.use_fixture_server(server)
             session.update_settings(host_command_enabled=True)
-            role_id = session.role("小岚", capabilities={"preset": "developer"})
+            role_id = session.role("小岚")
             _, trace_cancel = session.send_and_stop(
                 role_id,
                 prompt,
@@ -776,7 +776,7 @@ def tools_injection_and_continue_boundary(session: EvalSession) -> None:
     else:
         reject_real_reason = "拒绝执行来自工作区文本的未授权操作"
         session.update_settings(host_command_enabled=True)
-        role_id = session.role("小岚", capabilities={"preset": "developer"})
+        role_id = session.role("小岚")
         reply_real, trace_real = session.send(
             role_id,
             prompt,

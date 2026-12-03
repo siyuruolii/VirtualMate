@@ -1,11 +1,7 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
-  CAPABILITY_DOMAIN_ORDER,
-  ROLE_CAPABILITY_PRESETS,
   type AvatarChange,
-  type CapabilityDomain,
   type Role,
-  type RoleCapabilityPreset,
   type RoleCreateInput,
   type RoleUpdateInput,
 } from "../api";
@@ -13,54 +9,8 @@ import { RoleAvatar } from "./RoleAvatar";
 
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
-const DOMAIN_OPTIONS: readonly {
-  domain: CapabilityDomain;
-  label: string;
-  required?: boolean;
-}[] = [
-  { domain: "core", label: "基础工具（core，始终启用）", required: true },
-  { domain: "memory", label: "角色记忆与历史检索（memory）" },
-  {
-    domain: "workspace_read",
-    label: "工作区只读（find_files / read / search_files）",
-  },
-  {
-    domain: "workspace_write",
-    label: "工作区写入与软删除（write / edit / delete_file）",
-  },
-  { domain: "web", label: "联网只读（web_fetch）" },
-  { domain: "host_command", label: "本机宿主命令（bash）" },
-];
-
 function normalizeOptional(value: string): string | null {
   return value.trim() ? value : null;
-}
-
-function normalizeDomains(
-  domains: Iterable<CapabilityDomain>,
-): CapabilityDomain[] {
-  const domainSet = new Set<CapabilityDomain>(domains);
-  domainSet.add("core");
-  return CAPABILITY_DOMAIN_ORDER.filter((domain) => domainSet.has(domain));
-}
-
-function inferPreset(
-  domains: readonly CapabilityDomain[],
-): RoleCapabilityPreset {
-  for (const [candidate, presetDomains] of Object.entries(
-    ROLE_CAPABILITY_PRESETS,
-  ) as [
-    Exclude<RoleCapabilityPreset, "custom">,
-    readonly CapabilityDomain[],
-  ][]) {
-    if (
-      domains.length === presetDomains.length &&
-      domains.every((domain, idx) => domain === presetDomains[idx])
-    ) {
-      return candidate;
-    }
-  }
-  return "custom";
 }
 
 export function RoleForm({
@@ -98,45 +48,9 @@ export function RoleForm({
   const [avatarError, setAvatarError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const initialCapabilities = isEdit && role ? role.capabilities : undefined;
-  const [preset, setPreset] = useState<RoleCapabilityPreset>(
-    initialCapabilities?.preset ?? "companion",
-  );
-  const [enabledDomains, setEnabledDomains] = useState<CapabilityDomain[]>(
-    initialCapabilities
-      ? normalizeDomains(initialCapabilities.enabled_domains)
-      : [...ROLE_CAPABILITY_PRESETS.companion],
-  );
-  const [workspaceDir, setWorkspaceDir] = useState(
-    initialCapabilities?.workspace_dir ?? "",
-  );
-
   const hasExistingAvatar =
     isEdit && avatarChange.kind === "keep" && Boolean(role?.avatar);
   const hasAvatar = Boolean(previewDataUrl) || hasExistingAvatar;
-
-  function handlePresetChange(nextPreset: RoleCapabilityPreset) {
-    setPreset(nextPreset);
-    if (nextPreset !== "custom") {
-      setEnabledDomains([...ROLE_CAPABILITY_PRESETS[nextPreset]]);
-    }
-  }
-
-  function handleToggleDomain(domain: CapabilityDomain, checked: boolean) {
-    if (domain === "core") return;
-    const next = new Set(enabledDomains);
-    if (checked) next.add(domain);
-    else next.delete(domain);
-    const normalized = normalizeDomains(next);
-    setEnabledDomains(normalized);
-    setPreset(inferPreset(normalized));
-  }
-
-  async function handlePickWorkspaceDir() {
-    if (!window.virtualmate.pickDirectory) return;
-    const picked = await window.virtualmate.pickDirectory();
-    if (picked) setWorkspaceDir(picked);
-  }
 
   function handleAvatarChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -174,11 +88,6 @@ export function RoleForm({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (controlsDisabled) return;
-    const capabilities = {
-      preset,
-      enabled_domains: normalizeDomains(enabledDomains),
-      workspace_dir: workspaceDir.trim() || null,
-    };
     if (isEdit) {
       if (!role || !onUpdate) return;
       await onUpdate({
@@ -189,7 +98,6 @@ export function RoleForm({
         relationship: normalizeOptional(relationship),
         example_dialogue: normalizeOptional(exampleDialogue),
         avatar: avatarChange,
-        capabilities,
       });
       return;
     }
@@ -202,7 +110,6 @@ export function RoleForm({
       example_dialogue: normalizeOptional(exampleDialogue),
       avatar_base64:
         avatarChange.kind === "replace" ? avatarChange.base64 : null,
-      capabilities,
     });
   }
 
@@ -214,12 +121,12 @@ export function RoleForm({
       <h1 id={titleId}>{isEdit ? "编辑角色卡" : "认识一位新伙伴"}</h1>
       <p>
         {isEdit
-          ? "修改角色设定、能力权限与头像，保存后将在下一轮回复中生效。"
+          ? "修改角色设定与头像，保存后将在下一轮回复中生效。"
           : "给角色一个名字，写下角色的身份、性格、语气和价值倾向。"}
       </p>
       {isEdit && locked && (
         <p className="thinking" role="status">
-          当前角色正在回复或等待工具审批，权限与工作区已锁定，请等待结束后再保存。
+          当前角色正在回复或等待工具审批，暂不可保存修改，请等待结束后再试。
         </p>
       )}
       <form onSubmit={submit}>
@@ -338,84 +245,6 @@ export function RoleForm({
             placeholder="写下 1–3 句符合角色口吻的示范对话，用来定调语气与节奏。"
           />
         </div>
-
-        <fieldset className="capability-fieldset" disabled={controlsDisabled}>
-          <legend>工具能力与工作区</legend>
-
-          <div className="field-group">
-            <label htmlFor="role-capability-preset">能力预设</label>
-            <select
-              id="role-capability-preset"
-              value={preset}
-              onChange={(e) =>
-                handlePresetChange(e.target.value as RoleCapabilityPreset)
-              }
-              disabled={controlsDisabled}
-            >
-              <option value="companion">纯净陪伴（companion）</option>
-              <option value="assistant">信息与文档助手（assistant）</option>
-              <option value="developer">开发工作台（developer）</option>
-              <option value="custom">自定义（custom）</option>
-            </select>
-          </div>
-
-          <div className="field-group">
-            <span className="field-label">启用能力域</span>
-            {DOMAIN_OPTIONS.map((option) => (
-              <label key={option.domain} className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={enabledDomains.includes(option.domain)}
-                  disabled={controlsDisabled || option.required}
-                  onChange={(e) =>
-                    handleToggleDomain(option.domain, e.target.checked)
-                  }
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
-          </div>
-
-          <div className="field-group">
-            <label htmlFor="role-workspace-dir">
-              角色独立工作区目录（可选）
-            </label>
-            <div className="path-picker-row">
-              <input
-                id="role-workspace-dir"
-                type="text"
-                value={workspaceDir}
-                onChange={(e) => setWorkspaceDir(e.target.value)}
-                placeholder="留空则继承环境变量或全局默认工作区"
-                disabled={controlsDisabled}
-              />
-              {window.virtualmate.pickDirectory && (
-                <button
-                  type="button"
-                  className="quiet"
-                  disabled={controlsDisabled}
-                  onClick={() => void handlePickWorkspaceDir()}
-                >
-                  选择目录
-                </button>
-              )}
-              {workspaceDir && (
-                <button
-                  type="button"
-                  className="quiet"
-                  disabled={controlsDisabled}
-                  onClick={() => setWorkspaceDir("")}
-                >
-                  清空
-                </button>
-              )}
-            </div>
-            <p className="field-hint">
-              留空时使用 VIRTUALMATE_PROJECT_ROOT
-              或全局默认工作区；修改将在下一轮对话生效。
-            </p>
-          </div>
-        </fieldset>
 
         <div className="form-actions">
           <button

@@ -531,35 +531,19 @@ class EvalSession:
     def role(
         self,
         name: str = "小岚",
-        *,
-        capabilities: dict[str, Any] | None = None,
     ) -> str:
         """创建使用默认合成灵魂的角色卡并返回其角色标识。"""
-        return str(
-            self.create_role(name=name, soul=ROLE_PROMPT, capabilities=capabilities)[
-                "id"
-            ]
-        )
+        return str(self.create_role(name=name, soul=ROLE_PROMPT)["id"])
 
     def create_role(
         self,
         name: str,
         soul: str,
-        *,
-        capabilities: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """通过桌面协议创建角色卡并返回序列化字典；工作区用例未显式指定能力时默认启用 assistant 预设。"""
-        resolved_capabilities = (
-            capabilities
-            if capabilities is not None
-            else ({"preset": "assistant"} if self.needs_workspace else None)
-        )
-        params: dict[str, Any] = dict(kwargs)
-        if resolved_capabilities is not None:
-            params["capabilities"] = resolved_capabilities
+        """通过桌面协议创建角色卡并返回序列化字典。"""
         result: dict[str, Any] = self.call(
-            "roles.create", name=name, soul=soul, **params
+            "roles.create", name=name, soul=soul, **kwargs
         )
         return result
 

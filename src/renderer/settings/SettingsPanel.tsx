@@ -47,15 +47,14 @@ export function SettingsPanel({
     <section className="settings-panel" aria-label="全局设置">
       <h1>全局能力与工作区设置</h1>
       <p>
-        应用级总开关与角色能力取交集；所有变更将在下一轮对话开始时生效，进行中的运行保持原冻结配置。
+        全局能力开关与默认工作区统一作用于全部角色（高风险操作仍需逐次人工审批）；所有变更将在下一轮对话开始时生效，进行中的运行保持原冻结配置。
       </p>
 
       {state.project_root_override && (
         <div className="override-banner" role="status">
           <strong>环境变量覆盖生效中：</strong>
           检测到 <code>VIRTUALMATE_PROJECT_ROOT</code>
-          ，未绑定独立工作区的角色将优先使用{" "}
-          <code>{state.project_root_override}</code>
+          ，所有角色将优先使用 <code>{state.project_root_override}</code>
           （优先级高于下方全局默认目录）。
         </div>
       )}
@@ -137,7 +136,7 @@ export function SettingsPanel({
             <span>允许执行本机宿主命令（bash 总开关）</span>
           </label>
           <p className="field-hint safety-note">
-            安全说明：默认保守关闭。开启后仍要求角色同时启用「本机宿主命令」且每次执行经人工批准；命令将以当前本机系统账号权限运行。
+            安全说明：默认保守关闭。开启后将对全部角色开放，且每次执行仍须经人工批准；命令将以当前本机系统账号权限运行。
           </p>
         </fieldset>
 

@@ -6,40 +6,6 @@ export type CapabilityDomain =
   | "web"
   | "host_command";
 
-export type RoleCapabilityPreset =
-  "companion" | "assistant" | "developer" | "custom";
-
-export const CAPABILITY_DOMAIN_ORDER: readonly CapabilityDomain[] = [
-  "core",
-  "memory",
-  "workspace_read",
-  "workspace_write",
-  "web",
-  "host_command",
-];
-
-export const ROLE_CAPABILITY_PRESETS: Record<
-  Exclude<RoleCapabilityPreset, "custom">,
-  readonly CapabilityDomain[]
-> = {
-  companion: ["core", "memory"],
-  assistant: ["core", "memory", "workspace_read", "web"],
-  developer: [
-    "core",
-    "memory",
-    "workspace_read",
-    "workspace_write",
-    "web",
-    "host_command",
-  ],
-};
-
-export interface RoleCapabilities {
-  preset: RoleCapabilityPreset;
-  enabled_domains: CapabilityDomain[];
-  workspace_dir: string | null;
-}
-
 export interface GlobalCapabilitySettings {
   default_workspace_dir: string | null;
   workspace_read_enabled: boolean;
@@ -80,7 +46,6 @@ export interface Role {
   relationship: string | null;
   example_dialogue: string | null;
   avatar: string | null;
-  capabilities: RoleCapabilities;
   created_at: string;
   updated_at: string;
 }
@@ -95,7 +60,6 @@ export type RoleCreateInput = {
   relationship?: string | null;
   example_dialogue?: string | null;
   avatar_base64?: string | null;
-  capabilities?: RoleCapabilities;
 };
 
 export type RoleUpdateInput = {
@@ -106,7 +70,6 @@ export type RoleUpdateInput = {
   relationship?: string | null;
   example_dialogue?: string | null;
   avatar?: AvatarChange;
-  capabilities?: RoleCapabilities;
 };
 
 export type TextContent = { type: "text"; text: string };

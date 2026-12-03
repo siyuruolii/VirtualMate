@@ -321,7 +321,7 @@ class DesktopTest(unittest.TestCase):
             self.assertIn("error", missing_get)
 
             with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v6.sqlite3")
+                sqlite3.connect(Path(directory) / "virtualmate-v7.sqlite3")
             ) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0
@@ -355,6 +355,7 @@ class DesktopTest(unittest.TestCase):
                 command("roles.create", name="测试", soul="务实", summary="a\nb"),
                 command("roles.create", name="测试", soul="务实", relationship=False),
                 command("roles.create", name="测试", soul="务实", example_dialogue=456),
+                command("roles.create", name="测试", soul="务实", capabilities={}),
                 command("roles.get"),
                 command("roles.get", role_id=123),
                 command("roles.get", role_id=role_id, extra="不允许"),
@@ -379,6 +380,13 @@ class DesktopTest(unittest.TestCase):
                     name="测试",
                     soul="务实",
                     extra="不允许",
+                ),
+                command(
+                    "roles.update",
+                    role_id=role_id,
+                    name="测试",
+                    soul="务实",
+                    capabilities={},
                 ),
                 command("roles.delete"),
                 command("roles.delete", role_id=123),
@@ -827,7 +835,6 @@ class DesktopTest(unittest.TestCase):
                             "roles.create",
                             name="小岚",
                             soul="温和",
-                            capabilities={"preset": "assistant"},
                         ),
                         mode="fixture-controlled",
                         env=env_overrides,
@@ -1719,16 +1726,14 @@ class DesktopTest(unittest.TestCase):
             finally:
                 close_traces(trace_conn)
 
-    def test_settings_and_role_capabilities_rpcs_and_override(self) -> None:
-        """验证 settings.get/update、VIRTUALMATE_PROJECT_ROOT 覆盖提示与角色能力配置持久化。"""
+    def test_settings_rpcs_and_override_with_pure_roles(self) -> None:
+        """验证 settings.get/update、VIRTUALMATE_PROJECT_ROOT 覆盖提示与纯粹角色持久化。"""
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             data_dir = str(base / "data")
             global_ws = base / "global_ws"
-            role_ws = base / "role_ws"
             project_root = base / "proj"
             global_ws.mkdir()
-            role_ws.mkdir()
             project_root.mkdir()
 
             (
@@ -1736,9 +1741,8 @@ class DesktopTest(unittest.TestCase):
                 bad_path_update,
                 bad_extra_update,
                 updated_settings,
-                default_role,
-                dev_role,
-                custom_role,
+                pure_role,
+                rejected_caps_role,
             ) = session(
                 data_dir,
                 command("settings.get"),
@@ -1763,22 +1767,12 @@ class DesktopTest(unittest.TestCase):
                     web_enabled=True,
                     host_command_enabled=True,
                 ),
-                command("roles.create", name="陪伴", soul="温和"),
+                command("roles.create", name="小岚", soul="温和"),
                 command(
                     "roles.create",
-                    name="开发",
+                    name="旧协议",
                     soul="务实",
-                    capabilities={"preset": "developer"},
-                ),
-                command(
-                    "roles.create",
-                    name="自定义",
-                    soul="严谨",
-                    capabilities={
-                        "preset": "custom",
-                        "enabled_domains": ["core", "web"],
-                        "workspace_dir": str(role_ws),
-                    },
+                    capabilities={"preset": "assistant"},
                 ),
             )
 
@@ -1797,6 +1791,7 @@ class DesktopTest(unittest.TestCase):
             )
             self.assertIn("error", bad_path_update)
             self.assertIn("error", bad_extra_update)
+            self.assertIn("error", rejected_caps_role)
             self.assertEqual(
                 updated_settings["result"]["settings"],
                 {
@@ -1807,54 +1802,18 @@ class DesktopTest(unittest.TestCase):
                     "host_command_enabled": True,
                 },
             )
-            self.assertEqual(
-                default_role["result"]["capabilities"],
-                {
-                    "preset": "companion",
-                    "enabled_domains": ["core", "memory"],
-                    "workspace_dir": None,
-                },
-            )
-            self.assertEqual(
-                dev_role["result"]["capabilities"],
-                {
-                    "preset": "developer",
-                    "enabled_domains": [
-                        "core",
-                        "memory",
-                        "workspace_read",
-                        "workspace_write",
-                        "web",
-                        "host_command",
-                    ],
-                    "workspace_dir": None,
-                },
-            )
-            self.assertEqual(
-                custom_role["result"]["capabilities"],
-                {
-                    "preset": "custom",
-                    "enabled_domains": ["core", "web"],
-                    "workspace_dir": str(role_ws),
-                },
-            )
+            self.assertNotIn("capabilities", pure_role["result"])
+            self.assertNotIn("workspace_dir", pure_role["result"])
 
             # Restart with VIRTUALMATE_PROJECT_ROOT set: settings persist and override shows up
-            restarted_settings, updated_role, kept_caps_role = session(
+            restarted_settings, updated_role = session(
                 data_dir,
                 command("settings.get"),
                 command(
                     "roles.update",
-                    role_id=default_role["result"]["id"],
-                    name="陪伴升级",
-                    soul="温和",
-                    capabilities={"preset": "assistant"},
-                ),
-                command(
-                    "roles.update",
-                    role_id=custom_role["result"]["id"],
-                    name="自定义改名",
-                    soul="严谨",
+                    role_id=pure_role["result"]["id"],
+                    name="小岚·改",
+                    soul="温和务实",
                 ),
                 env={"VIRTUALMATE_PROJECT_ROOT": str(project_root.resolve())},
             )
@@ -1866,14 +1825,8 @@ class DesktopTest(unittest.TestCase):
                 restarted_settings["result"]["project_root_override"],
                 str(project_root.resolve() / ".virtualmate" / "workspace"),
             )
-            self.assertEqual(
-                updated_role["result"]["capabilities"]["preset"],
-                "assistant",
-            )
-            self.assertEqual(
-                kept_caps_role["result"]["capabilities"],
-                custom_role["result"]["capabilities"],
-            )
+            self.assertEqual(updated_role["result"]["name"], "小岚·改")
+            self.assertNotIn("capabilities", updated_role["result"])
 
     def test_desktop_approval_rpc_pending_history_reject_and_approve(self) -> None:
         """验证桌面子进程审批流：pending_approvals、chat.history、拒绝带理由与批准执行。"""
@@ -1966,7 +1919,6 @@ class DesktopTest(unittest.TestCase):
                             "roles.create",
                             name="开发助手",
                             soul="务实",
-                            capabilities={"preset": "developer"},
                         )["result"]
                         role_id = role["id"]
 

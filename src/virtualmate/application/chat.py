@@ -539,7 +539,6 @@ class Chat:
         if self.settings is not None:
             assembled = assemble_turn_tools(
                 global_settings=self.settings.get(),
-                role_capabilities=role.capabilities,
                 project_root=self.project_root,
                 memory_store=memory_store,
                 history_reader=history_reader,

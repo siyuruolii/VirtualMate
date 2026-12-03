@@ -190,7 +190,7 @@ class RoleModelValidationTest(unittest.TestCase):
 
 class StorageAndRolesRepositoryTest(unittest.TestCase):
     def test_storage_schema_version_and_fast_fail_on_incompatible_db(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 6)
+        self.assertEqual(SCHEMA_VERSION, 7)
         with TemporaryDirectory() as directory:
             base = Path(directory)
 
@@ -202,8 +202,8 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 connect(v0_path)
 
-            # v2, v3, v4, and v5 DBs with existing tables fail fast
-            for legacy_version in (2, 3, 4, 5):
+            # v2 through v6 DBs with existing tables fail fast
+            for legacy_version in (2, 3, 4, 5, 6):
                 legacy_path = base / f"legacy-v{legacy_version}.sqlite3"
                 with closing(sqlite3.connect(legacy_path)) as raw:
                     raw.execute("CREATE TABLE roles (id TEXT PRIMARY KEY)")
@@ -215,14 +215,14 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             # Empty DB with unexpected non-zero user_version fails fast
             bad_empty_path = base / "bad-version.sqlite3"
             with closing(sqlite3.connect(bad_empty_path)) as raw:
-                raw.execute("PRAGMA user_version = 5")
+                raw.execute("PRAGMA user_version = 6")
                 raw.commit()
             with self.assertRaises(ValueError):
                 connect(bad_empty_path)
 
-            # Fresh v6 DB sets user_version=6, foreign_keys=ON, app_settings, and v6 FTS tables
-            v6_path = base / "virtualmate-v6.sqlite3"
-            with closing(connect(v6_path)) as conn:
+            # Fresh v7 DB sets user_version=7, foreign_keys=ON, app_settings, and v7 FTS tables
+            v7_path = base / "virtualmate-v7.sqlite3"
+            with closing(connect(v7_path)) as conn:
                 self.assertEqual(
                     conn.execute("PRAGMA user_version").fetchone()[0],
                     SCHEMA_VERSION,
@@ -247,7 +247,8 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                     row["name"]
                     for row in conn.execute("PRAGMA table_info(roles)").fetchall()
                 }
-                self.assertIn("capabilities", role_columns)
+                self.assertNotIn("capabilities", role_columns)
+                self.assertNotIn("workspace_dir", role_columns)
                 indexes = {
                     row[0]
                     for row in conn.execute(
@@ -260,7 +261,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
 
     def test_create_update_list_delete_and_persistence_across_reopen(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v6.sqlite3"
+            db_path = Path(directory) / "virtualmate-v7.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 first = roles.create(
@@ -444,7 +445,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
     ) -> None:
         entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v6.sqlite3"
+            db_path = Path(directory) / "virtualmate-v7.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)

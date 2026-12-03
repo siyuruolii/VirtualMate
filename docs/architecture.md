@@ -13,14 +13,14 @@ src/virtualmate/
 ├── application/
 │   ├── chat.py           # 协调持续角色聊天门面、活动运行锁、纯内存 Tier 1 热窗冻结快照、历史读取、审批裁决、停止/关闭钩子与增量通知
 │   ├── _approval.py      # _RunApprovalCoordinator：实现 ApprovalGate 窄协议的同步 Future 注册、等待与停止中断唤醒
-│   ├── _tool_assembly.py # 融合全局设置 × 角色能力 × 工作区优先级投影 RunPermissionPolicy 与规范序内置工具，并在 continue 恢复初始污点
+│   ├── _tool_assembly.py # 融合全局设置与工作区优先级投影 RunPermissionPolicy 与规范序内置工具，并在 continue 恢复初始污点
 │   ├── _timeline.py      # 统一会话时间线的活跃窗口投影（含 PersonaUpdatedEntry/MemoryUpdatedEntry 锚定分组）与恢复动作判定
 │   ├── _memory_adapters.py # 角色记忆与历史 FTS5 检索的 Agent 侧窄协议适配器及工具合并
 │   ├── _observers.py     # 主轨迹观察者与额外运行订阅者的隔离扇出中心
 │   ├── _turn_runner.py   # 单次聊天运行的事件消费（即时转发审批事件）、批原子持久化与轨迹终态收口
 │   ├── memories.py       # RoleMemoryLifecycle：记忆 CRUD、软归档/恢复、可控异步整理调度与零正文轨迹记录
 │   ├── settings.py       # SettingsLifecycle：应用级全局能力开关与默认工作区配置的读写编排
-│   └── roles.py          # 角色生命周期编排、能力配置持久化校验、运行中编辑/删除保护与头像清理
+│   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像清理
 ├── agent/
 │   ├── instructions.py   # RoleProfile 五层模块化系统指令装配、<persona_update> 与 <memory_update> 渲染
 │   ├── context/          # 纯函数上下文策略子包（零持久化依赖）
@@ -54,15 +54,15 @@ src/virtualmate/
 │   ├── openai_chat.py    # OpenAI 请求、分段 httpx.Timeout、SDK 单层重试收口（max_retries=0）、12 类模型错误分类与 Retry-After 解析、user 层级摘要/Tier 2 召回注入
 │   ├── _provider_events.py # 适配器内部的解析事件
 │   └── provider_stream.py # 归并解析事件，执行首字输出前可取消等幅抖动指数退避重试，管理流交接和停止
-├── roles/                # 角色、角色卡与 RoleCapabilities 能力配置
-│   ├── role.py           # 角色字段模型、能力预设/分域权限校验与单对象文本/头像文件名校验
-│   ├── repository.py     # 角色 SQLite CRUD（含 capabilities JSON 列）与 RETURNING 级联删除
+├── roles/                # 角色与纯粹角色卡模型及持久化
+│   ├── role.py           # 角色字段模型与单对象文本/头像文件名校验
+│   ├── repository.py     # 角色 SQLite CRUD 与 RETURNING 级联删除
 │   └── avatars.py        # 本机头像 Base64 校验、原子写入、删除与孤儿清理
 ├── settings/             # 应用全局能力总开关与默认工作区配置（GlobalCapabilitySettings / AppSettings）
 ├── conversations/        # 对话、统一只增 ConversationEntry 判别联合（含 PersonaUpdatedEntry 与 MemoryUpdatedEntry）与双视图/FTS5 检索仓储
 ├── messages/             # 统一消息与内容块
 ├── role_memory/          # 记忆模型（category/keywords/pinned/expires_at/source_entry_id/superseded_by）、准入与整理护栏及仓储（含 _helpers/_search/_writes 内部拆分）
-├── storage/              # 业务库 virtualmate-v6.sqlite3（SCHEMA_VERSION = 6，含 app_settings 与 roles.capabilities）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
+├── storage/              # 业务库 virtualmate-v7.sqlite3（SCHEMA_VERSION = 7，含 app_settings 全局配置表与纯人设 roles 表）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
 ├── traces/               # 独立轨迹库 traces.sqlite3（WAL）建表、TraceStore、淘汰与导出 CLI
 └── evaluation/           # 统一评估引擎、会话驱动、确定性断言、assets/ 报告静态资源与 suites/{memory,role,tool-loop,context,tools} 评估套件
 ```
@@ -125,11 +125,11 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 
 ### 独立 SQLite 轨迹库与生命周期（`virtualmate.traces`）
 
-- **独立 WAL 数据库**：运行轨迹落盘到 `<data_dir>/traces.sqlite3`（`TRACE_SCHEMA_VERSION = 1`，开启 `PRAGMA journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`、`busy_timeout = 5000`），与业务库 `virtualmate-v6.sqlite3` 物理隔离。`runs` 表支持 `'send'`、`'continue'`、`'retry'`、`'direct'` 与 `'consolidate'` 触发类型，`spans` 表保留通用 `parent_span_id` 与开放 `operation` 列，承接 `memory_flush`、`memory_consolidation`、`compaction`、`tool_approval` 等嵌套跨度。
+- **独立 WAL 数据库**：运行轨迹落盘到 `<data_dir>/traces.sqlite3`（`TRACE_SCHEMA_VERSION = 1`，开启 `PRAGMA journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`、`busy_timeout = 5000`），与业务库 `virtualmate-v7.sqlite3` 物理隔离。`runs` 表支持 `'send'`、`'continue'`、`'retry'`、`'direct'` 与 `'consolidate'` 触发类型，`spans` 表保留通用 `parent_span_id` 与开放 `operation` 列，承接 `memory_flush`、`memory_consolidation`、`compaction`、`tool_approval` 等嵌套跨度。
 - **保留与淘汰策略**：`TraceStore.prune_expired(retention_days=90)` 仅清理超过 90 天的 `status = 'ok'` 运行记录（通过外键 `ON DELETE CASCADE` 级联删除对应 `spans`），`error` 与 `cancelled` 运行永久保留。桌面后端启动时尽力执行一次清理，之后由 `TraceStore.record()` 按单调时钟至多每 24 小时节流触发一次，不引入后台定时线程。
-- **角色删除隔离**：`roles.delete` 仅删除 `virtualmate-v6.sqlite3` 中的角色、会话记录（含 `conversation_entries` 全部消息、FTS5 索引与上下文事实）、记忆、维护统计与托管头像；`traces.sqlite3` 中的 `runs.role_id` 无跨库外键，不会被级联删除。
+- **角色删除隔离**：`roles.delete` 仅删除 `virtualmate-v7.sqlite3` 中的角色、会话记录（含 `conversation_entries` 全部消息、FTS5 索引与上下文事实）、记忆、维护统计与托管头像；`traces.sqlite3` 中的 `runs.role_id` 无跨库外键，不会被级联删除。
 - **故障降级**：`open_traces_best_effort` 在打开或校验 `traces.sqlite3` 失败（`sqlite3.Error`、`OSError`、`ValueError`）时降级返回 `(None, FailingTraceSink(...))`；`FailingTraceSink.record()` 抛出 `OSError`，`Chat.record()` 捕获 `(sqlite3.Error, OSError, ValueError)` 后通过 `ChatOutcome.warning` 向桌面端提示非致命警告，不阻断对话与业务数据提交。
-- **Windows WAL 关闭顺序**：[桌面后端入口](../src/virtualmate/desktop/__main__.py)严格按 `await chat.close()`（内部依次 `await` 已注册的 `memory_lifecycle.close` 等关闭钩子）→ `close_traces(trace_conn)`（在 `try` 块中尽力执行 `PRAGMA wal_checkpoint(TRUNCATE)`，再在 `finally` 中 `connection.close()`）→ 关闭业务库 `virtualmate-v6.sqlite3` 的顺序退出，避免 Windows 文件句柄残留。
+- **Windows WAL 关闭顺序**：[桌面后端入口](../src/virtualmate/desktop/__main__.py)严格按 `await chat.close()`（内部依次 `await` 已注册的 `memory_lifecycle.close` 等关闭钩子）→ `close_traces(trace_conn)`（在 `try` 块中尽力执行 `PRAGMA wal_checkpoint(TRUNCATE)`，再在 `finally` 中 `connection.close()`）→ 关闭业务库 `virtualmate-v7.sqlite3` 的顺序退出，避免 Windows 文件句柄残留。
 - **本机排查与导出**：`python -m virtualmate.traces` 提供 `inspect` 与 `export` 子命令（标准输出使用 `ensure_ascii=True`），`export.py` 提供 UTF-8 JSONL 流式导出与导入（`export_runs_jsonl`、`iter_runs_jsonl`、`import_runs_jsonl`）。
 
 ### 隐私契约与先脱敏后截断

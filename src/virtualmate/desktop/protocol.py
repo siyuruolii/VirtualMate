@@ -23,14 +23,10 @@ from virtualmate.role_memory import (
 )
 from virtualmate.roles import (
     MAX_BASE64_CHARS,
-    CapabilityDomain,
     OptionalExampleDialogue,
     OptionalRoleRelationship,
     OptionalRoleSummary,
-    OptionalRoleWorkspaceDir,
     Role,
-    RoleCapabilities,
-    RoleCapabilityPreset,
     RoleName,
     Soul,
 )
@@ -71,32 +67,6 @@ type AvatarChange = Annotated[
 ]
 
 
-def _default_enabled_domains() -> list[CapabilityDomain]:
-    """返回新角色默认最小能力域列表的独立副本。"""
-    return ["core", "memory"]
-
-
-class RoleCapabilitiesInput(Params):
-    """接收 JSON 列表格式能力域并转换为领域 RoleCapabilities 的请求参数。"""
-
-    preset: RoleCapabilityPreset = "companion"
-    enabled_domains: list[CapabilityDomain] = Field(
-        default_factory=_default_enabled_domains
-    )
-    workspace_dir: OptionalRoleWorkspaceDir = None
-
-    def to_domain(self) -> RoleCapabilities:
-        """转换为领域模型 RoleCapabilities，保留是否显式传入字段的归一化语义。"""
-        payload: dict[str, object] = {}
-        if "preset" in self.model_fields_set:
-            payload["preset"] = self.preset
-        if "enabled_domains" in self.model_fields_set:
-            payload["enabled_domains"] = tuple(self.enabled_domains)
-        if "workspace_dir" in self.model_fields_set:
-            payload["workspace_dir"] = self.workspace_dir
-        return RoleCapabilities.model_validate(payload)
-
-
 class CreateRole(Params):
     """创建角色的请求参数。"""
 
@@ -106,7 +76,6 @@ class CreateRole(Params):
     relationship: OptionalRoleRelationship = None
     example_dialogue: OptionalExampleDialogue = None
     avatar_base64: AvatarBase64 | None = None
-    capabilities: RoleCapabilitiesInput | None = None
 
 
 class ForRole(Params):
@@ -116,7 +85,7 @@ class ForRole(Params):
 
 
 class UpdateRole(ForRole):
-    """更新角色资料、能力配置与头像的请求参数。"""
+    """更新角色资料与头像的请求参数。"""
 
     name: RoleName
     soul: Soul
@@ -124,7 +93,6 @@ class UpdateRole(ForRole):
     relationship: OptionalRoleRelationship = None
     example_dialogue: OptionalExampleDialogue = None
     avatar: AvatarChange = Field(default_factory=KeepAvatar)
-    capabilities: RoleCapabilitiesInput | None = None
 
 
 class SendMessage(ForRole):
