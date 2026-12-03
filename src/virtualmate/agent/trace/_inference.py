@@ -92,15 +92,20 @@ def infer_stop_reason(
             return "content_filter"
         return "completed"
 
-    span_errors = [span.error_type for span in spans if span.error_type]
+    parent_spans = [
+        span
+        for span in spans
+        if span.operation not in ("subagent_chat", "subagent_execute_tool")
+    ]
+    span_errors = [span.error_type for span in parent_spans if span.error_type]
     if error_type == "storage_error" or any(
-        is_fatal_persistence_span(span) for span in spans
+        is_fatal_persistence_span(span) for span in parent_spans
     ):
         return "persistence_error"
     if error_type == "request_limit" or "request_limit" in span_errors:
         return "max_requests"
     last_chat = next(
-        (span for span in reversed(spans) if span.operation == "chat"),
+        (span for span in reversed(parent_spans) if span.operation == "chat"),
         None,
     )
     if error_type == "context_overflow" or (
@@ -113,10 +118,12 @@ def infer_stop_reason(
         span.operation in ("chat", "memory_consolidation")
         and span.status == "error"
         and span.error_type == "model_error"
-        for span in spans
+        for span in parent_spans
     ):
         return "model_error"
-    if any(span.operation == "chat" and span.status == "error" for span in spans):
+    if any(
+        span.operation == "chat" and span.status == "error" for span in parent_spans
+    ):
         return "model_error"
     if error_type == "incomplete_call" or "incomplete_call" in span_errors:
         return "incomplete_tool_call"

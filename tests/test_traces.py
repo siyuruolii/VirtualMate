@@ -31,16 +31,21 @@ from virtualmate.agent import (
     RunTrace,
     RunTrigger,
     StopReason,
+    SubagentRecorded,
     ToolApprovalRequestedEvent,
     ToolApprovalResolvedEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
+    TraceCaptureConfig,
     TraceObserver,
     TraceSpan,
     TraceStatus,
     TurnEndEvent,
     TurnStartEvent,
 )
+from virtualmate.agent.trace import advance_utc_iso
+from virtualmate.agent.trace._inference import infer_stop_reason
+from virtualmate.evaluation.assertions import assert_span_tree_valid
 from virtualmate.messages import AssistantMessage, TextContent, ToolCallContent, Usage
 from virtualmate.traces import (
     TRACE_SCHEMA_VERSION,
@@ -1414,6 +1419,124 @@ class TracesStoreTest(unittest.TestCase):
         self.assertNotIn("retry_count", exec_spans[2].attributes)
         for span in exec_spans:
             self.assertIsNone(span.payload)
+
+    def test_subagent_span_clamping_zero_payload_and_stop_reason_isolation(
+        self,
+    ) -> None:
+        """验证 on_subagent 时间夹紧与父边界扩张、零正文强制清空 payload 及子代理错误不劫持父 stop_reason。"""
+        run_id = "9" * 32
+        observer = TraceObserver(
+            run_id,
+            role_id="role-1",
+            trigger="send",
+            capture=TraceCaptureConfig(capture_content=False),
+        )
+        observer.on_event(TurnStartEvent(run_id=run_id, round_number=1))
+        observer.on_event(
+            ToolExecutionStartEvent(
+                run_id=run_id,
+                tool_call_id="tc-explore",
+                tool_name="explore",
+                args={"task": "secret task"},
+            )
+        )
+        early_ts = "2020-01-01T00:00:00.000000Z"
+        future_start = "2099-01-01T00:00:00.000000Z"
+        future_end = advance_utc_iso(future_start, 25.0)
+        observer.on_subagent(
+            SubagentRecorded(
+                run_id="sub-1",
+                parent_tool_call_id="tc-explore",
+                tool_name="explore",
+                status="error",
+                stop_reason="max_requests",
+                started_at=early_ts,
+                ended_at=future_end,
+                elapsed_ms=25.0,
+                round_count=6,
+                tool_call_count=1,
+                tool_error_count=1,
+                model="sub-model",
+                input_tokens=40,
+                output_tokens=10,
+                cached_tokens=5,
+                error_type="request_limit",
+                spans=(
+                    TraceSpan(
+                        span_id="subchat000000001",
+                        parent_span_id="child-root",
+                        sequence=1,
+                        operation="subagent_chat",
+                        name="subagent_chat",
+                        status="error",
+                        error_type="request_limit",
+                        round_number=6,
+                        started_at=early_ts,
+                        ended_at=early_ts,
+                        elapsed_ms=1.0,
+                        payload=ChatPayload(reply_preview="SHOULD_BE_STRIPPED"),
+                    ),
+                    TraceSpan(
+                        span_id="subtool000000002",
+                        parent_span_id="child-root",
+                        sequence=2,
+                        operation="subagent_execute_tool",
+                        name="subagent_execute_tool:read",
+                        status="error",
+                        error_type="tool_error",
+                        round_number=1,
+                        started_at=future_start,
+                        ended_at=future_end,
+                        elapsed_ms=25.0,
+                        tool_name="read",
+                        tool_call_id="sub-call-1",
+                        tool_is_error=True,
+                        payload=ExecuteToolPayload(tool_result_summary="LEAK"),
+                    ),
+                ),
+            )
+        )
+        observer.on_event(
+            ToolExecutionEndEvent(
+                run_id=run_id,
+                tool_call_id="tc-explore",
+                tool_name="explore",
+                result=AgentToolResult(
+                    content=(TextContent(text="子代理达到上限"),),
+                    details={"content_trust": "trusted"},
+                ),
+                is_error=True,
+            )
+        )
+        observer.on_event(
+            TurnEndEvent(run_id=run_id, round_number=1, status="ok", tool_results=[])
+        )
+        observer.on_event(AgentEndEvent(run_id=run_id, messages=[], status="ok"))
+        trace = observer.finalize("error", error_type="unexpected_error")
+
+        assert_span_tree_valid(trace)
+        self.assertNotIn("SHOULD_BE_STRIPPED", trace.model_dump_json())
+        self.assertNotIn("LEAK", trace.model_dump_json())
+        self.assertEqual(trace.input_tokens, 40)
+        self.assertEqual(trace.output_tokens, 10)
+        self.assertEqual(trace.cached_tokens, 5)
+        self.assertEqual(trace.stop_reason, "internal_error")
+        self.assertEqual(
+            infer_stop_reason(
+                trace.spans,
+                status="error",
+                error_type=None,
+                last_finish_reason=None,
+            ),
+            "internal_error",
+        )
+        parent_span = next(
+            s
+            for s in trace.spans
+            if s.operation == "execute_tool" and s.tool_name == "explore"
+        )
+        self.assertGreaterEqual(parent_span.ended_at, future_end)
+        self.assertGreater(parent_span.elapsed_ms, 0.0)
 
 
 if __name__ == "__main__":

@@ -178,6 +178,7 @@ test(
           "save_memory",
           "archive_memory",
           "web_fetch",
+          "explore",
         ],
       );
       first.start();

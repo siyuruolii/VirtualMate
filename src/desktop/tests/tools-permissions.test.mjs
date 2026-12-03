@@ -287,6 +287,7 @@ test(
             "delete_file",
             "web_fetch",
             "bash",
+            "explore",
           ],
         );
         b1.start();

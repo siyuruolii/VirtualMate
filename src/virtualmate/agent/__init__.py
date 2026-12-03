@@ -178,6 +178,7 @@ from .trace import RunTrigger as RunTrigger
 from .trace import SpanOperation as SpanOperation
 from .trace import SpanPayload as SpanPayload
 from .trace import StopReason as StopReason
+from .trace import SubagentRecorded as SubagentRecorded
 from .trace import TraceCaptureConfig as TraceCaptureConfig
 from .trace import TraceObserver as TraceObserver
 from .trace import TraceSink as TraceSink

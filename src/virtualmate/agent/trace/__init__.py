@@ -20,6 +20,7 @@ from .models import SpanFinishReason as SpanFinishReason
 from .models import SpanOperation as SpanOperation
 from .models import SpanPayload as SpanPayload
 from .models import StopReason as StopReason
+from .models import SubagentRecorded as SubagentRecorded
 from .models import TraceCaptureConfig as TraceCaptureConfig
 from .models import TraceSink as TraceSink
 from .models import TraceSpan as TraceSpan

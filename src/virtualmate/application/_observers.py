@@ -18,6 +18,7 @@ from virtualmate.agent import (
     RunStatus,
     RunTrace,
     StopReason,
+    SubagentRecorded,
     TraceObserver,
 )
 
@@ -91,6 +92,11 @@ class _RunObserverHub:
         """转发记忆整理边界事实。"""
         self.primary.on_memory_consolidation(fact)
         self._notify_extras(lambda obs: obs.on_memory_consolidation(fact))
+
+    def on_subagent(self, fact: SubagentRecorded) -> None:
+        """转发只读子代理嵌套执行边界事实。"""
+        self.primary.on_subagent(fact)
+        self._notify_extras(lambda obs: obs.on_subagent(fact))
 
     def rebase_context_budget(
         self, budget: ContextBudget, base_token_units: int = 0

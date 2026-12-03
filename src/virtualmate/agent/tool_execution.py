@@ -38,7 +38,7 @@ from .tool import (
     failed_tool_result,
     format_validation_error,
     max_content_trust,
-    run_tainted_scope,
+    tool_execution_scope,
     tool_result,
 )
 
@@ -282,7 +282,7 @@ async def _run_tool_body(
 
     while True:
         try:
-            with run_tainted_scope(tainted):
+            with tool_execution_scope(tainted, call.tool_call_id):
                 raw_result = await tool.execute(dict(arguments), report, stop)
             break
         except ValidationError as exc:

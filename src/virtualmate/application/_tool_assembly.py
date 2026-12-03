@@ -1,6 +1,6 @@
 """投影全局运行权限策略、解析工作区根目录并按固定规范序装配单次运行工具。"""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,7 +10,9 @@ from virtualmate.agent import (
     MemoryStore,
     Model,
     RunPermissionPolicy,
+    SubagentRecorded,
     Tool,
+    TraceCaptureConfig,
     bash_tool,
     create_explore_tool,
     extract_user_urls,
@@ -140,6 +142,8 @@ def assemble_turn_tools(
     latest_user_text: str | None = None,
     extra_tools: tuple[Tool, ...] = (),
     subagent_model: Model | None = None,
+    on_subagent: Callable[[SubagentRecorded], None] | None = None,
+    trace_capture: TraceCaptureConfig | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(global_settings, project_root)
@@ -175,6 +179,8 @@ def assemble_turn_tools(
                     model=subagent_model,
                     parent_tools=merged,
                     parent_policy=policy,
+                    on_subagent=on_subagent,
+                    capture=trace_capture,
                 ),
             ),
         )

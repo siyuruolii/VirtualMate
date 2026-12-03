@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import aclosing
 from uuid import uuid4
 
@@ -37,10 +37,21 @@ from .tool import (
     Tool,
     ToolError,
     ToolProgress,
+    current_subagent_trace_callback,
+    current_subagent_trace_capture,
+    current_tool_call_id,
     is_run_tainted,
     max_content_trust,
 )
 from .tools.explore import EXPLORE_TOOL, SubagentOutcome, explore_tool
+from .trace import (
+    ErrorType,
+    SubagentRecorded,
+    TraceCaptureConfig,
+    TraceObserver,
+    TraceSpan,
+    TraceStatus,
+)
 
 SUBAGENT_MAX_MODEL_REQUESTS = 6
 SUBAGENT_MAX_OUTPUT_CHARS = 6000
@@ -202,6 +213,27 @@ def _build_user_prompt_message(task: str, context: str | None) -> UserMessage:
     )
 
 
+def _map_subagent_span(span: TraceSpan) -> TraceSpan:
+    """将子运行 TraceObserver 产出的非根跨度映射为 subagent_* 嵌套跨度。"""
+    if span.operation == "chat":
+        return span.model_copy(
+            update={
+                "operation": "subagent_chat",
+                "name": "subagent_chat",
+                "context_budget": None,
+            }
+        )
+    if span.operation == "execute_tool":
+        tool_label = span.tool_name or "unknown"
+        return span.model_copy(
+            update={
+                "operation": "subagent_execute_tool",
+                "name": f"subagent_execute_tool:{tool_label}",
+            }
+        )
+    return span
+
+
 async def run_subagent(
     *,
     task: str,
@@ -212,8 +244,10 @@ async def run_subagent(
     progress: ToolProgress | None = None,
     stop: StopSignal | None = None,
     initial_tainted: bool | None = None,
+    on_subagent: Callable[[SubagentRecorded], None] | None = None,
+    capture: TraceCaptureConfig | None = None,
 ) -> SubagentOutcome:
-    """在内存隔离循环内运行 V1 同步只读子代理，执行双向污点、6 轮预算收尾与停止穿透。"""
+    """在内存隔离循环内运行 V1 同步只读子代理，执行双向污点、6 轮预算收尾、停止穿透与嵌套轨迹发射。"""
     if stop is not None and stop.is_set():
         raise ToolError(INTERRUPTED)
     if not task.strip():
@@ -235,6 +269,15 @@ async def run_subagent(
     resolved_initial_tainted = (
         is_run_tainted() if initial_tainted is None else initial_tainted
     )
+    parent_tool_call_id = current_tool_call_id()
+    resolved_on_subagent = (
+        on_subagent if on_subagent is not None else current_subagent_trace_callback()
+    )
+    resolved_capture = (
+        capture
+        if capture is not None
+        else (current_subagent_trace_capture() or TraceCaptureConfig())
+    )
     model_input = ModelInput(
         instructions=build_subagent_instructions(sub_policy.enabled_domains),
         messages=(_build_user_prompt_message(task, context),),
@@ -242,6 +285,7 @@ async def run_subagent(
     )
 
     child_run_id = uuid4().hex
+    child_observer = TraceObserver(child_run_id, capture=resolved_capture)
     child_stop = asyncio.Event()
     forward_task: asyncio.Task[None] | None = None
     if stop is not None:
@@ -262,6 +306,8 @@ async def run_subagent(
     tool_error_count = 0
     last_non_empty_text: str | None = None
     terminal: AgentEndEvent | None = None
+    cancelled_by_task = False
+    unexpected_error = False
 
     try:
         async with aclosing(
@@ -280,6 +326,7 @@ async def run_subagent(
             )
         ) as events:
             async for event in events:
+                child_observer.on_event(event)
                 match event:
                     case TurnStartEvent(round_number=round_number):
                         round_count = max(round_count, round_number)
@@ -357,11 +404,67 @@ async def run_subagent(
                                 last_non_empty_text = text
                     case AgentEndEvent():
                         terminal = event
+    except asyncio.CancelledError:
+        cancelled_by_task = True
+        raise
+    except Exception:
+        unexpected_error = True
+        raise
     finally:
         if forward_task is not None:
             if not forward_task.done():
                 forward_task.cancel()
             await asyncio.gather(forward_task, return_exceptions=True)
+
+        was_cancelled = (
+            cancelled_by_task
+            or (stop is not None and stop.is_set())
+            or child_stop.is_set()
+            or (terminal is not None and terminal.status == "cancelled")
+        )
+        child_status: TraceStatus
+        child_error_type: ErrorType | None = None
+        if was_cancelled:
+            child_status = "cancelled"
+        elif terminal is not None:
+            child_status = terminal.status
+        elif unexpected_error:
+            child_status = "error"
+            child_error_type = "unexpected_error"
+        else:
+            child_status = "error"
+
+        child_trace = child_observer.finalize(child_status, error_type=child_error_type)
+        if resolved_on_subagent is not None:
+            mapped_spans = tuple(
+                _map_subagent_span(span)
+                for span in child_trace.spans
+                if span.parent_span_id is not None
+            )
+            root_error_type = (
+                child_trace.spans[0].error_type if child_trace.spans else None
+            )
+            resolved_on_subagent(
+                SubagentRecorded(
+                    run_id=child_trace.run_id,
+                    parent_tool_call_id=parent_tool_call_id,
+                    tool_name=EXPLORE_TOOL,
+                    status=child_trace.status,
+                    stop_reason=child_trace.stop_reason,
+                    started_at=child_trace.started_at,
+                    ended_at=child_trace.ended_at,
+                    elapsed_ms=child_trace.elapsed_ms,
+                    round_count=child_trace.round_count,
+                    tool_call_count=child_trace.tool_call_count,
+                    tool_error_count=child_trace.tool_error_count,
+                    model=child_trace.model,
+                    input_tokens=child_trace.input_tokens,
+                    output_tokens=child_trace.output_tokens,
+                    cached_tokens=child_trace.cached_tokens,
+                    error_type=root_error_type,
+                    spans=mapped_spans,
+                )
+            )
 
     if (
         (stop is not None and stop.is_set())
@@ -417,8 +520,10 @@ def create_explore_tool(
     model: Model,
     parent_tools: Sequence[Tool],
     parent_policy: RunPermissionPolicy,
+    on_subagent: Callable[[SubagentRecorded], None] | None = None,
+    capture: TraceCaptureConfig | None = None,
 ) -> Tool:
-    """装配绑定当前运行只读工具子集与模型的 explore 工具实例。"""
+    """装配绑定当前运行只读工具子集、模型与嵌套轨迹回调的 explore 工具实例。"""
     frozen_tools = filter_subagent_tools(parent_tools, parent_policy)
 
     async def runner(
@@ -437,6 +542,8 @@ def create_explore_tool(
             parent_policy=parent_policy,
             progress=progress,
             stop=stop,
+            on_subagent=on_subagent,
+            capture=capture,
         )
 
     return explore_tool(runner)

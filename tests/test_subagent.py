@@ -30,10 +30,13 @@ from virtualmate.agent import (
     SUBAGENT_READ_ONLY_TOOLS,
     RoleProfile,
     RunPermissionPolicy,
+    RunTrace,
+    SubagentRecorded,
     Tool,
     ToolApprovalRequestedEvent,
     ToolExecutionUpdateEvent,
     ToolMetadata,
+    TraceCaptureConfig,
     bash_tool,
     build_instructions,
     build_subagent_instructions,
@@ -49,6 +52,7 @@ from virtualmate.agent import (
     max_content_trust,
     memory_tools,
     read_tool,
+    run_observed_turn,
     run_subagent,
     search_files_tool,
     should_expose_explore,
@@ -84,17 +88,22 @@ from virtualmate.agent.tools._ssrf import SafeFetchResponse
 from virtualmate.application import Chat, ChatUpdate
 from virtualmate.application._tool_assembly import assemble_turn_tools
 from virtualmate.conversations import Conversations
+from virtualmate.evaluation.assertions import assert_span_tree_valid
+from virtualmate.evaluation.session import extract_trace_ttft_values
 from virtualmate.messages import (
     TextContent,
     ToolCallContent,
     ToolResult,
     ToolResultMessage,
+    Usage,
+    UserMessage,
     message_text,
 )
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
 from virtualmate.storage import connect
+from virtualmate.traces import TraceStore, close_traces, connect_traces
 
 
 class _DummyTraceSink:
@@ -155,15 +164,19 @@ class _ScriptedModel(StreamingProvider):
         rounds: list[tuple[ToolCallContent, ...] | str | ProviderErrorKind],
         *,
         tool_finish_reason: CompletionReason = "tool_calls",
+        usages: tuple[Usage | None, ...] = (),
     ) -> None:
         self.rounds = list(rounds)
         self.tool_finish_reason = tool_finish_reason
+        self.usages = usages
         self.requests: list[ModelInput] = []
 
     async def _stream_provider_events(
         self, request: ModelInput
     ) -> AsyncGenerator[ProviderEvent]:
-        step = self.rounds[len(self.requests)]
+        idx = len(self.requests)
+        step = self.rounds[idx]
+        usage = self.usages[idx] if idx < len(self.usages) else None
         self.requests.append(request)
         yield ProviderResponseStartEvent(model="fixture")
         if step in ("server_error", "rate_limit", "timeout", "network_error"):
@@ -187,13 +200,14 @@ class _ScriptedModel(StreamingProvider):
             if step:
                 yield ProviderTextDeltaEvent(delta=step)
             yield ProviderResponseEndEvent(
-                finish_reason="stop", message=AssistantSnapshot()
+                finish_reason="stop", message=AssistantSnapshot(usage=usage)
             )
             return
         for call in step:
             yield ProviderToolCallEvent(tool_call=call)
         yield ProviderResponseEndEvent(
-            finish_reason=self.tool_finish_reason, message=AssistantSnapshot()
+            finish_reason=self.tool_finish_reason,
+            message=AssistantSnapshot(usage=usage),
         )
 
 
@@ -1043,6 +1057,221 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
 
         empty_text = build_subagent_instructions(frozenset())
         self.assertIn("未配置外部只读工具", empty_text)
+
+    async def test_nested_trace_invariants_sqlite_chat_and_run_observed_turn(
+        self,
+    ) -> None:
+        """验证 Chat 与 run_observed_turn 两条路径的嵌套子跨度、SQLite 外键持久化、零正文、Token 一次汇总与 stop_reason 隔离。"""
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "virtualmate-v7.sqlite3")) as conn,
+        ):
+            ws = (Path(directory) / "ws").resolve()
+            ws.mkdir()
+            secret_token = "sk-nested-trace-secret-999999"
+            (ws / "guide.md").write_text(f"秘密指南：{secret_token}", encoding="utf-8")
+
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            app_settings = AppSettings(conn)
+            app_settings.update(
+                GlobalCapabilitySettings(
+                    default_workspace_dir=str(ws),
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=False,
+                    web_enabled=False,
+                    host_command_enabled=False,
+                )
+            )
+            role = roles.create("小岚", "温和务实")
+
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                store = TraceStore(trace_conn)
+                recorded_subagent_facts: list[SubagentRecorded] = []
+
+                class _SubagentCapturingObserver:
+                    def on_context(self, _fact: object) -> None:
+                        return None
+
+                    def on_compaction(self, _fact: object) -> None:
+                        return None
+
+                    def on_memory_flush(self, _fact: object) -> None:
+                        return None
+
+                    def on_memory_consolidation(self, _fact: object) -> None:
+                        return None
+
+                    def on_subagent(self, fact: SubagentRecorded) -> None:
+                        recorded_subagent_facts.append(fact)
+
+                    def on_event(self, _event: object) -> None:
+                        return None
+
+                    def on_persistence(self, _fact: object) -> None:
+                        return None
+
+                model = _ScriptedModel(
+                    [
+                        (
+                            ToolCallContent(
+                                tool_call_id="main-exp-1",
+                                name="explore",
+                                arguments={"task": "查看 guide.md"},
+                            ),
+                        ),
+                        (
+                            ToolCallContent(
+                                tool_call_id="sub-read-1",
+                                name="read",
+                                arguments={
+                                    "path": "guide.md",
+                                    "intent": f"读取含秘密 {secret_token} 的文件",
+                                },
+                            ),
+                        ),
+                        "已整理 guide.md 要点。",
+                        "全部完成，请查看总结。",
+                    ],
+                    usages=(
+                        Usage(input_tokens=150, output_tokens=10, cached_tokens=20),
+                        Usage(input_tokens=100, output_tokens=20, cached_tokens=30),
+                        Usage(input_tokens=120, output_tokens=15, cached_tokens=40),
+                        Usage(input_tokens=200, output_tokens=30, cached_tokens=50),
+                    ),
+                )
+                chat = Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    model,
+                    store,
+                    lambda _u: None,
+                    settings=app_settings,
+                    observer_factories=(lambda *_: _SubagentCapturingObserver(),),
+                )
+                run_id = chat.start(role.id, text="帮我查一下 guide.md")
+                await asyncio.gather(*(run.task for run in chat.active.values()))
+
+                loaded = store.get_run(run_id)
+                assert loaded is not None
+                assert_span_tree_valid(loaded)
+                self.assertFalse(loaded.content_captured)
+                self.assertTrue(all(span.payload is None for span in loaded.spans))
+                self.assertNotIn(secret_token, loaded.model_dump_json())
+
+                self.assertEqual(len(recorded_subagent_facts), 1)
+                self.assertEqual(
+                    recorded_subagent_facts[0].parent_tool_call_id, "main-exp-1"
+                )
+
+                # Token 一次汇总，无重复计数；轮次/工具计数仅统计主循环
+                self.assertEqual(loaded.input_tokens, 570)
+                self.assertEqual(loaded.output_tokens, 75)
+                self.assertEqual(loaded.cached_tokens, 140)
+                self.assertEqual(loaded.round_count, 2)
+                self.assertEqual(loaded.tool_call_count, 1)
+                self.assertEqual(loaded.tool_error_count, 0)
+                self.assertEqual(len(extract_trace_ttft_values(loaded)), 2)
+
+                explore_span = next(
+                    s
+                    for s in loaded.spans
+                    if s.operation == "execute_tool" and s.tool_name == "explore"
+                )
+                self.assertIsNone(explore_span.input_tokens)
+                self.assertIsNone(explore_span.output_tokens)
+                self.assertIsNone(explore_span.cached_tokens)
+                self.assertEqual(explore_span.attributes.get("subagent_round_count"), 2)
+                self.assertEqual(
+                    explore_span.attributes.get("subagent_tool_call_count"), 1
+                )
+                self.assertEqual(
+                    explore_span.attributes.get("subagent_tool_error_count"), 0
+                )
+                self.assertEqual(
+                    explore_span.attributes.get("subagent_input_tokens"), 220
+                )
+                self.assertEqual(
+                    explore_span.attributes.get("subagent_output_tokens"), 35
+                )
+                self.assertEqual(
+                    explore_span.attributes.get("subagent_cached_tokens"), 70
+                )
+
+                sub_chats = [s for s in loaded.spans if s.operation == "subagent_chat"]
+                sub_tools = [
+                    s for s in loaded.spans if s.operation == "subagent_execute_tool"
+                ]
+                self.assertEqual(len(sub_chats), 2)
+                self.assertEqual(len(sub_tools), 1)
+                self.assertEqual(sub_tools[0].name, "subagent_execute_tool:read")
+                for child_span in (*sub_chats, *sub_tools):
+                    self.assertEqual(child_span.parent_span_id, explore_span.span_id)
+                    self.assertGreater(child_span.sequence, explore_span.sequence)
+                self.assertTrue(all(s.context_budget is None for s in sub_chats))
+            finally:
+                close_traces(trace_conn)
+
+            # Path 2: 直接调用 run_observed_turn（经 run_subagent_trace_scope 兜底），
+            # 验证子代理内部 model_error 不劫持父运行 stop_reason，且 capture_content=True 会脱敏载荷。
+            direct_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="direct-exp-1",
+                            name="explore",
+                            arguments={"task": "尝试查阅"},
+                        ),
+                    ),
+                    "server_error",
+                    "子代理遇到模型错误，已为您说明。",
+                ],
+                usages=(
+                    Usage(input_tokens=80, output_tokens=10),
+                    None,
+                    Usage(input_tokens=90, output_tokens=12),
+                ),
+            )
+            parent_policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"core", "memory", "workspace_read"}),
+                workspace_root=ws,
+            )
+            direct_tools = _all_parent_tools(ws, direct_model)
+            # 故意创建不显式传 on_subagent/capture 的 explore，验证 run_observed_turn 作用域自动注入
+            plain_explore = create_explore_tool(
+                model=direct_model,
+                parent_tools=direct_tools,
+                parent_policy=parent_policy,
+            )
+            direct_trace: RunTrace = await run_observed_turn(
+                RoleProfile(name="小岚", soul="温和务实"),
+                (
+                    UserMessage(
+                        message_id="u-direct",
+                        content=(TextContent(text=f"帮我查 {secret_token}"),),
+                    ),
+                ),
+                model=direct_model,
+                tools=(read_tool(ws), plain_explore),
+                policy=parent_policy,
+                capture=TraceCaptureConfig(capture_content=True),
+            )
+            assert_span_tree_valid(direct_trace)
+            self.assertEqual(direct_trace.status, "ok")
+            self.assertEqual(direct_trace.stop_reason, "completed")
+            self.assertEqual(direct_trace.input_tokens, 170)
+            self.assertEqual(direct_trace.output_tokens, 22)
+            self.assertNotIn(secret_token, direct_trace.model_dump_json())
+            sub_err_chats = [
+                s for s in direct_trace.spans if s.operation == "subagent_chat"
+            ]
+            self.assertEqual(len(sub_err_chats), 1)
+            self.assertEqual(sub_err_chats[0].status, "error")
+            self.assertEqual(sub_err_chats[0].error_type, "model_error")
+            self.assertIsNotNone(sub_err_chats[0].payload)
 
 
 if __name__ == "__main__":

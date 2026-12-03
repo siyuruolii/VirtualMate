@@ -558,6 +558,8 @@ class Chat:
                 latest_user_text=latest_user_prompt,
                 extra_tools=self.tools,
                 subagent_model=self.subagent_model,
+                on_subagent=hub.on_subagent,
+                trace_capture=self.capture,
             )
             turn_tools = assembled.tools
             policy = assembled.policy
