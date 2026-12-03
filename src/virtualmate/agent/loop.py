@@ -77,6 +77,13 @@ _FAILURE_LOOP_GUARD_SKIPPED_TEXT = (
 )
 
 
+def _request_limit_message(limit: int) -> str:
+    """生成反映当前模型请求上限的中文错误提示，默认 8 轮沿用既有常量文案。"""
+    if limit == MAX_MODEL_REQUESTS:
+        return REQUEST_LIMIT
+    return f"本次运行已达到 {limit} 次模型请求上限。"
+
+
 def _loop_guard_tool_result(call: ToolCallContent, text: str) -> ToolResultMessage:
     """构造带 loop_guard 熔断元数据的错误工具结果消息。"""
     return tool_result(
@@ -174,8 +181,12 @@ async def run_agent_loop(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    max_model_requests: int = MAX_MODEL_REQUESTS,
+    final_round_wrap_up: bool = False,
 ) -> AsyncGenerator[AgentEvent]:
     """发布完整运行事件，执行轮前/轮间/超限治理、审批映射与安全状态传递。"""
+    if max_model_requests < 1:
+        raise ValueError("max_model_requests 必须大于或等于 1。")
     messages_added: list[Message] = []
 
     def finish(status: RunStatus, error: str | None = None) -> AgentEndEvent:
@@ -211,7 +222,7 @@ async def run_agent_loop(
             else RunSecurityState()
         )
         wrap_up_only = False
-        for number in range(1, MAX_MODEL_REQUESTS + 1):
+        for number in range(1, max_model_requests + 1):
             if stop.is_set():
                 yield finish("cancelled")
                 return
@@ -249,6 +260,14 @@ async def run_agent_loop(
                         yield finish("error", step.error or RUN_FAILURE)
                         return
                     request = step.request
+
+            if (
+                final_round_wrap_up
+                and number == max_model_requests
+                and max_model_requests > 1
+                and request.tools
+            ):
+                request = replace(request, tools=())
 
             yield TurnStartEvent(run_id=run_id, round_number=number)
             assistant = None
@@ -299,7 +318,7 @@ async def run_agent_loop(
                     and assistant is None
                     and not stop.is_set()
                     and compactor is not None
-                    and number < MAX_MODEL_REQUESTS
+                    and number < max_model_requests
                     and compactor.can_recover_overflow(request, round_number=number)
                 ):
                     yield CompactionStartEvent(
@@ -336,7 +355,7 @@ async def run_agent_loop(
             assert assistant is not None
             history: list[Message] = [*request.messages, assistant]
             tool_results: list[ToolResultMessage] = []
-            capped = number == MAX_MODEL_REQUESTS
+            capped = number == max_model_requests
             finalize_reason: Literal["repeat", "consecutive_failures"] | None = None
             for call in calls:
                 if stop.is_set() or status == "cancelled":
@@ -351,7 +370,9 @@ async def run_agent_loop(
                     result = _loop_guard_tool_result(call, _LOOP_GUARD_WRAP_UP_TEXT)
                 elif capped:
                     result = failed_tool_result(
-                        call, REQUEST_LIMIT, error_type="request_limit"
+                        call,
+                        _request_limit_message(max_model_requests),
+                        error_type="request_limit",
                     )
                 elif finalize_reason == "repeat":
                     result = _loop_guard_tool_result(
@@ -454,7 +475,7 @@ async def run_agent_loop(
                 if stop.is_set():
                     status = "cancelled"
                 elif capped:
-                    status, error = "error", REQUEST_LIMIT
+                    status, error = "error", _request_limit_message(max_model_requests)
                 elif wrap_up_only:
                     status, error = "error", "工具循环已熔断，模型未生成最终回复。"
                 elif assistant.finish_reason != "tool_calls":

@@ -7,6 +7,7 @@ from typing import Literal, assert_never
 
 from .memory import Memory, MemoryCategory, format_memories_section
 from .tool import CapabilityDomain, ToolMetadata
+from .tools.explore import EXPLORE_TOOL
 
 _CLOSING_EXAMPLE_DIALOGUE_TAG = re.compile(r"</example_dialogue>", re.IGNORECASE)
 _CLOSING_PERSONA_UPDATE_TAG = re.compile(r"</persona_update>", re.IGNORECASE)
@@ -124,6 +125,10 @@ def _build_guidance_section(
     if has_time:
         lines.append(
             "- 时间感知：你不直接感知当前日期与时间；涉及今天、星期几、相对日期换算或实时时间时，先调用 `get_local_time`。"
+        )
+    if EXPLORE_TOOL in tool_names:
+        lines.append(
+            "- 探索任务分流：需要翻阅多个文件、消化长网页或跨源核对资料时，调用 `explore` 隔离检索噪音并写明调研目标；读取单一已知短文件、查当前时间或单条记忆时直接调用对应原工具，不无故派生子代理。"
         )
     if has_memory_write or has_memory_search or has_memory_domain:
         lines.append("- 记忆与回忆分工：")

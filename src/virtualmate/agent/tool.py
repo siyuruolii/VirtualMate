@@ -58,6 +58,17 @@ type ContentTrust = Literal["trusted", "workspace", "external"]
 type ToolIdempotency = Literal["read_only", "idempotent_write", "non_idempotent"]
 type SideEffectState = Literal["not_committed", "uncertain"]
 
+_CONTENT_TRUST_RANK: dict[ContentTrust, int] = {
+    "trusted": 0,
+    "workspace": 1,
+    "external": 2,
+}
+
+
+def max_content_trust(a: ContentTrust, b: ContentTrust) -> ContentTrust:
+    """按 trusted < workspace < external 单调返回两者中更不可信的等级。"""
+    return a if _CONTENT_TRUST_RANK[a] >= _CONTENT_TRUST_RANK[b] else b
+
 
 @dataclass(frozen=True)
 class ToolMetadata:

@@ -8,13 +8,16 @@ from virtualmate.agent import (
     CapabilityDomain,
     HistoryReader,
     MemoryStore,
+    Model,
     RunPermissionPolicy,
     Tool,
     bash_tool,
+    create_explore_tool,
     extract_user_urls,
     filter_permitted_tools,
     local_time_tool,
     memory_tools,
+    should_expose_explore,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
@@ -136,8 +139,9 @@ def assemble_turn_tools(
     history: Sequence[Message],
     latest_user_text: str | None = None,
     extra_tools: tuple[Tool, ...] = (),
+    subagent_model: Model | None = None,
 ) -> _AssembledTurnPolicy:
-    """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具。"""
+    """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(global_settings, project_root)
     enabled_domains = compute_effective_domains(global_settings, workspace_root)
     user_urls = extract_latest_user_urls(history, latest_user_text=latest_user_text)
@@ -163,6 +167,17 @@ def assemble_turn_tools(
         assembled.append(bash_tool(workspace_root))
 
     merged = _merge_turn_tools(tuple(assembled), extra_tools)
+    if subagent_model is not None and should_expose_explore(policy):
+        merged = _merge_turn_tools(
+            merged,
+            (
+                create_explore_tool(
+                    model=subagent_model,
+                    parent_tools=merged,
+                    parent_policy=policy,
+                ),
+            ),
+        )
     permitted_tools = filter_permitted_tools(merged, policy)
     return _AssembledTurnPolicy(
         tools=permitted_tools,

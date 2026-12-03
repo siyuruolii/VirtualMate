@@ -37,6 +37,7 @@ from .tool import (
     TransientToolError,
     failed_tool_result,
     format_validation_error,
+    max_content_trust,
     run_tainted_scope,
     tool_result,
 )
@@ -103,10 +104,26 @@ type ToolExecutionStep = (
 
 @dataclass(frozen=True)
 class _ExecutionResult:
-    """内部承载 Stage 3 终态消息与是否产出内容的标记。"""
+    """内部承载 Stage 3 终态消息、有效可信度与是否产出内容的标记。"""
 
     message: ToolResultMessage
     produced_output: bool
+    effective_trust: ContentTrust = "trusted"
+
+
+def _resolve_effective_content_trust(
+    static_trust: ContentTrust,
+    metadata: Mapping[str, JsonValue],
+) -> ContentTrust:
+    """结合工具返回元数据声明的动态可信度与静态保底值，仅允许单调提升。"""
+    raw = metadata.get("content_trust")
+    if raw == "trusted":
+        return max_content_trust(static_trust, "trusted")
+    if raw == "workspace":
+        return max_content_trust(static_trust, "workspace")
+    if raw == "external":
+        return max_content_trust(static_trust, "external")
+    return static_trust
 
 
 def _fence_untrusted_result(
@@ -340,13 +357,15 @@ async def _run_tool_body(
             )
 
     scrubbed = scrub_tool_result(raw_result, record_metadata=True)
-    final_result = _fence_untrusted_result(
-        call.name, scrubbed, tool.metadata.content_trust
+    effective_trust = _resolve_effective_content_trust(
+        tool.metadata.content_trust, scrubbed.metadata
     )
+    final_result = _fence_untrusted_result(call.name, scrubbed, effective_trust)
     produced_output = any(block.text for block in final_result.content)
     return _ExecutionResult(
         _with_retry_count(tool_result(call, final_result), retries_used),
         produced_output,
+        effective_trust,
     )
 
 
@@ -519,6 +538,16 @@ async def execute_tool(
         else:
             yield ToolProgressSnapshot(content=item)
     assert outcome is not None
-    if tool.metadata.content_trust != "trusted" and outcome.produced_output:
-        next_security = next_security.mark_tainted(call.name)
+    if outcome.effective_trust != "trusted" and outcome.produced_output:
+        raw_sources = outcome.message.metadata.get("taint_sources")
+        taint_sources = (
+            [src for src in raw_sources if isinstance(src, str) and src]
+            if isinstance(raw_sources, list)
+            else []
+        )
+        if taint_sources:
+            for source in taint_sources:
+                next_security = next_security.mark_tainted(source)
+        else:
+            next_security = next_security.mark_tainted(call.name)
     yield ToolCallOutcome(message=outcome.message, security=next_security)

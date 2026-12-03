@@ -329,6 +329,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "delete_file",
                         "web_fetch",
                         "bash",
+                        "explore",
                     ],
                 )
                 self.assertIn(
@@ -387,6 +388,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "find_files",
                         "read",
                         "search_files",
+                        "explore",
                     ],
                 )
                 self.assertNotIn(
@@ -431,6 +433,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "save_memory",
                         "archive_memory",
                         "web_fetch",
+                        "explore",
                     ],
                 )
 
