@@ -99,13 +99,15 @@ class _RoleMemoryStoreAdapter(MemoryStore):
         *,
         default_source_entry_id: str | None,
         today_local: str,
+        now_iso: Callable[[], str] | None = None,
         on_mutated: Callable[[], None] | None = None,
     ) -> None:
-        """绑定角色仓储、角色标识、来源消息标识、本地日期与变更广播回调。"""
+        """绑定角色仓储、角色标识、来源消息标识、本地日期、可选时钟与变更广播回调。"""
         self._memories = memories
         self._role_id = role_id
         self._default_source_entry_id = default_source_entry_id
         self._today_local = today_local
+        self._now_iso = now_iso
         self._on_mutated = on_mutated
 
     def list_active(self) -> tuple[Memory, ...]:
@@ -138,18 +140,33 @@ class _RoleMemoryStoreAdapter(MemoryStore):
             else self._default_source_entry_id
         )
         with _translate_sqlite_errors():
-            result = self._memories.save_governed(
-                self._role_id,
-                text=text,
-                category=category,
-                keywords=keywords,
-                replaces_ids=replaces_ids,
-                pinned=pinned,
-                expires_at=expires_at,
-                ttl_days=ttl_days,
-                source_entry_id=effective_source,
-                today_local=self._today_local,
-            )
+            if self._now_iso is not None:
+                result = self._memories.save_governed(
+                    self._role_id,
+                    text=text,
+                    category=category,
+                    keywords=keywords,
+                    replaces_ids=replaces_ids,
+                    pinned=pinned,
+                    expires_at=expires_at,
+                    ttl_days=ttl_days,
+                    source_entry_id=effective_source,
+                    today_local=self._today_local,
+                    now=self._now_iso(),
+                )
+            else:
+                result = self._memories.save_governed(
+                    self._role_id,
+                    text=text,
+                    category=category,
+                    keywords=keywords,
+                    replaces_ids=replaces_ids,
+                    pinned=pinned,
+                    expires_at=expires_at,
+                    ttl_days=ttl_days,
+                    source_entry_id=effective_source,
+                    today_local=self._today_local,
+                )
         if self._on_mutated is not None:
             self._on_mutated()
         return MemorySaveResult(
@@ -162,7 +179,12 @@ class _RoleMemoryStoreAdapter(MemoryStore):
     def archive(self, memory_id: str) -> str:
         """将当前角色的指定活跃记忆移入已归档安全网并推送变更通知。"""
         with _translate_sqlite_errors():
-            archived = self._memories.archive(self._role_id, memory_id)
+            if self._now_iso is not None:
+                archived = self._memories.archive(
+                    self._role_id, memory_id, now=self._now_iso()
+                )
+            else:
+                archived = self._memories.archive(self._role_id, memory_id)
         if self._on_mutated is not None:
             self._on_mutated()
         return archived.id
@@ -177,13 +199,23 @@ class _RoleMemoryStoreAdapter(MemoryStore):
     ) -> tuple[MemorySearchItem, ...]:
         """检索或按分类浏览当前角色的记忆条目。"""
         with _translate_sqlite_errors():
-            rows = self._memories.search_for_role(
-                self._role_id,
-                query,
-                category=category,
-                include_archived=include_archived,
-                limit=limit,
-            )
+            if self._now_iso is not None:
+                rows = self._memories.search_for_role(
+                    self._role_id,
+                    query,
+                    category=category,
+                    include_archived=include_archived,
+                    limit=limit,
+                    now=self._now_iso(),
+                )
+            else:
+                rows = self._memories.search_for_role(
+                    self._role_id,
+                    query,
+                    category=category,
+                    include_archived=include_archived,
+                    limit=limit,
+                )
         return tuple(
             MemorySearchItem(
                 id=row.id,
@@ -223,11 +255,19 @@ class _RoleMemoryStoreAdapter(MemoryStore):
             ),
         )
         with _translate_sqlite_errors():
-            result = self._memories.apply_consolidation_plan(
-                self._role_id,
-                plan,
-                today_local=self._today_local,
-            )
+            if self._now_iso is not None:
+                result = self._memories.apply_consolidation_plan(
+                    self._role_id,
+                    plan,
+                    today_local=self._today_local,
+                    now=self._now_iso(),
+                )
+            else:
+                result = self._memories.apply_consolidation_plan(
+                    self._role_id,
+                    plan,
+                    today_local=self._today_local,
+                )
         if (
             not result.circuit_breaker_tripped
             and (result.created_count > 0 or result.archived_count > 0)

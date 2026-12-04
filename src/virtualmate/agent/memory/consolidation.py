@@ -46,7 +46,6 @@ _CATEGORY_LABELS: dict[ConsolidationCategory, str] = {
     "note": "近期便签 (note)",
 }
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
-_CONSOLIDATION_MAX_OUTPUT_TOKENS = 1500
 
 CONSOLIDATION_SYSTEM_PROMPT_TEMPLATE = """你是一位谨慎、克制的角色长期记忆整理助手，只输出严格 JSON 增量操作计划，绝不全量重写。
 当前本地日期：{today_local}
@@ -305,7 +304,6 @@ async def run_memory_consolidation(
                 ),
             ),
             tools=(),
-            max_output_tokens=_CONSOLIDATION_MAX_OUTPUT_TOKENS,
         )
 
         terminal: AssistantSnapshot | None = None

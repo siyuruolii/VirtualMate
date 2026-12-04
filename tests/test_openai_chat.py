@@ -333,6 +333,168 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 assert message.usage is not None
                 self.assertEqual(message.usage.cached_tokens, expected_cached)
 
+    async def test_length_finish_reason_preserves_text_and_trailing_usage(self) -> None:
+        sse = b"".join(
+            (
+                chunk({"role": "assistant", "content": "partial "}),
+                chunk({"content": "output"}),
+                chunk({}, finish="length"),
+                frame(
+                    {
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": 100,
+                            "completion_tokens": 80,
+                            "total_tokens": 180,
+                            "prompt_tokens_details": {"cached_tokens": 64},
+                        },
+                    }
+                ),
+                b"data: [DONE]\n\n",
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model"
+                ).stream_response(
+                    ModelInput(instructions="sys", messages=(), max_output_tokens=80),
+                    asyncio.Event(),
+                )
+            ]
+
+        self.assertFalse(any(isinstance(e, AssistantErrorEvent) for e in events))
+        done = events[-1]
+        assert isinstance(done, AssistantDoneEvent)
+        self.assertEqual(done.reason, "length")
+        self.assertEqual(done.message.finish_reason, "length")
+        self.assertEqual(
+            "".join(b.text for b in done.message.content if isinstance(b, TextContent)),
+            "partial output",
+        )
+        assert done.message.usage is not None
+        self.assertEqual(
+            (
+                done.message.usage.input_tokens,
+                done.message.usage.output_tokens,
+                done.message.usage.cached_tokens,
+            ),
+            (100, 80, 64),
+        )
+
+    async def test_empty_content_filter_maps_to_content_safety_without_retry(
+        self,
+    ) -> None:
+        calls = 0
+        sse = b"".join(
+            (
+                chunk({"role": "assistant", "content": ""}),
+                chunk({}, finish="content_filter"),
+                b"data: [DONE]\n\n",
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model", max_retries=2
+                ).stream_response(
+                    ModelInput(instructions="sys", messages=()),
+                    asyncio.Event(),
+                )
+            ]
+
+        self.assertEqual(calls, 1)
+        err = events[-1]
+        assert isinstance(err, AssistantErrorEvent)
+        self.assertEqual(err.error_kind, "content_safety")
+
+    async def test_assembles_multi_chunk_tool_call_fragments(self) -> None:
+        sse = b"".join(
+            (
+                chunk(
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_",
+                                "type": "function",
+                                "function": {"name": "get_local", "arguments": "{"},
+                            }
+                        ],
+                    }
+                ),
+                chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "123",
+                                "function": {"name": "_time", "arguments": "}"},
+                            }
+                        ]
+                    }
+                ),
+                chunk({}, finish="tool_calls"),
+                b"data: [DONE]\n\n",
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model"
+                ).stream_response(
+                    ModelInput(instructions="sys", messages=()),
+                    asyncio.Event(),
+                )
+            ]
+
+        done = events[-1]
+        assert isinstance(done, AssistantDoneEvent)
+        self.assertEqual(done.reason, "toolUse")
+        self.assertEqual(
+            done.message.content,
+            (
+                ToolCallContent(
+                    tool_call_id="call_123",
+                    name="get_local_time",
+                    arguments={},
+                ),
+            ),
+        )
+
     async def test_cancelling_a_pending_sse_read_closes_response_and_keeps_text(
         self,
     ) -> None:

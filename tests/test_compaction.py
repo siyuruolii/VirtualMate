@@ -1094,6 +1094,54 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             overflow_step.request.inline_notices, (dropped_notice, kept_tail_notice)
         )
 
+    async def test_truncated_length_summary_is_rejected_and_preserves_usage(
+        self,
+    ) -> None:
+        from virtualmate.agent.compaction.summarizer import generate_compaction_summary
+        from virtualmate.agent.context import WorkspaceFileTracks
+        from virtualmate.messages import Usage
+
+        test_case = self
+
+        class LengthSummaryModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                test_case.assertIsNone(request.max_output_tokens)
+                yield ProviderResponseStartEvent(model="synthetic-model")
+                yield ProviderTextDeltaEvent(delta="### 互动近况与约定\n被服务端截断")
+                yield ProviderResponseEndEvent(
+                    finish_reason="length",
+                    message=AssistantSnapshot(
+                        usage=Usage(
+                            input_tokens=320, output_tokens=4096, cached_tokens=128
+                        )
+                    ),
+                )
+
+        result = await generate_compaction_summary(
+            prefix=(_user("u-1", "一" * 400), _assistant("a-1", "二" * 400)),
+            previous_summary=None,
+            previous_summary_token_units=0,
+            prefix_tokens=800,
+            tracks=WorkspaceFileTracks(),
+            policy=CompactionPolicy(
+                trigger_tokens=100,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=10,
+            ),
+            trigger="watermark",
+            model=LengthSummaryModel(),
+            stop=asyncio.Event(),
+        )
+        self.assertFalse(result.cancelled)
+        self.assertEqual(result.rejected_reason, "truncated_summary")
+        self.assertEqual(result.input_tokens, 320)
+        self.assertEqual(result.output_tokens, 4096)
+        self.assertEqual(result.cached_tokens, 128)
+        self.assertEqual(result.resolved_model, "synthetic-model")
+
 
 if __name__ == "__main__":
     unittest.main()

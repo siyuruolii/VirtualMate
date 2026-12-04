@@ -94,7 +94,7 @@ class CompactionPolicyTest(unittest.TestCase):
         self.assertEqual(default.min_prefix_tokens, 6_400)
         self.assertEqual(default.min_gain_ratio, 0.20)
         self.assertEqual(default.max_summary_input_tokens, 41_600)
-        self.assertEqual(default.max_summary_output_tokens, 1_500)
+        self.assertIsNone(default.max_summary_output_tokens)
 
         trigger: CompactionTrigger = "watermark"
         self.assertIn(trigger, ("watermark", "inter_round", "overflow"))
@@ -140,16 +140,16 @@ class CompactionPolicyTest(unittest.TestCase):
 
     def test_for_context_window_five_tiers_and_for_model(self) -> None:
         expected_tiers = (
-            (32_000, CompactionPolicy(24_000, 8_000, 2, 3_200, 0.20, 20_800, 1_500)),
-            (64_000, CompactionPolicy(48_000, 16_000, 2, 6_400, 0.20, 41_600, 1_500)),
-            (128_000, CompactionPolicy(96_000, 32_000, 2, 8_000, 0.20, 83_200, 1_500)),
+            (32_000, CompactionPolicy(24_000, 8_000, 2, 3_200, 0.20, 20_800, None)),
+            (64_000, CompactionPolicy(48_000, 16_000, 2, 6_400, 0.20, 41_600, None)),
+            (128_000, CompactionPolicy(96_000, 32_000, 2, 8_000, 0.20, 83_200, None)),
             (
                 200_000,
-                CompactionPolicy(150_000, 32_000, 2, 8_000, 0.20, 120_000, 1_500),
+                CompactionPolicy(150_000, 32_000, 2, 8_000, 0.20, 120_000, None),
             ),
             (
                 1_000_000,
-                CompactionPolicy(160_000, 32_000, 2, 8_000, 0.20, 120_000, 1_500),
+                CompactionPolicy(160_000, 32_000, 2, 8_000, 0.20, 120_000, None),
             ),
         )
         for window, expected in expected_tiers:

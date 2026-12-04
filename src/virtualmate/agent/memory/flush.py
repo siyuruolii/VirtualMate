@@ -186,7 +186,6 @@ async def run_pre_compaction_flush(
             ),
         ),
         tools=(),
-        max_output_tokens=800,
         max_retries_override=1,
     )
 

@@ -166,6 +166,15 @@ async def generate_compaction_summary(
             resolved_model=resolved_model,
         )
 
+    if terminal.finish_reason == "length":
+        return SummaryCallResult(
+            rejected_reason="truncated_summary",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            resolved_model=resolved_model,
+        )
+
     summary_text = "".join(
         block.text for block in terminal.content if isinstance(block, TextContent)
     ).strip()

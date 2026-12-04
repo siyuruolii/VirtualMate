@@ -511,6 +511,187 @@ class TestEvalV2LongMemEval(unittest.TestCase):
                 )
                 self.assertIsNotNone(cloned.business_db_path)
 
+    def test_synthesize_task_sets_reference_time_iso(self) -> None:
+        from virtualmate.evaluation.benchmarks.longmemeval import (
+            LongMemEvalRecord,
+            synthesize_longmemeval_task,
+        )
+
+        with_date = LongMemEvalRecord(
+            question_id="q_dated",
+            question_type="temporal-reasoning",
+            question="When did I visit?",
+            answer="May 2023",
+            question_date="2023/05/31 (Wed) 06:48",
+        )
+        task_dated = synthesize_longmemeval_task(with_date)
+        self.assertEqual(
+            task_dated.setup.reference_time_iso, "2023-05-31T06:48:00+00:00"
+        )
+
+        without_date = LongMemEvalRecord(
+            question_id="q_undated",
+            question_type="single-session-user",
+            question="What tea?",
+            answer="oolong",
+            question_date="",
+        )
+        task_undated = synthesize_longmemeval_task(without_date)
+        self.assertIsNone(task_undated.setup.reference_time_iso)
+
+    def test_memory_extract_retains_uncompacted_window_when_chunk_compaction_fails(
+        self,
+    ) -> None:
+        from virtualmate.agent.provider_events import AssistantErrorEvent
+        from virtualmate.evaluation.benchmarks.longmemeval import (
+            LongMemEvalRecord,
+            LongMemEvalTurn,
+            synthesize_longmemeval_task,
+        )
+
+        test_case = self
+
+        class _FlakyCompactionModel:
+            def __init__(self) -> None:
+                self.compaction_calls = 0
+
+            async def stream_response(
+                self, request: ModelInput, stop: asyncio.Event
+            ) -> AsyncGenerator[AssistantMessageEvent]:
+                del stop
+                test_case.assertIsNone(request.max_output_tokens)
+                yield AssistantStartEvent(
+                    partial=AssistantSnapshot(
+                        model="flaky-extractor", content=(), finish_reason=None
+                    )
+                )
+                if (
+                    "记忆提取器" in request.instructions
+                    or "FlushPlan" in request.instructions
+                    or '"operations"' in request.instructions
+                ):
+                    yield AssistantDoneEvent(
+                        reason="stop",
+                        message=AssistantSnapshot(
+                            model="flaky-extractor",
+                            content=(TextContent(text='{"operations": []}'),),
+                            finish_reason="stop",
+                        ),
+                    )
+                    return
+
+                self.compaction_calls += 1
+                if self.compaction_calls == 1:
+                    yield AssistantErrorEvent(
+                        reason="error",
+                        error=AssistantSnapshot(
+                            model="flaky-extractor", content=(), finish_reason="error"
+                        ),
+                        error_kind="provider_error",
+                    )
+                    return
+
+                yield AssistantDoneEvent(
+                    reason="stop",
+                    message=AssistantSnapshot(
+                        model="flaky-extractor",
+                        content=(
+                            TextContent(
+                                text=(
+                                    "### 互动近况与约定\n历史对话摘要。\n"
+                                    "### 关键事实与用户决策\n保留事实-1 与 事实-2。\n"
+                                    "### 工作区与工具状态\n无\n"
+                                    "### 当前待续事项\n无"
+                                )
+                            ),
+                        ),
+                        finish_reason="stop",
+                    ),
+                )
+
+        record = LongMemEvalRecord(
+            question_id="flaky_extract_1",
+            question_type="multi-session",
+            question="What happened?",
+            answer="fact-1 and fact-2",
+            question_date="2023/05/31 (Wed) 06:48",
+            haystack_session_ids=("s1", "s2", "s3"),
+            haystack_dates=(
+                "2023/05/01 (Mon) 10:00",
+                "2023/05/10 (Wed) 10:00",
+                "2023/05/20 (Sat) 10:00",
+            ),
+            haystack_sessions=(
+                (
+                    LongMemEvalTurn(
+                        role="user", content="Session 1 fact-1 " + ("detail " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Got session 1."),
+                    LongMemEvalTurn(
+                        role="user", content="More on session 1 " + ("info " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Noted."),
+                    LongMemEvalTurn(
+                        role="user", content="Extra on session 1 " + ("note " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Saved."),
+                ),
+                (
+                    LongMemEvalTurn(
+                        role="user", content="Session 2 fact-2 " + ("detail " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Got session 2."),
+                    LongMemEvalTurn(
+                        role="user", content="More on session 2 " + ("info " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Noted."),
+                ),
+                (
+                    LongMemEvalTurn(
+                        role="user", content="Session 3 fact-3 " + ("detail " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Got session 3."),
+                    LongMemEvalTurn(
+                        role="user", content="More on session 3 " + ("info " * 40)
+                    ),
+                    LongMemEvalTurn(role="assistant", content="Noted."),
+                ),
+            ),
+        )
+        task = synthesize_longmemeval_task(record)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset_dir = root / "ds"
+            dataset_dir.mkdir()
+            (dataset_dir / "longmemeval_s_cleaned.json").write_text(
+                json.dumps([record.model_dump()]), encoding="utf-8"
+            )
+            flaky_model = _FlakyCompactionModel()
+            adapter = LongMemEvalAdapter(
+                extraction_model=flaky_model,
+                chunk_trigger_tokens=50,
+            )
+            snap = adapter.prepare_snapshot(
+                task,
+                1,
+                output=root / "prep",
+                ingest_strategy="memory_extract",
+                dataset_dir=dataset_dir,
+            )
+            assert snap.business_db_path is not None
+            with closing(connect(Path(snap.business_db_path))) as conn:
+                role = Roles(conn).list()[0]
+                timeline = Conversations(conn).timeline_for_role(role.id)
+                compactions = [e for e in timeline if isinstance(e, CompactionEntry)]
+                self.assertEqual(len(compactions), 2)
+                self.assertEqual(
+                    sum(c.compacted_message_count for c in compactions), 10
+                )
+                self.assertEqual(
+                    compactions[1].previous_compaction_entry_id, compactions[0].entry_id
+                )
+                self.assertEqual(flaky_model.compaction_calls, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

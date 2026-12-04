@@ -3142,3 +3142,155 @@ class ConversationsPreviewTest(unittest.TestCase):
             roles.delete(role_a.id)
             after_delete = conversations.latest_previews()
             self.assertEqual(set(after_delete.keys()), {role_b.id})
+
+
+class ReferenceWallClockTest(unittest.IsolatedAsyncioTestCase):
+    async def test_parse_wall_clock_and_reference_time_prevents_stale_note_expiry(
+        self,
+    ) -> None:
+        import os
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+
+        from virtualmate.application import RoleMemoryLifecycle
+        from virtualmate.desktop.__main__ import _parse_wall_clock
+        from virtualmate.role_memory import RoleMemories
+        from virtualmate.settings import AppSettings
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(_parse_wall_clock())
+
+        with patch.dict(
+            os.environ, {"VIRTUALMATE_NOW_ISO": "2023-05-31T06:48:00Z"}, clear=True
+        ):
+            parsed_clock = _parse_wall_clock()
+            assert parsed_clock is not None
+            sample_a = parsed_clock()
+            sample_b = parsed_clock()
+            self.assertEqual(sample_a.year, 2023)
+            self.assertEqual(sample_a.month, 5)
+            self.assertEqual(sample_a.day, 31)
+            self.assertGreaterEqual(sample_b, sample_a)
+
+        with patch.dict(
+            os.environ, {"VIRTUALMATE_NOW_ISO": "2023-05-31T06:48:00"}, clear=True
+        ):
+            naive_clock = _parse_wall_clock()
+            assert naive_clock is not None
+            self.assertIsNotNone(naive_clock().tzinfo)
+
+        with patch.dict(
+            os.environ, {"VIRTUALMATE_NOW_ISO": "not-a-timestamp"}, clear=True
+        ):
+            with self.assertRaises(ValueError):
+                _parse_wall_clock()
+
+        class TimeInspectModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__()
+                self.saw_local_time = False
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                if any(
+                    getattr(m, "name", None) == "get_local_time"
+                    for m in request.messages
+                ):
+                    self.saw_local_time = True
+                    yield ProviderTextDeltaEvent(delta="已核对历史参考时间。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderToolCallEvent(
+                    tool_call=ToolCallContent(
+                        tool_call_id="tc-time", name="get_local_time", arguments={}
+                    )
+                )
+                yield ProviderResponseEndEvent(
+                    finish_reason="tool_calls", message=AssistantSnapshot()
+                )
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "clock.sqlite3"
+            with closing(connect(db_path)) as connection:
+                roles = Roles(connection)
+                conversations = Conversations(connection)
+                memories = RoleMemories(connection)
+                settings = AppSettings(connection)
+                role = roles.create("小岚", "温和")
+                note = memories.add(
+                    role.id,
+                    "2023年春季露营计划",
+                    category="note",
+                    expires_at="2023-06-15",
+                    today_local="2023-05-20",
+                    now="2023-05-20T10:00:00+00:00",
+                )
+
+                def ref_clock() -> datetime:
+                    return datetime(2023, 5, 31, 6, 48, tzinfo=UTC)
+
+                ended = asyncio.Event()
+                sink = RecordingTraceSink()
+
+                def notify(update: ChatUpdate) -> None:
+                    if update.outcome is not None:
+                        ended.set()
+
+                model = TimeInspectModel()
+                chat = Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    model,
+                    sink,
+                    notify,
+                    settings=settings,
+                    wall_clock=ref_clock,
+                )
+                lifecycle = RoleMemoryLifecycle(
+                    roles, memories, chat, wall_clock=ref_clock
+                )
+                try:
+                    listed = lifecycle.list(role.id, status="active")
+                    self.assertEqual([m.id for m in listed], [note.id])
+
+                    chat.start(role.id, text="现在是什么时候？")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await chat.close()
+
+                self.assertTrue(model.saw_local_time)
+                active_after = memories.list_for_role(role.id, status="active")
+                self.assertEqual([m.id for m in active_after], [note.id])
+                from virtualmate.conversations import MessageEntry
+                from virtualmate.messages import ToolResultMessage
+
+                entries = conversations.entries_for_role(role.id)
+                tool_results = [
+                    e
+                    for e in entries
+                    if isinstance(e, MessageEntry)
+                    and isinstance(e.message, ToolResultMessage)
+                ]
+                self.assertTrue(
+                    any(
+                        "2023-05-31" in m.text
+                        for tr in tool_results
+                        for m in tr.message.content
+                        if hasattr(m, "text")
+                    )
+                )
+
+                # Without wall_clock override (default current year > 2023), the 2023 note expires.
+                default_chat = Chat(
+                    roles, conversations, memories, TimeInspectModel(), sink, notify
+                )
+                default_lifecycle = RoleMemoryLifecycle(roles, memories, default_chat)
+                expired_list = default_lifecycle.list(role.id, status="active")
+                self.assertEqual(expired_list, [])
+                await default_chat.close()

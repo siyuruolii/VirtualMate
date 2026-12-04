@@ -80,10 +80,17 @@ class _ActiveConsolidation:
 class _RoleConsolidationStore(ConsolidationMemoryStore):
     """为单个角色适配 RoleMemories，向整理编排器暴露窄读取与单事务提交接口。"""
 
-    def __init__(self, memories: RoleMemories, role_id: str) -> None:
-        """绑定目标角色的记忆仓储与角色标识。"""
+    def __init__(
+        self,
+        memories: RoleMemories,
+        role_id: str,
+        *,
+        now_iso: Callable[[], str] | None = None,
+    ) -> None:
+        """绑定目标角色的记忆仓储、角色标识与可选参考 UTC 时钟回调。"""
         self._memories = memories
         self._role_id = role_id
+        self._now_iso = now_iso
 
     def list_active(self) -> Sequence[ConsolidationMemoryItem]:
         """读取指定角色的当前全部活跃记忆并投影为只读整理快照。"""
@@ -129,11 +136,19 @@ class _RoleConsolidationStore(ConsolidationMemoryStore):
                 "记忆整理生成的条目字段格式无效或超出限制，未写入任何变更。"
             ) from exc
 
-        result = self._memories.apply_consolidation_plan(
-            self._role_id,
-            domain_plan,
-            today_local=today_local,
-        )
+        if self._now_iso is not None:
+            result = self._memories.apply_consolidation_plan(
+                self._role_id,
+                domain_plan,
+                today_local=today_local,
+                now=self._now_iso(),
+            )
+        else:
+            result = self._memories.apply_consolidation_plan(
+                self._role_id,
+                domain_plan,
+                today_local=today_local,
+            )
         return ConsolidationStepOutcome(
             status="error" if result.circuit_breaker_tripped else "ok",
             merged_source_count=result.merged_source_count,
@@ -164,8 +179,9 @@ class RoleMemoryLifecycle:
         on_consolidation_trace: Callable[[str, MemoryConsolidationRecorded], object]
         | None = None,
         on_invalidate_memory_snapshot: Callable[[str], None] | None = None,
+        wall_clock: Callable[[], datetime] | None = None,
     ) -> None:
-        """接收仓储、运行守卫以及可选会话仓储、模型、运行登记、轨迹、整理通知与热窗失效回调。"""
+        """接收仓储、运行守卫以及可选会话仓储、模型、运行登记、轨迹、整理通知、热窗失效与参考时钟回调。"""
         self.roles = roles
         self.memories = memories
         self.runs = runs
@@ -176,8 +192,24 @@ class RoleMemoryLifecycle:
         self._on_consolidation = on_consolidation
         self._on_consolidation_trace = on_consolidation_trace
         self._on_invalidate_memory_snapshot = on_invalidate_memory_snapshot
+        self._wall_clock = wall_clock
         self._active_by_role: dict[str, _ActiveConsolidation] = {}
         self._active_by_run_id: dict[str, _ActiveConsolidation] = {}
+
+    def _wall_now(self) -> datetime:
+        """返回带时区的当前参考时间，未注入 wall_clock 时使用本机系统时间。"""
+        if self._wall_clock is None:
+            return datetime.now().astimezone()
+        current = self._wall_clock()
+        return current if current.tzinfo is not None else current.replace(tzinfo=UTC)
+
+    def _wall_now_iso(self) -> str:
+        """返回当前参考时间对应的 UTC ISO-8601 字符串。"""
+        return self._wall_now().astimezone(UTC).isoformat()
+
+    def _today_local(self) -> str:
+        """返回当前参考时间对应的本地 YYYY-MM-DD 日期字符串。"""
+        return self._wall_now().date().isoformat()
 
     def _record_memory_update(
         self,
@@ -231,7 +263,10 @@ class RoleMemoryLifecycle:
         """校验角色并返回记忆列表；仅在角色空闲且查询包含活跃记忆时执行惰性过期写。"""
         self.roles.get(role_id)
         if not self.has_active_run(role_id) and status in ("active", "all"):
-            self.memories.expire_stale_notes(role_id)
+            if self._wall_clock is not None:
+                self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
+            else:
+                self.memories.expire_stale_notes(role_id)
         return self.memories.list_for_role(
             role_id, status=status, category=category, query=query
         )
@@ -254,15 +289,28 @@ class RoleMemoryLifecycle:
     ) -> RoleMemory:
         """在角色空闲时校验并新增一条记忆，并在已有历史对话时记录带外新增提醒。"""
         self._require_idle(role_id)
-        created = self.memories.add(
-            role_id,
-            text,
-            category=category,
-            keywords=keywords,
-            pinned=pinned,
-            expires_at=expires_at,
-            ttl_days=ttl_days,
-        )
+        if self._wall_clock is not None:
+            created = self.memories.add(
+                role_id,
+                text,
+                category=category,
+                keywords=keywords,
+                pinned=pinned,
+                expires_at=expires_at,
+                ttl_days=ttl_days,
+                today_local=self._today_local(),
+                now=self._wall_now_iso(),
+            )
+        else:
+            created = self.memories.add(
+                role_id,
+                text,
+                category=category,
+                keywords=keywords,
+                pinned=pinned,
+                expires_at=expires_at,
+                ttl_days=ttl_days,
+            )
         self._record_memory_update(role_id, action="added", memory=created)
         return created
 
@@ -294,6 +342,8 @@ class RoleMemoryLifecycle:
             raise ValueError("ttl_days 必须为整数或 None。")
 
         before = self.memories.get_for_role(role_id, memory_id)
+        ref_today = self._today_local() if self._wall_clock is not None else None
+        ref_now = self._wall_now_iso() if self._wall_clock is not None else None
         if expires_at is _UNSET and ttl_days is _UNSET:
             updated = self.memories.update(
                 role_id,
@@ -302,6 +352,8 @@ class RoleMemoryLifecycle:
                 category=category,
                 keywords=keywords,
                 pinned=pinned,
+                today_local=ref_today,
+                now=ref_now,
             )
         elif expires_at is not _UNSET and ttl_days is not _UNSET:
             updated = self.memories.update(
@@ -313,6 +365,8 @@ class RoleMemoryLifecycle:
                 pinned=pinned,
                 expires_at=expires_at,
                 ttl_days=ttl_days,
+                today_local=ref_today,
+                now=ref_now,
             )
         elif expires_at is not _UNSET:
             updated = self.memories.update(
@@ -323,6 +377,8 @@ class RoleMemoryLifecycle:
                 keywords=keywords,
                 pinned=pinned,
                 expires_at=expires_at,
+                today_local=ref_today,
+                now=ref_now,
             )
         else:
             updated = self.memories.update(
@@ -333,6 +389,8 @@ class RoleMemoryLifecycle:
                 keywords=keywords,
                 pinned=pinned,
                 ttl_days=ttl_days,
+                today_local=ref_today,
+                now=ref_now,
             )
         if (
             before is not None
@@ -373,7 +431,11 @@ class RoleMemoryLifecycle:
     def archive(self, role_id: str, memory_id: str) -> RoleMemory:
         """在角色空闲时将指定活跃记忆温和转入已归档并记录带外归档提醒。"""
         self._require_idle(role_id)
-        archived = self.memories.archive(role_id, memory_id)
+        archived = (
+            self.memories.archive(role_id, memory_id, now=self._wall_now_iso())
+            if self._wall_clock is not None
+            else self.memories.archive(role_id, memory_id)
+        )
         self._record_memory_update(role_id, action="archived", memory=archived)
         return archived
 
@@ -381,7 +443,16 @@ class RoleMemoryLifecycle:
         """在角色空闲时恢复已归档记忆并清理过期截止日期，必要时记录带外恢复提醒。"""
         self._require_idle(role_id)
         before = self.memories.get_for_role(role_id, memory_id)
-        restored = self.memories.restore(role_id, memory_id)
+        if self._wall_clock is not None:
+            now_dt = self._wall_now()
+            restored = self.memories.restore(
+                role_id,
+                memory_id,
+                today_utc=now_dt.astimezone(UTC).date().isoformat(),
+                now=now_dt.astimezone(UTC).isoformat(),
+            )
+        else:
+            restored = self.memories.restore(role_id, memory_id)
         if before is None or before.status != "active":
             self._record_memory_update(role_id, action="restored", memory=restored)
         return restored
@@ -440,7 +511,11 @@ class RoleMemoryLifecycle:
         self, role_id: str, run_id: str, stop: asyncio.Event, model: Model
     ) -> None:
         """执行单角色异步整理，释放运行锁后记录零正文轨迹并推送终态与刷新标记。"""
-        store = _RoleConsolidationStore(self.memories, role_id)
+        store = _RoleConsolidationStore(
+            self.memories,
+            role_id,
+            now_iso=self._wall_now_iso if self._wall_clock is not None else None,
+        )
         started_at = _utc_now_iso()
         started_perf = perf_counter()
         outcome: MemoryConsolidationOutcome
@@ -451,7 +526,7 @@ class RoleMemoryLifecycle:
                 model,
                 stop,
                 store=store,
-                today_local=datetime.now().date().isoformat(),
+                today_local=self._today_local(),
             )
             elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
             ended_at = _advance_utc_iso(started_at, elapsed_ms)

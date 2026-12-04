@@ -45,6 +45,7 @@ class TaskSetupSpec(BaseModel):
     needs_workspace: bool = False
     capture_content: bool = True
     model_context_window: PositiveInt | None = None
+    reference_time_iso: str | None = None
 
 
 class ScriptedUserTurn(BaseModel):

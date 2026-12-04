@@ -688,6 +688,12 @@ def synthesize_longmemeval_task(record: LongMemEvalRecord) -> TaskSpec:
     if record.is_abstention:
         tags.append("abstention")
 
+    reference_time_iso = (
+        _parse_longmemeval_datetime(record.question_date).isoformat()
+        if record.question_date.strip()
+        else None
+    )
+
     return TaskSpec(
         schema_version=2,
         id=safe_id,
@@ -712,6 +718,7 @@ def synthesize_longmemeval_task(record: LongMemEvalRecord) -> TaskSpec:
             enabled_domains=("core", "memory"),
             needs_workspace=False,
             capture_content=True,
+            reference_time_iso=reference_time_iso,
         ),
         turns=(ScriptedUserTurn(input=record.question, action="send"),),
         deterministic_checks=(
@@ -894,7 +901,6 @@ async def _run_memory_extraction_async(
             min_prefix_tokens=1,
             min_gain_ratio=0.0,
             max_summary_input_tokens=41_600,
-            max_summary_output_tokens=1_500,
         )
         governor = ContextGovernor(
             pruning_policy=ToolResultPruningPolicy(),
@@ -925,7 +931,12 @@ async def _run_memory_extraction_async(
                         stop=stop_event,
                         round_number=None,
                     )
-                    window = list(step.request.messages)
+                    if (
+                        step.attempt is not None
+                        and step.attempt.outcome == "compacted"
+                        and step.attempt.compaction_entry_id is not None
+                    ):
+                        window = list(step.request.messages)
             current_date_group = session_key
             window.append(entry.message)
 
@@ -938,7 +949,6 @@ async def _run_memory_extraction_async(
                 min_prefix_tokens=1,
                 min_gain_ratio=0.0,
                 max_summary_input_tokens=41_600,
-                max_summary_output_tokens=1_500,
             )
             final_governor = ContextGovernor(
                 pruning_policy=ToolResultPruningPolicy(),
