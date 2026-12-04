@@ -1,131 +1,77 @@
-"""驱动评估套件执行、重复试验统计、原子检查点与 --resume 断点续跑。"""
+"""驱动评估套件并发执行、Prepared 快照克隆、单写者原子检查点与 --resume 断点续跑。"""
 
 from __future__ import annotations
 
-import math
+import json
 import os
-import shutil
 import sqlite3
 import statistics
-import subprocess
-import time
+import threading
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 from virtualmate.agent import RunTrace
 
+from .grader import (
+    JudgeMode,
+    build_eval_report,
+    build_grading_meta_from_trials,
+    check_to_grader_result,
+    grade_trial,
+    resolve_judge_for_grading,
+    summarize_case_trials,
+)
+from .grader import (
+    compute_distribution as compute_distribution,
+)
+from .grader import (
+    compute_pass_at_k as compute_pass_at_k,
+)
+from .grader import (
+    compute_pass_pow_k as compute_pass_pow_k,
+)
+from .graders import JudgeClient, JudgeConfig
+from .io_utils import atomic_write_text, remove_tree
+from .io_utils import collect_git_info as collect_git_info
 from .models import (
-    CaseStatus,
     CaseSummary,
     CheckResult,
-    DistributionStats,
     EvalMode,
     EvalReport,
     EvalTraceRecord,
-    HumanReviewStatus,
+    EvalTrack,
+    GraderResult,
+    GradeStatus,
+    GradingMeta,
+    OutcomeSnapshot,
+    PrepareManifest,
     RunMeta,
+    TranscriptTurn,
     TrialResult,
 )
+from .prepare import (
+    clone_prepared_snapshot,
+    load_prepare_manifest,
+    load_tasks_from_path,
+    task_needs_workspace,
+)
+from .redaction import redact_eval_text
 from .session import (
     EvalCase,
     EvalSession,
     extract_peak_context_tokens,
     extract_trace_ttft_values,
 )
+from .simulator import UserSimulator
+from .spec_models import TaskSpec
 from .suites import SUITE_VERSIONS, get_cases
+from .task_executor import execute_task_spec, sanitize_rounds
 
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    """先写入同目录临时文件再原子替换目标文件，保证检查点与报告不损坏。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp_path.write_text(content, encoding="utf-8")
-    os.replace(tmp_path, path)
-
-
-def _remove_tree(path: Path) -> None:
-    """尽力清理残留工作目录，在 Windows 短暂句柄释放延迟时进行有限重试。"""
-    if not path.exists():
-        return
-    last_error: OSError | None = None
-    for attempt in range(5):
-        try:
-            shutil.rmtree(path)
-            return
-        except OSError as exc:
-            last_error = exc
-            if attempt < 4:
-                time.sleep(0.1 * (attempt + 1))
-    if last_error is not None:
-        raise last_error
-
-
-def collect_git_info(cwd: Path | None = None) -> tuple[str, bool]:
-    """采集当前仓库的 12 位短 git_sha 与工作区脏状态。"""
-    work_dir = cwd or Path.cwd()
-    try:
-        sha_proc = subprocess.run(
-            ["git", "rev-parse", "--short=12", "HEAD"],
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
-        git_sha = sha_proc.stdout.strip() or "unknown"
-        status_proc = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
-        git_dirty = bool(status_proc.stdout.strip())
-        return git_sha, git_dirty
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown", False
-
-
-def compute_pass_at_k(n: int, c: int, k: int) -> float:
-    """计算无偏估计 pass@k = 1 - C(N - c, k) / C(N, k)。"""
-    if n <= 0 or k <= 0 or k > n:
-        raise ValueError(f"Invalid pass@k parameters: n={n}, c={c}, k={k}.")
-    if c <= 0:
-        return 0.0
-    if n - c < k:
-        return 1.0
-    return 1.0 - (math.comb(n - c, k) / math.comb(n, k))
-
-
-def compute_pass_pow_k(n: int, c: int, k: int) -> float:
-    """计算连续可靠性 pass^k = (c / N)^k。"""
-    if n <= 0 or k <= 0:
-        raise ValueError(f"Invalid pass^k parameters: n={n}, c={c}, k={k}.")
-    return float((c / n) ** k)
-
-
-def compute_distribution(values: Sequence[float | int]) -> DistributionStats | None:
-    """计算非空样本的中位数、极值、极差及 N >= 4 时的四分位距（IQR）。"""
-    if not values:
-        return None
-    ordered = sorted(float(value) for value in values)
-    median = float(statistics.median(ordered))
-    min_val = ordered[0]
-    max_val = ordered[-1]
-    spread = max_val - min_val
-    iqr: float | None = None
-    if len(ordered) >= 4:
-        quartiles = statistics.quantiles(ordered, n=4, method="inclusive")
-        iqr = quartiles[2] - quartiles[0]
-    return DistributionStats(
-        median=median,
-        min=min_val,
-        max=max_val,
-        spread=spread,
-        iqr=iqr,
-    )
+_atomic_write_text = atomic_write_text
+_remove_tree = remove_tree
 
 
 def _trial_checkpoint_path(output: Path, case_id: str, repeat_index: int) -> Path:
@@ -148,12 +94,22 @@ def _resolve_model_config(mode: EvalMode) -> tuple[str, str | None]:
     )
 
 
-def _suite_versions_for(cases: Sequence[EvalCase], suite: str) -> dict[str, str]:
-    """为所选套件与案例集合生成版本映射字典。"""
+def _suite_versions_for(
+    cases: Sequence[EvalCase],
+    tasks: Sequence[TaskSpec],
+    suite: str,
+) -> dict[str, str]:
+    """为所选回归案例或 TaskSpec 集合生成套件版本映射字典。"""
+    versions: dict[str, str] = {}
     suites = sorted({case.suite for case in cases})
-    if not suites and suite in SUITE_VERSIONS:
+    if not suites and not tasks and suite in SUITE_VERSIONS:
         suites = [suite]
-    return {name: SUITE_VERSIONS[name] for name in suites if name in SUITE_VERSIONS}
+    for name in suites:
+        if name in SUITE_VERSIONS:
+            versions[name] = SUITE_VERSIONS[name]
+    for task in tasks:
+        versions.setdefault(task.suite, f"{task.suite}/{task.version}")
+    return versions
 
 
 def _load_existing_trace_records(
@@ -182,7 +138,7 @@ def _load_existing_trace_records(
 def _write_trace_records(jsonl_path: Path, records: Sequence[EvalTraceRecord]) -> None:
     """原子重写去重后的 eval_traces.jsonl。"""
     payload = "".join(record.model_dump_json() + "\n" for record in records)
-    _atomic_write_text(jsonl_path, payload)
+    atomic_write_text(jsonl_path, payload)
 
 
 def _append_deduped_traces(
@@ -204,161 +160,215 @@ def _append_deduped_traces(
         handle.flush()
 
 
+def _load_existing_outcomes(
+    jsonl_path: Path,
+) -> tuple[list[OutcomeSnapshot], set[tuple[str, int]]]:
+    """读取并按 (case_id, repeat_index) 去重既有 eval_outcomes.jsonl，自动忽略残缺末尾行。"""
+    if not jsonl_path.is_file():
+        return [], set()
+    records: list[OutcomeSnapshot] = []
+    seen_keys: set[tuple[str, int]] = set()
+    for raw_line in jsonl_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            snap = OutcomeSnapshot.model_validate_json(line)
+        except ValueError:
+            continue
+        key = (snap.case_id, snap.repeat_index)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        records.append(snap)
+    return records, seen_keys
+
+
+def _write_outcome_records(
+    jsonl_path: Path, records: Sequence[OutcomeSnapshot]
+) -> None:
+    """原子重写去重后的 eval_outcomes.jsonl。"""
+    payload = "".join(record.model_dump_json() + "\n" for record in records)
+    atomic_write_text(jsonl_path, payload)
+
+
+def _append_deduped_outcomes(
+    jsonl_path: Path,
+    seen_keys: set[tuple[str, int]],
+    outcome: OutcomeSnapshot | None,
+) -> None:
+    """按 (case_id, repeat_index) 去重后将单条 OutcomeSnapshot 追加到 eval_outcomes.jsonl。"""
+    if outcome is None:
+        return
+    key = (outcome.case_id, outcome.repeat_index)
+    if key in seen_keys:
+        return
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+    with jsonl_path.open("a", encoding="utf-8") as handle:
+        handle.write(outcome.model_dump_json() + "\n")
+        handle.flush()
+    seen_keys.add(key)
+
+
 def _summarize_case(
     case: EvalCase,
     trials: Sequence[TrialResult],
     repeats: int,
 ) -> CaseSummary:
     """将某个案的 N 次 TrialResult 聚合成含 pass@k、pass^k 与分位数的 CaseSummary。"""
-    ordered_trials = tuple(sorted(trials, key=lambda item: item.repeat_index))
-    active_trials = [trial for trial in ordered_trials if trial.status != "skipped"]
-    skipped_count = sum(1 for trial in ordered_trials if trial.status == "skipped")
-
-    if not active_trials and ordered_trials and skipped_count == len(ordered_trials):
-        return CaseSummary(
-            case_id=case.id,
-            suite=case.suite,
-            description=case.description,
-            status="skipped",
-            repeats=repeats,
-            passed_count=0,
-            skipped_count=skipped_count,
-            pass_rate=0.0,
-            pass_at_k={"1": 0.0, str(repeats): 0.0},
-            pass_pow_k={"1": 0.0, str(repeats): 0.0},
-            all_passed=False,
-            human_review_prompts=case.human_review_prompts,
-            trials=ordered_trials,
-        )
-
-    n = len(active_trials)
-    c = sum(1 for trial in active_trials if trial.passed)
-    pass_rate = c / n if n > 0 else 0.0
-    k_str = str(n)
-    pass_at_k = {
-        "1": compute_pass_at_k(n, c, 1),
-        k_str: compute_pass_at_k(n, c, n),
-    }
-    pass_pow_k = {
-        "1": compute_pass_pow_k(n, c, 1),
-        k_str: compute_pass_pow_k(n, c, n),
-    }
-    all_passed = c == n and n == repeats
-
-    failed_check_names: list[str] = []
-    seen_failed: set[str] = set()
-    for trial in active_trials:
-        for check in trial.checks:
-            if not check.passed and check.name not in seen_failed:
-                seen_failed.add(check.name)
-                failed_check_names.append(check.name)
-
-    input_tokens = [
-        trial.input_tokens for trial in active_trials if trial.input_tokens is not None
-    ]
-    output_tokens = [
-        trial.output_tokens
-        for trial in active_trials
-        if trial.output_tokens is not None
-    ]
-    cached_tokens = [
-        trial.cached_tokens
-        for trial in active_trials
-        if trial.cached_tokens is not None
-    ]
-    cache_hit_rates = [
-        trial.cached_tokens / trial.input_tokens
-        for trial in active_trials
-        if trial.cached_tokens is not None
-        and trial.input_tokens is not None
-        and trial.input_tokens > 0
-    ]
-    ttft_values = [
-        trial.ttft_ms for trial in active_trials if trial.ttft_ms is not None
-    ]
-    peak_context_tokens = [
-        trial.peak_context_tokens
-        for trial in active_trials
-        if trial.peak_context_tokens is not None
-    ]
-
-    status: CaseStatus = "passed" if all_passed else "failed"
-    return CaseSummary(
+    return summarize_case_trials(
         case_id=case.id,
         suite=case.suite,
         description=case.description,
-        status=status,
+        trials=trials,
         repeats=repeats,
-        passed_count=c,
-        skipped_count=skipped_count,
-        pass_rate=pass_rate,
-        pass_at_k=pass_at_k,
-        pass_pow_k=pass_pow_k,
-        all_passed=all_passed,
-        elapsed_ms=compute_distribution([trial.elapsed_ms for trial in active_trials]),
-        ttft_ms=compute_distribution(ttft_values),
-        peak_context_tokens=compute_distribution(peak_context_tokens),
-        input_tokens=compute_distribution(input_tokens),
-        output_tokens=compute_distribution(output_tokens),
-        cached_tokens=compute_distribution(cached_tokens),
-        cache_hit_rate=compute_distribution(cache_hit_rates),
-        round_count=compute_distribution(
-            [trial.round_count for trial in active_trials]
-        ),
-        error_count=sum(trial.error_count for trial in active_trials),
-        cancelled_count=sum(trial.cancelled_count for trial in active_trials),
-        max_requests_count=sum(trial.max_requests_count for trial in active_trials),
-        tool_error_count=sum(trial.tool_error_count for trial in active_trials),
-        failed_checks=tuple(failed_check_names),
         human_review_prompts=case.human_review_prompts,
-        trials=ordered_trials,
+        track="regression",
+        domain=case.suite,
+        polarity="positive",
+        reliability_metric="pass_pow_k",
     )
 
 
 def _build_report(
     meta: RunMeta,
-    cases: Sequence[EvalCase],
+    items: Sequence[EvalCase | TaskSpec],
     trials_by_case: dict[str, dict[int, TrialResult]],
+    *,
+    judge_config: JudgeConfig | None = None,
+    deterministic_only: bool = True,
+    no_grade: bool = False,
 ) -> EvalReport:
-    """基于当前已完成检查点实时构建 EvalReport 汇总模型。"""
+    """基于当前已完成检查点实时构建兼顾 v1/v2 字段的 EvalReport 汇总模型。"""
     summaries: list[CaseSummary] = []
-    for case in cases:
-        case_trials = list(trials_by_case.get(case.id, {}).values())
-        if case_trials:
-            summaries.append(_summarize_case(case, case_trials, meta.repeats))
+    all_trials: list[TrialResult] = []
+    for item in items:
+        case_trials = list(trials_by_case.get(item.id, {}).values())
+        if not case_trials:
+            continue
+        all_trials.extend(case_trials)
+        if isinstance(item, EvalCase):
+            summaries.append(_summarize_case(item, case_trials, meta.repeats))
+        else:
+            summaries.append(
+                summarize_case_trials(
+                    case_id=item.id,
+                    suite=item.suite,
+                    description=item.description,
+                    trials=case_trials,
+                    repeats=meta.repeats,
+                    human_review_prompts=item.human_review_prompts,
+                    track=item.track,
+                    domain=item.domain,
+                    polarity=item.polarity,
+                    reliability_metric=item.reliability_metric,
+                )
+            )
 
-    passed_cases = sum(1 for item in summaries if item.status == "passed")
-    failed_cases = sum(1 for item in summaries if item.status == "failed")
-    skipped_cases = sum(1 for item in summaries if item.status == "skipped")
-    evaluated_cases = passed_cases + failed_cases
-    pass_rate = (passed_cases / evaluated_cases) if evaluated_cases > 0 else 0.0
-    human_review: HumanReviewStatus = (
-        "pending" if meta.mode == "real" else "not_applicable"
+    grading_meta: GradingMeta | None = None
+    if (
+        no_grade
+        or judge_config is not None
+        or any(isinstance(item, TaskSpec) for item in items)
+    ):
+        grading_meta = build_grading_meta_from_trials(
+            all_trials,
+            judge_config=judge_config,
+            deterministic_only=deterministic_only or no_grade,
+            extra_notes="no_grade=True" if no_grade else None,
+        )
+    return build_eval_report(
+        meta,
+        summaries,
+        track=meta.track,
+        grading_meta=grading_meta,
     )
-    return EvalReport(
-        meta=meta,
-        human_review=human_review,
-        total_cases=len(summaries),
-        passed_cases=passed_cases,
-        failed_cases=failed_cases,
-        skipped_cases=skipped_cases,
-        pass_rate=pass_rate,
-        error_count=sum(item.error_count for item in summaries),
-        cancelled_count=sum(item.cancelled_count for item in summaries),
-        max_requests_count=sum(item.max_requests_count for item in summaries),
-        tool_error_count=sum(item.tool_error_count for item in summaries),
-        cases=tuple(summaries),
+
+
+def _prepare_trial_workdir(
+    *,
+    work_dir: Path,
+    case_id: str,
+    repeat_index: int,
+    prepared_manifest: PrepareManifest | None,
+) -> None:
+    """清理目标试验工作目录，若提供 prepared 清单则校验 SHA-256 并克隆零 WAL 快照。"""
+    if prepared_manifest is not None:
+        try:
+            clone_prepared_snapshot(
+                prepared_manifest, (case_id, repeat_index), work_dir
+            )
+        except KeyError:
+            clone_prepared_snapshot(prepared_manifest, case_id, work_dir)
+    else:
+        remove_tree(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _legacy_outcome_snapshot(
+    *,
+    case: EvalCase,
+    repeat_index: int,
+    session: EvalSession,
+    traces: Sequence[RunTrace],
+    execution_error: str | None,
+    capture_content: bool,
+) -> OutcomeSnapshot:
+    """为传统 EvalCase 生成脱敏便携 OutcomeSnapshot，确保评估目录兼容离线 grade。"""
+    sanitized_rounds = sanitize_rounds(session.rounds, capture_content=capture_content)
+    turns: list[TranscriptTurn] = []
+    turn_idx = 0
+    for rec in sanitized_rounds:
+        turn_idx += 1
+        turns.append(
+            TranscriptTurn(
+                turn_index=turn_idx,
+                role="user",
+                content=rec.input,
+                run_id=rec.run_id,
+            )
+        )
+        turn_idx += 1
+        turns.append(
+            TranscriptTurn(
+                turn_index=turn_idx,
+                role="assistant",
+                content=rec.reply,
+                tool_calls=rec.tool_calls,
+                run_id=rec.run_id,
+            )
+        )
+    final_reply = sanitized_rounds[-1].reply if sanitized_rounds else ""
+    return OutcomeSnapshot(
+        case_id=case.id,
+        suite=case.suite,
+        repeat_index=repeat_index,
+        track="regression",
+        domain=case.suite,
+        polarity="positive",
+        transcript=tuple(turns),
+        final_reply=final_reply if capture_content else "",
+        run_ids=tuple(trace.run_id for trace in traces),
+        rounds=sanitized_rounds,
+        execution_error=(
+            redact_eval_text(execution_error) if execution_error else None
+        ),
+        redacted=True,
     )
 
 
-def _run_single_trial(
+def _run_single_legacy_trial(
     case: EvalCase,
     repeat_index: int,
     *,
     output: Path,
     meta: RunMeta,
-) -> tuple[TrialResult, list[EvalTraceRecord]]:
-    """在隔离目录内执行单次试验并提取统计量与 EvalTraceRecord 列表。"""
+    prepared_manifest: PrepareManifest | None,
+    no_grade: bool,
+    active_sessions: set[EvalSession],
+    active_lock: threading.Lock,
+) -> tuple[TrialResult, list[EvalTraceRecord], OutcomeSnapshot | None]:
+    """在隔离目录内执行单次传统 EvalCase 试验并桥接 GraderResult 与 OutcomeSnapshot。"""
     if meta.mode not in case.modes:
         return (
             TrialResult(
@@ -376,11 +386,16 @@ def _run_single_trial(
                 ),
             ),
             [],
+            None,
         )
 
     work_dir = _trial_work_dir(output, case.id, repeat_index)
-    _remove_tree(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
+    _prepare_trial_workdir(
+        work_dir=work_dir,
+        case_id=case.id,
+        repeat_index=repeat_index,
+        prepared_manifest=prepared_manifest,
+    )
 
     session = EvalSession(
         work_dir,
@@ -389,6 +404,8 @@ def _run_single_trial(
         capture_content=meta.capture_content,
         needs_workspace=case.needs_workspace,
     )
+    with active_lock:
+        active_sessions.add(session)
     error: str | None = None
     try:
         case.run(session)
@@ -405,11 +422,37 @@ def _run_single_trial(
             else type(failure).__name__
         )
     finally:
-        session.close()
+        try:
+            session.close()
+        finally:
+            with active_lock:
+                active_sessions.discard(session)
 
     checks = tuple(session.checks)
-    passed = error is None and bool(checks) and all(check.passed for check in checks)
     traces: tuple[RunTrace, ...] = tuple(session.traces)
+    outcome = _legacy_outcome_snapshot(
+        case=case,
+        repeat_index=repeat_index,
+        session=session,
+        traces=traces,
+        execution_error=error,
+        capture_content=meta.capture_content,
+    )
+
+    grader_results: tuple[GraderResult, ...]
+    grade_status: GradeStatus
+    if no_grade:
+        passed = error is None
+        grader_results = ()
+        grade_status = "ungraded"
+        hard_gates_passed: bool | None = None
+    else:
+        passed = (
+            error is None and bool(checks) and all(check.passed for check in checks)
+        )
+        grader_results = tuple(check_to_grader_result(check) for check in checks)
+        grade_status = "graded"
+        hard_gates_passed = passed
 
     in_tokens = [
         trace.input_tokens for trace in traces if trace.input_tokens is not None
@@ -454,7 +497,11 @@ def _run_single_trial(
             1 for trace in traces if trace.stop_reason == "max_requests"
         ),
         run_ids=tuple(trace.run_id for trace in traces),
-        rounds=tuple(session.rounds),
+        rounds=outcome.rounds,
+        grader_results=grader_results,
+        hard_gates_passed=hard_gates_passed,
+        score=1.0 if (not no_grade and passed) else (0.0 if not no_grade else None),
+        grade_status=grade_status,
     )
 
     records = [
@@ -469,7 +516,163 @@ def _run_single_trial(
         )
         for idx, trace in enumerate(traces, start=1)
     ]
-    return trial, records
+    return trial, records, outcome
+
+
+def _run_single_task_trial(
+    task: TaskSpec,
+    repeat_index: int,
+    *,
+    output: Path,
+    meta: RunMeta,
+    prepared_manifest: PrepareManifest | None,
+    no_grade: bool,
+    judge_client: JudgeClient | None,
+    judge_mode: JudgeMode,
+    simulator: UserSimulator | None,
+    active_sessions: set[EvalSession],
+    active_lock: threading.Lock,
+) -> tuple[TrialResult, list[EvalTraceRecord], OutcomeSnapshot | None]:
+    """在隔离目录内执行单次 TaskSpec 试验、捕获脱敏快照并按需执行混合评分。"""
+    if meta.mode not in task.modes:
+        return (
+            TrialResult(
+                case_id=task.id,
+                suite=task.suite,
+                repeat_index=repeat_index,
+                status="skipped",
+                passed=False,
+                checks=(
+                    CheckResult(
+                        name="mode_supported",
+                        passed=True,
+                        detail=f"Skipped in mode={meta.mode}.",
+                    ),
+                ),
+            ),
+            [],
+            None,
+        )
+
+    work_dir = _trial_work_dir(output, task.id, repeat_index)
+    _prepare_trial_workdir(
+        work_dir=work_dir,
+        case_id=task.id,
+        repeat_index=repeat_index,
+        prepared_manifest=prepared_manifest,
+    )
+
+    session = EvalSession(
+        work_dir,
+        meta.mode,
+        output,
+        capture_content=bool(meta.capture_content and task.setup.capture_content),
+        needs_workspace=task_needs_workspace(task.setup),
+    )
+    with active_lock:
+        active_sessions.add(session)
+    try:
+        exec_output = execute_task_spec(
+            task,
+            session,
+            simulator=simulator,
+            repeat_index=repeat_index,
+        )
+    finally:
+        try:
+            session.close()
+        finally:
+            with active_lock:
+                active_sessions.discard(session)
+
+    traces = exec_output.traces
+    outcome = exec_output.outcome
+    error = exec_output.execution_error
+
+    grader_results: tuple[GraderResult, ...]
+    grade_status: GradeStatus
+    if no_grade:
+        grader_results = ()
+        passed = error is None
+        hard_gates_passed: bool | None = None
+        score: float | None = None
+        unknown_count = 0
+        needs_human_review = error is not None
+        grade_status = "ungraded"
+    else:
+        grader_results, summary = grade_trial(
+            task,
+            outcome,
+            traces,
+            judge_client=judge_client,
+            judge_mode=judge_mode,
+        )
+        passed = summary.passed
+        hard_gates_passed = summary.hard_gates_passed
+        score = summary.score
+        unknown_count = summary.unknown_count
+        needs_human_review = summary.needs_human_review
+        grade_status = summary.grade_status
+
+    in_tokens = [t.input_tokens for t in traces if t.input_tokens is not None]
+    out_tokens = [t.output_tokens for t in traces if t.output_tokens is not None]
+    cached_tokens = [t.cached_tokens for t in traces if t.cached_tokens is not None]
+    ttft_values = [
+        value for trace in traces for value in extract_trace_ttft_values(trace)
+    ]
+    peak_context_values = [
+        peak
+        for trace in traces
+        if (peak := extract_peak_context_tokens(trace)) is not None
+    ]
+
+    trial = TrialResult(
+        case_id=task.id,
+        suite=task.suite,
+        repeat_index=repeat_index,
+        status="passed" if passed else "failed",
+        passed=passed,
+        checks=(),
+        error=error,
+        elapsed_ms=sum(trace.elapsed_ms for trace in traces),
+        ttft_ms=(None if not ttft_values else float(statistics.median(ttft_values))),
+        peak_context_tokens=(
+            None if not peak_context_values else max(peak_context_values)
+        ),
+        input_tokens=sum(in_tokens) if in_tokens else None,
+        output_tokens=sum(out_tokens) if out_tokens else None,
+        cached_tokens=sum(cached_tokens) if cached_tokens else None,
+        round_count=sum(trace.round_count for trace in traces) or len(outcome.rounds),
+        tool_call_count=sum(trace.tool_call_count for trace in traces),
+        tool_error_count=sum(trace.tool_error_count for trace in traces),
+        error_count=sum(1 for trace in traces if trace.status == "error"),
+        cancelled_count=sum(1 for trace in traces if trace.status == "cancelled"),
+        max_requests_count=sum(
+            1 for trace in traces if trace.stop_reason == "max_requests"
+        ),
+        run_ids=outcome.run_ids,
+        rounds=outcome.rounds,
+        grader_results=grader_results,
+        hard_gates_passed=hard_gates_passed,
+        score=score,
+        unknown_grader_count=unknown_count,
+        needs_human_review=needs_human_review,
+        grade_status=grade_status,
+    )
+
+    records = [
+        EvalTraceRecord(
+            suite=task.suite,
+            case_id=task.id,
+            repeat_index=repeat_index,
+            round_index=idx,
+            variant=meta.variant,
+            git_sha=meta.git_sha,
+            trace=trace,
+        )
+        for idx, trace in enumerate(traces, start=1)
+    ]
+    return trial, records, outcome
 
 
 def _validate_resume_meta(existing: RunMeta, current: RunMeta) -> None:
@@ -507,43 +710,100 @@ def run_evaluation(
     variant: str | None = None,
     case_ids: Sequence[str] | None = None,
     capture_content: bool = True,
+    from_prepared: Path | None = None,
+    workers: int = 1,
+    judge_mode: JudgeMode = "auto",
+    judge_config: JudgeConfig | None = None,
+    judge_client: JudgeClient | None = None,
+    no_grade: bool = False,
+    tasks_file: Path | None = None,
+    subset: str | None = None,
+    ingest_strategy: str | None = None,
+    dataset_dir: Path | None = None,
+    simulator: UserSimulator | None = None,
 ) -> EvalReport:
-    """运行指定评估套件并返回完整 EvalReport，支持重复试验统计与原子断点续跑。"""
+    """运行回归案例或 TaskSpec 套件并返回完整 EvalReport，支持并发执行、Prepared 快照与断点续跑。"""
+    del subset, ingest_strategy, dataset_dir
     if repeats < 1:
         raise ValueError("--repeat must be >= 1.")
+    if workers < 1:
+        raise ValueError("--workers must be >= 1.")
     if mode == "real" and not os.environ.get("OPENAI_API_KEY"):
         raise ValueError("Real model evaluation requires OPENAI_API_KEY.")
 
     resolved_output = output.resolve()
-    cases = get_cases(suite, case_ids)
-    if not cases:
-        raise ValueError("No evaluation cases selected.")
+    tasks: tuple[TaskSpec, ...] = ()
+    legacy_cases: tuple[EvalCase, ...] = ()
+    if tasks_file is not None:
+        tasks = load_tasks_from_path(tasks_file, case_ids=case_ids)
+        if not tasks:
+            raise ValueError("No evaluation tasks selected.")
+        items: tuple[EvalCase | TaskSpec, ...] = tasks
+        track: EvalTrack = tasks[0].track
+        effective_suite = suite if suite != "all" else tasks[0].suite
+    else:
+        legacy_cases = get_cases(suite, case_ids)
+        if not legacy_cases:
+            raise ValueError("No evaluation cases selected.")
+        items = legacy_cases
+        track = "regression"
+        effective_suite = suite
+
+    prepared_manifest: PrepareManifest | None = None
+    prepared_from_str: str | None = None
+    if from_prepared is not None:
+        prepared_manifest = load_prepare_manifest(from_prepared)
+        prepared_from_str = str(from_prepared.resolve())
 
     git_sha, git_dirty = collect_git_info()
     resolved_variant = variant or (f"{git_sha}-dirty" if git_dirty else git_sha)
     requested_model, base_url = _resolve_model_config(mode)
     recorded_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
+    has_rubrics = any(
+        isinstance(item, TaskSpec) and bool(item.rubric_dimensions) for item in items
+    )
+    resolved_judge_cfg: JudgeConfig | None = None
+    resolved_judge_client: JudgeClient | None = None
+    deterministic_only = True
+    if not no_grade:
+        resolved_judge_cfg, resolved_judge_client, deterministic_only = (
+            resolve_judge_for_grading(
+                judge_mode=judge_mode,
+                judge_config=judge_config,
+                judge_client=judge_client,
+                has_rubrics=has_rubrics,
+                run_mode=mode,
+                subject_model=requested_model,
+            )
+        )
+
     current_meta = RunMeta(
         git_sha=git_sha,
         git_dirty=git_dirty,
         variant=resolved_variant,
-        suite=suite,
-        suite_versions=_suite_versions_for(cases, suite),
+        suite=effective_suite,
+        suite_versions=_suite_versions_for(legacy_cases, tasks, effective_suite),
         mode=mode,
         requested_model=requested_model,
         base_url=base_url,
         capture_content=capture_content,
         repeats=repeats,
         recorded_at=recorded_at,
+        track=track,
+        workers=workers,
+        prepared_from=prepared_from_str,
     )
 
     meta_path = resolved_output / "run_meta.json"
     jsonl_path = resolved_output / "eval_traces.jsonl"
+    outcomes_path = resolved_output / "eval_outcomes.jsonl"
+    task_specs_path = resolved_output / "task_specs.json"
     report_path = resolved_output / "report.json"
 
     trials_by_case: dict[str, dict[int, TrialResult]] = {}
     seen_run_ids: set[str] = set()
+    seen_outcome_keys: set[tuple[str, int]] = set()
 
     if resume:
         if not meta_path.is_file():
@@ -559,16 +819,20 @@ def run_evaluation(
                 "base_url": existing_meta.base_url,
             }
         )
-        _atomic_write_text(meta_path, current_meta.model_dump_json(indent=2) + "\n")
+        atomic_write_text(meta_path, current_meta.model_dump_json(indent=2) + "\n")
 
         existing_records, seen_run_ids = _load_existing_trace_records(jsonl_path)
         if jsonl_path.is_file():
             _write_trace_records(jsonl_path, existing_records)
 
-        for case in cases:
-            trials_by_case[case.id] = {}
+        existing_outcomes, seen_outcome_keys = _load_existing_outcomes(outcomes_path)
+        if outcomes_path.is_file():
+            _write_outcome_records(outcomes_path, existing_outcomes)
+
+        for item in items:
+            trials_by_case[item.id] = {}
             for repeat_idx in range(1, repeats + 1):
-                ckpt = _trial_checkpoint_path(resolved_output, case.id, repeat_idx)
+                ckpt = _trial_checkpoint_path(resolved_output, item.id, repeat_idx)
                 loaded_trial: TrialResult | None = None
                 if ckpt.is_file():
                     try:
@@ -576,50 +840,162 @@ def run_evaluation(
                             ckpt.read_text(encoding="utf-8")
                         )
                         if (
-                            candidate.case_id == case.id
+                            candidate.case_id == item.id
                             and candidate.repeat_index == repeat_idx
                         ):
                             loaded_trial = candidate
                     except ValueError:
                         loaded_trial = None
                 if loaded_trial is not None:
-                    trials_by_case[case.id][repeat_idx] = loaded_trial
+                    trials_by_case[item.id][repeat_idx] = loaded_trial
                 else:
-                    _remove_tree(_trial_work_dir(resolved_output, case.id, repeat_idx))
+                    remove_tree(_trial_work_dir(resolved_output, item.id, repeat_idx))
     else:
         if resolved_output.exists() and any(resolved_output.iterdir()):
             raise ValueError(
                 f"Output directory must not exist or must be empty: {resolved_output}"
             )
         resolved_output.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(meta_path, current_meta.model_dump_json(indent=2) + "\n")
+        atomic_write_text(meta_path, current_meta.model_dump_json(indent=2) + "\n")
         _write_trace_records(jsonl_path, ())
-        for case in cases:
-            trials_by_case[case.id] = {}
+        _write_outcome_records(outcomes_path, ())
+        for item in items:
+            trials_by_case[item.id] = {}
 
-    for case in cases:
-        for repeat_idx in range(1, repeats + 1):
-            if repeat_idx in trials_by_case[case.id]:
-                continue
-            trial, trace_records = _run_single_trial(
-                case,
+    atomic_write_text(
+        task_specs_path,
+        json.dumps(
+            [task.model_dump(mode="json") for task in tasks],
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+    )
+
+    pending: list[tuple[EvalCase | TaskSpec, int]] = [
+        (item, repeat_idx)
+        for item in items
+        for repeat_idx in range(1, repeats + 1)
+        if repeat_idx not in trials_by_case[item.id]
+    ]
+
+    active_sessions: set[EvalSession] = set()
+    active_lock = threading.Lock()
+
+    def _execute_item(
+        item: EvalCase | TaskSpec,
+        repeat_idx: int,
+    ) -> tuple[TrialResult, list[EvalTraceRecord], OutcomeSnapshot | None]:
+        """在工作线程或单线程中执行单次试验，仅返回不可变结果而不写共享文件。"""
+        if isinstance(item, EvalCase):
+            return _run_single_legacy_trial(
+                item,
                 repeat_idx,
                 output=resolved_output,
                 meta=current_meta,
+                prepared_manifest=prepared_manifest,
+                no_grade=no_grade,
+                active_sessions=active_sessions,
+                active_lock=active_lock,
             )
-            trials_by_case[case.id][repeat_idx] = trial
-            _atomic_write_text(
-                _trial_checkpoint_path(resolved_output, case.id, repeat_idx),
-                trial.model_dump_json(indent=2) + "\n",
-            )
-            _append_deduped_traces(jsonl_path, seen_run_ids, trace_records)
-            report = _build_report(current_meta, cases, trials_by_case)
-            _atomic_write_text(report_path, report.model_dump_json(indent=2) + "\n")
-            print(
-                f"[{case.suite}] {case.id} trial {repeat_idx}/{repeats}: {trial.status}",
-                flush=True,
-            )
+        return _run_single_task_trial(
+            item,
+            repeat_idx,
+            output=resolved_output,
+            meta=current_meta,
+            prepared_manifest=prepared_manifest,
+            no_grade=no_grade,
+            judge_client=resolved_judge_client,
+            judge_mode=judge_mode,
+            simulator=simulator,
+            active_sessions=active_sessions,
+            active_lock=active_lock,
+        )
 
-    final_report = _build_report(current_meta, cases, trials_by_case)
-    _atomic_write_text(report_path, final_report.model_dump_json(indent=2) + "\n")
+    def _commit_result(
+        item: EvalCase | TaskSpec,
+        repeat_idx: int,
+        trial: TrialResult,
+        trace_records: Sequence[EvalTraceRecord],
+        outcome_snap: OutcomeSnapshot | None,
+    ) -> None:
+        """由主协调线程单写者落盘试验检查点、轨迹、快照与实时报告。"""
+        trials_by_case[item.id][repeat_idx] = trial
+        atomic_write_text(
+            _trial_checkpoint_path(resolved_output, item.id, repeat_idx),
+            trial.model_dump_json(indent=2) + "\n",
+        )
+        _append_deduped_traces(jsonl_path, seen_run_ids, trace_records)
+        _append_deduped_outcomes(outcomes_path, seen_outcome_keys, outcome_snap)
+        report = _build_report(
+            current_meta,
+            items,
+            trials_by_case,
+            judge_config=resolved_judge_cfg,
+            deterministic_only=deterministic_only,
+            no_grade=no_grade,
+        )
+        atomic_write_text(report_path, report.model_dump_json(indent=2) + "\n")
+        print(
+            f"[{item.suite}] {item.id} trial {repeat_idx}/{repeats}: {trial.status}",
+            flush=True,
+        )
+
+    if pending:
+        if workers == 1:
+            try:
+                for item, repeat_idx in pending:
+                    trial, trace_records, outcome_snap = _execute_item(item, repeat_idx)
+                    _commit_result(item, repeat_idx, trial, trace_records, outcome_snap)
+            except KeyboardInterrupt:
+                with active_lock:
+                    to_close = list(active_sessions)
+                for sess in to_close:
+                    with suppress(Exception):
+                        sess.close()
+                raise
+        else:
+            executor = ThreadPoolExecutor(max_workers=workers)
+            futures: dict[
+                Future[
+                    tuple[TrialResult, list[EvalTraceRecord], OutcomeSnapshot | None]
+                ],
+                tuple[EvalCase | TaskSpec, int],
+            ] = {}
+            try:
+                futures = {
+                    executor.submit(_execute_item, item, repeat_idx): (item, repeat_idx)
+                    for item, repeat_idx in pending
+                }
+                for future in as_completed(futures):
+                    item, repeat_idx = futures[future]
+                    trial, trace_records, outcome_snap = future.result()
+                    _commit_result(item, repeat_idx, trial, trace_records, outcome_snap)
+            except KeyboardInterrupt:
+                for future in futures:
+                    future.cancel()
+                with active_lock:
+                    to_close = list(active_sessions)
+                for sess in to_close:
+                    with suppress(Exception):
+                        sess.close()
+                executor.shutdown(wait=True, cancel_futures=True)
+                raise
+            finally:
+                executor.shutdown(wait=True)
+
+    final_report = _build_report(
+        current_meta,
+        items,
+        trials_by_case,
+        judge_config=resolved_judge_cfg,
+        deterministic_only=deterministic_only,
+        no_grade=no_grade,
+    )
+    if final_report.grading_meta is not None:
+        current_meta = current_meta.model_copy(
+            update={"grading_meta": final_report.grading_meta}
+        )
+        atomic_write_text(meta_path, current_meta.model_dump_json(indent=2) + "\n")
+    atomic_write_text(report_path, final_report.model_dump_json(indent=2) + "\n")
     return final_report

@@ -175,4 +175,4 @@ forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository"
 name = "Eval models, specs, and graders are independent of runtime and SQLite"
 type = "forbidden"
 source_modules = ["virtualmate.evaluation.models", "virtualmate.evaluation.spec_models", "virtualmate.evaluation.graders"]
-forbidden_modules = ["virtualmate.evaluation.session", "virtualmate.evaluation.runner", "virtualmate.desktop", "sqlite3", "_sqlite3"]
+forbidden_modules = ["virtualmate.evaluation.session", "virtualmate.evaluation.runner", "virtualmate.evaluation.prepare", "virtualmate.desktop", "sqlite3", "_sqlite3"]

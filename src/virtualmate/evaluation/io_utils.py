@@ -6,11 +6,39 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
+
+
+def collect_git_info(cwd: Path | None = None) -> tuple[str, bool]:
+    """采集当前仓库的 12 位短 git_sha 与工作区脏状态。"""
+    work_dir = cwd or Path.cwd()
+    try:
+        sha_proc = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=work_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        git_sha = sha_proc.stdout.strip() or "unknown"
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=work_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        git_dirty = bool(status_proc.stdout.strip())
+        return git_sha, git_dirty
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", False
 
 
 def atomic_write_text(path: Path, content: str) -> None:
