@@ -19,6 +19,7 @@ MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
 SLOW_SUBPROCESS_TEST_FILES: frozenset[str] = frozenset(
     {
+        "test_capability_evaluation.py",
         "test_desktop.py",
         "test_context_evaluation.py",
         "test_memory_evaluation.py",

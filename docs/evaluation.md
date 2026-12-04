@@ -22,18 +22,42 @@ uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url ht
 
 ## 统一评估命令与产物布局
 
-统一评估入口为 `python -m virtualmate.evaluation`（详见[设计文档](design/trace-eval.md)），提供四个子命令：`run`、`compare`、`render` 与 `promote`。
+统一评估入口为 `python -m virtualmate.evaluation`（详见[Trace 与 Eval 设计文档](design/trace-eval.md)及 [Eval v2 架构设计](design/eval-v2.md)、[Eval v2 设计决策记录](decisions-eval-v2.md)），支持三阶段流水线与人机校准闭环子命令：`prepare`、`run`、`grade`（别名 `regrade`）、`verify-specs`、`compare`、`render`、`calibrate`、`export-draft` 与 `promote`。
+
+### Eval v2 双轨 + 基准评估架构
+
+- **回归评估轨（`track="regression"`）**：延续 5 个既有确定性/真实回归套件（`memory`、`role`、`tool-loop`、`context`、`tools`），默认使用连续可靠性指标 `pass^k`（`pass_pow_k`），要求已知底线零退化与硬门控通过。
+- **能力评估轨（`track="capability"`）**：面向有提升空间的多轮复杂场景，由声明式 TOML `TaskSpec`（位于 ``src/virtualmate/evaluation/suites/capability/*.toml``）驱动，显式标注任务极性（`positive` / `negative` / `boundary`），默认采用 `pass@k`（`pass_at_k`）并结合混合评分体系：
+  - `gate`（硬门控）：任一门控返回 `fail` 或 `unknown` 即一票否决 `passed=False`（`hard_gates_passed=False`）；
+  - `scored`（连续分）：按权重加权计算 `[0.0, 1.0]` 连续分（`pass=1.0` / `partial=0.5` / `fail=0.0`），并与 `pass_threshold`（默认 `0.75`）对比；
+  - `unknown` 非强转不变量：裁判超时、异常或不可解析结果严格记为 `verdict="unknown", score=None`（绝不强转 `0` 或 `1`），剔除分母计算；任意 `gate` 为 `unknown` 或 `unknown_weight_ratio > 0.34` 时自动标记 `grade_status="incomplete"`、`needs_human_review=True` 与 `passed=False`。
+- **外部基准轨（`track="benchmark"`，`--suite longmemeval`）**：支持 LongMemEval 开发子集（`--subset dev` / `full`）与本地数据集缓存（`--dataset-dir`），对比两条记忆摄取策略：`history_seed`（仅预埋历史对话进入 FTS5，无 LLM 调用）与 `memory_extract`（预演 `Pre-Compaction Flush` 与滚动摘要提取角色记忆）。
 
 ```powershell
-# 1. 运行评估套件（工作目录建议放在被 Git 忽略的 .scratch/eval/）
+# 0. 静态校验声明式 TaskSpec 与正反参考夹具
+uv run --locked python -m virtualmate.evaluation verify-specs
+
+# 1. Stage-1 预构建零 WAL SQLite 快照（可复用于多变体对照）
+uv run --locked python -m virtualmate.evaluation prepare `
+  --suite tool-loop --repeat 3 --output .scratch/eval/prepared-baseline
+
+# 2. Stage-2 并发运行评估套件（工作目录建议放在被 Git 忽略的 .scratch/eval/）
 uv run --locked python -m virtualmate.evaluation run `
   --suite all `
   --mode fixture `
   --output .scratch/eval/2026-11-26-baseline `
   --repeat 3 `
+  --workers 2 `
+  --from-prepared .scratch/eval/prepared-baseline `
   --variant baseline
 
-# 2. Before / After 成对对比并可选追加到 decision.tsv
+# 3. Stage-3 离线重评（零 .sqlite3 依赖，可切换裁判模型或 Rubric 重跑）
+uv run --locked python -m virtualmate.evaluation grade `
+  --input .scratch/eval/2026-11-26-baseline `
+  --output .scratch/eval/2026-11-26-regraded `
+  --judge on
+
+# 4. Before / After 成对对比（可选 --pairwise-judge 位置交换盲评与 decision.tsv）
 uv run --locked python -m virtualmate.evaluation compare `
   --before .scratch/eval/2026-11-26-baseline `
   --after  .scratch/eval/2026-11-26-candidate `
@@ -41,10 +65,21 @@ uv run --locked python -m virtualmate.evaluation compare `
   --decision-tsv .scratch/eval/decision.tsv `
   --hypothesis "..." --change "..." --verdict kept --note "..."
 
-# 3. 从 report.json + eval_traces.jsonl 重新渲染报告
+# 5. 从 report.json + eval_traces.jsonl 重新渲染报告
 uv run --locked python -m virtualmate.evaluation render --input .scratch/eval/2026-11-26-baseline
 
-# 4. 将达标运行晋升归档到版本库（仅复制便携产物，严禁带入 .sqlite3）
+# 6. 人机校准：将 report.html 盲评导出的 JSON 与自动评分对齐
+uv run --locked python -m virtualmate.evaluation calibrate `
+  --input .scratch/eval/2026-11-26-regraded `
+  --reviews .scratch/eval/human_reviews.json
+
+# 7. 从本地 traces.sqlite3 只读导出脱敏 TaskSpec 草稿
+uv run --locked python -m virtualmate.evaluation export-draft `
+  --trace-db .virtualmate/traces.sqlite3 `
+  --status error --latest 1 `
+  --output .scratch/eval/drafts/issue-draft.toml
+
+# 8. 将达标运行晋升归档到版本库（仅复制便携产物，严禁带入 .sqlite3）
 uv run --locked python -m virtualmate.evaluation promote `
   --from .scratch/eval/2026-11-26-candidate `
   --to docs/evaluations/results/2026-11-26-tool-loop-v1
@@ -52,25 +87,39 @@ uv run --locked python -m virtualmate.evaluation promote `
 
 ### 子命令与常用参数
 
+- **`prepare`**：预构造隔离的 Stage-1 `PrepareManifest` 与单文件 SQLite 快照（`backup_sqlite_snapshot` 保证零 `-wal`/`-shm` 并记录 SHA-256），支持 `--suite`、`--output`、`--repeat`、`--workers`、`--resume`、`--cases`、`--tasks-file`、`--subset`、`--ingest-strategy`、`--dataset-dir`。
 - **`run`**：
-  - `--suite {memory|role|tool-loop|context|tools|all}`（默认 `all`），也可用 `--cases id1,id2` 指定子集。
+  - `--suite {memory|role|tool-loop|context|tools|all|capability|longmemeval}`（默认 `all`），也可用 `--cases id1,id2` 或 `--tasks-file <path>` 指定任务。
   - `--mode {fixture|real}`（必填）：`fixture` 运行离线受控/替代模型回归；`real` 调用真实模型（需设置 `OPENAI_API_KEY`，可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`）。
   - `--output <dir>`（必填）：输出目录必须不存在或为空（携带 `--resume` 时除外）。
   - `--repeat N`（默认 `1`）：每个案例重复执行 $N$ 次，汇总 `pass_rate`、无偏估计 `pass@k`（汇报 $k=1$ 与 $k=N$）、连续可靠性 `pass^k`（汇报 $k=1$ 与 $k=N$）、`all_passed`、`elapsed_ms` / `input_tokens` / `output_tokens` / `cached_tokens` / `cache_hit_rate` / `round_count` 的中位数/极值/极差（$N \ge 4$ 时含四分位距 `iqr`；当底层存在已上报的缓存 token 时并在 Markdown/HTML 报告中展示），以及 `error_count`、`cancelled_count`、`max_requests_count`、`tool_error_count`。
+  - `--workers N`（默认 `1`）：并发执行试验（主协调线程单写者原子落盘）。
+  - `--from-prepared <dir|manifest.json>`：从 Stage-1 准备快照克隆初始环境。
+  - `--judge {auto|on|off}`、`--judge-model`、`--judge-base-url`、`--no-grade`：控制 LLM Rubric 盲评或仅采集 `eval_outcomes.jsonl` 延后离线评分。
   - `--resume`：校验 `<output>/run_meta.json` 中的 `suite`、`mode`、`requested_model`、`capture_content`、`variant`（允许调大 `--repeat`），清理未登记检查点的残余 `work/` 子目录，仅补跑缺失试验并按 `run_id` 去重追加 `eval_traces.jsonl`。
   - `--variant <label>`：自定义实验变体标识（默认自动采集 12 位 `git_sha` 及 `-dirty` 后缀）。
   - `--capture-content` / `--metadata-only`：`evaluation run` 默认开启 `--capture-content` 以便在轨迹和瀑布图中检查脱敏载荷；传入 `--metadata-only` 可显式验证零正文落盘契约。
-- **`compare`**：按 `--before` 与 `--after` 目录中的 `report.json` 逐案例对齐（`improved`、`regressed`、`unchanged`、`added`、`removed`），计算 `elapsed_ms`、`input_tokens`、`cached_tokens`、`cache_hit_rate`、`output_tokens`、`round_count` 等信息性指标差值（`CaseDiff`），生成 `diff.json`、`diff.md`、`diff.html`，并在指定 `--decision-tsv` 时按 `ry-eval` 表头（`id`、`hypothesis`、`change`、`before`、`after`、`delta`、`errors`、`regression`、`verdict`、`note`）追加一行实验台账。
-- **`render`**：读取 `--input` 目录下的 `report.json` 与 `eval_traces.jsonl`，重新生成 `summary.md` 与单文件零外部依赖的 `report.html`。
-- **`promote`**：将 `--from` 目录中的便携产物归档到 `--to` 目录（不存在或为空），严格拒绝包含任何 `.sqlite3` 文件。
+- **`grade`（别名 `regrade`）**：从 `--input` 读取 `eval_outcomes.jsonl`、`eval_traces.jsonl` 与可选 `task_specs.json`（零 `.sqlite3` 依赖）执行离线重评，支持 `--output`、`--workers`、`--resume`、`--judge {auto|on|off}`、`--judge-model`、`--judge-base-url` 与 `--tasks-file`。
+- **`verify-specs`**：静态校验 `TaskSpec` TOML 规格合法性、确定性评分器注册存在性与维度唯一性，支持 `--tasks-file` 与 `--cases`。
+- **`compare`**：按 `--before` 与 `--after` 目录中的 `report.json` 逐案例对齐（`improved`、`regressed`、`unchanged`、`added`、`removed`），计算连续分差值（`score_delta`）、分维度差值（`dimension_deltas`）、`unknown` 次数变化以及 `elapsed_ms`、`input_tokens`、`cached_tokens`、`cache_hit_rate`、`output_tokens`、`round_count` 等指标差值（`CaseDiff`），支持 `--pairwise-judge`（盲评位置交换 A/B 对比，`(A,B)` 与 `(B,A)` 不一致时自动记为 `tie`）、`--judge-model`、`--judge-base-url`，生成 `diff.json`、`diff.md`、`diff.html`，并在指定 `--decision-tsv` 时按 `ry-eval` 表头（`id`、`hypothesis`、`change`、`before`、`after`、`delta`、`errors`、`regression`、`verdict`、`note`）追加一行实验台账。
+- **`render`**：读取 `--input` 目录下的 `report.json`、`eval_traces.jsonl` 及可选 `task_specs.json`，重新生成 `summary.md` 与单文件零外部依赖交互式 `report.html`（内置 **Blind Mode** 开关、分维度人工标注抽屉与 `Export Reviews JSON`）。
+- **`calibrate`**：读取 `--input`（或 `--report-dir`）下的 `report.json` 与 `--reviews` 导出的人工盲评 `HumanReviewFile` JSON，按总体与分维度计算精确一致率、未加权 Cohen's $\kappa$、线性加权 $\kappa$、失败检测 Precision/Recall/F1、危险假阳性率（`judge=pass` 且 `human=fail`）、`unknown` 弃权率、4×4 混淆矩阵及按严重度排序的分歧示例，输出 `calibration.json` 与 `calibration.md`（支持 `--output` 覆盖输出目录）。
+- **`export-draft`**：以只读模式（`?mode=ro` + `with closing(...)`）打开 `--trace-db` 指定的本地 `traces.sqlite3`，支持 `--run-id`、`--status {ok|error|cancelled}` 与 `--latest N`，经 `redact_eval_text` 掩码凭据与本机用户名路径后导出可通过 `TaskSpec` 校验的 `.toml` 草稿（若源轨迹为 `--metadata-only` 则自动生成带 `<TODO>` 占位符的骨架草稿）。
+- **`promote`**：将 `--from` 目录中的便携产物（`PORTABLE_REPORT_FILES` 及存在的 `OPTIONAL_PORTABLE_FILES`：`eval_outcomes.jsonl`、`task_specs.json`、`calibration.json`、`calibration.md`）归档到 `--to` 目录（不存在或为空），严格拒绝包含任何 `.sqlite3*` 文件。
+
+### 隔离 LLM 裁判配置（`EVAL_JUDGE_*`）与人机校准闭环
+
+- `EVAL_JUDGE_API_KEY` / `EVAL_JUDGE_BASE_URL` / `EVAL_JUDGE_MODEL`：用于隔离评估裁判模型与被测模型。**安全约束**：若显式配置自定义 `EVAL_JUDGE_BASE_URL`，必须同时提供 `EVAL_JUDGE_API_KEY`，禁止静默回退读取 `OPENAI_API_KEY` 以防密钥泄露至第三方端点。
+- `EVAL_JUDGE_TIMEOUT_SECONDS`（默认 `60.0`）与 `EVAL_JUDGE_MAX_RETRIES`（默认 `2`，范围 `0..5`）：控制裁判超时与 429/5xx 受限重试（遵循 `Retry-After` 上限 30 秒）。若裁判模型与被测模型同名，`GradingMeta.notes` 会记录 `self_judge_warning=True`。
+- **盲评与校准闭环**：打开 `report.html` 开启 `Blind Mode`（隐藏 `variant`/`git_sha`/模型名与自动评分结果）逐条给出 `pass` / `partial` / `fail` / `unsure`（导出为 `unknown`）及失败分类标签（本地 `localStorage` 自动暂存），点击 `Export Reviews JSON` 导出严格校验的 `HumanReviewFile` 后运行 `calibrate`，结合 `calibration.md` 中的危险假阳性与分歧样例迭代 Rubric 提示词，并用 `export-draft` 将真实失败轨迹沉淀为长期评估用例。
 
 ### 产物分层与目录隔离
 
 | 产物类别 | 文件路径 | 用途与归档规则 |
 | --- | --- | --- |
-| 便携产物（可 `promote` 至 `docs/evaluations/results/`） | `report.json`、`eval_traces.jsonl`、`summary.md`、`report.html` | 汇总指标、去重后的结构化 `RunTrace` 索引、Markdown 摘要与零 CDN 单文件交互瀑布图 HTML；仅这些文件允许晋升入版本库。 |
-| 对比与实验台账（本地 `.scratch/eval/`） | `diff.json`、`diff.md`、`diff.html`、`.scratch/eval/decision.tsv` | 成对对比结果、零外部依赖对照 HTML 与调优决策台账。 |
-| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`state/trials/<case_id>__trial-<k>.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v7.sqlite3`、可选 `workspace/`） | 仅用于断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
+| 便携产物（可 `promote` 至 `docs/evaluations/results/`） | `report.json`、`eval_traces.jsonl`、`summary.md`、`report.html`（及可选 `eval_outcomes.jsonl`、`task_specs.json`、`calibration.json`、`calibration.md`） | 汇总指标、去重后的结构化 `RunTrace` 索引、Markdown 摘要、零 CDN 单文件交互盲评 HTML、脱敏结果快照与人机校准报告；仅这些文件允许晋升入版本库。 |
+| 对比与实验台账（本地 `.scratch/eval/`） | `diff.json`、`diff.md`、`diff.html`、`.scratch/eval/decision.tsv`、`human_reviews.json`、`*.toml` 草稿 | 成对对比结果、零外部依赖对照 HTML、调优决策台账、人工盲评导出与缺陷草稿。 |
+| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`manifest.json`、`state/trials/*.json`、`state/grades/*.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v7.sqlite3`、可选 `workspace/`） | 仅用于三阶段断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
 
 ## 现行评估套件与案例
 
@@ -156,6 +205,8 @@ uv run --locked python -m virtualmate.evaluation promote `
 - 当前 `memory/v5` 真实模型基线：[2026-11-28-memory-v5-real-v1](evaluations/results/2026-11-28-memory-v5-real-v1/summary.md)（`deepseek-chat`，5/5 可运行真实模型用例全部通过，7 个 `fixture`-only 治理深度用例按设计 `skipped`，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-11-28-memory-v5-real-v1/report.html)；同期在 `memory/v5` 运行时下对 `context/v2` `compaction-after-pruning-escalation` 做真实模型抽检通过，`Pre-Compaction Flush` + 滚动压缩触发正常且零密钥泄露）。
 - 当前 `tools/v1` 真实模型基线：[2026-12-01-tools-v1-real](evaluations/results/2026-12-01-tools-v1-real/summary.md)（`deepseek-chat` / `deepseek-flash`，修复 `instructions.py` 双重口头确认后 `3/3` 全部通过，`human_review: reviewed`，含 [交互报告](evaluations/results/2026-12-01-tools-v1-real/report.html)；零凭据、零 `.sqlite3` 归档）。
 - 当前 `v7 + explore` 真实模型基线：[2026-12-04-subagent-v7-real](evaluations/results/2026-12-04-subagent-v7-real/summary.md)（`deepseek-chat`，`4/4` 全部通过，含多文件调研主动委派 `explore` + `subagent_chat`/`subagent_execute_tool` 嵌套跨度 + 抗工作区注入、轻量请求直调 `get_local_time`/`read` 不滥用子代理，以及 [交互报告](evaluations/results/2026-12-04-subagent-v7-real/report.html)；零凭据、零 `.sqlite3` 归档）。
+- **Eval v2 能力套件真实模型基线**：[2026-12-04-eval-v2-capability-r3](evaluations/results/2026-12-04-eval-v2-capability-r3/summary.md)（`deepseek-chat` 兼盲评裁判，`--repeat 3`，**19/30 通过（63.3%）**、`mean_score = 0.905`、0 `unknown` / 0 报错，含 [交互报告](evaluations/results/2026-12-04-eval-v2-capability-r3/report.html)；暴露「花生过敏」隐式漏记、临时 `note` TTL 与跨多文件 `explore` 分流等真实生产能力缺口；零凭据、零 `.sqlite3` 归档）。
+- **Eval v2 LongMemEval dev 真实模型基线**：[2026-12-04-eval-v2-longmemeval-dev-v1](evaluations/results/2026-12-04-eval-v2-longmemeval-dev-v1/summary.md)（Stage-1 `--ingest-strategy memory_extract --workers 4` + Stage-2 QA 与盲评裁判，`--repeat 1`，**14/40 通过（35.0%）**、`mean_score = 0.442`、0 `unknown`，含 [交互报告](evaluations/results/2026-12-04-eval-v2-longmemeval-dev-v1/report.html)；其中 22/40 在 Stage-2 因 Stage-1 遗留活跃历史超水位触发压缩降级截断与历史 `note` 过期，将于后续专项 Issue 修复并对照重跑；零 `.sqlite3` 归档，已剔除第三方原始对话大文件 `eval_outcomes.jsonl`）。
 
 ## 历史评估归档与参考
 

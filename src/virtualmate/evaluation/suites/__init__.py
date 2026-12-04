@@ -6,6 +6,18 @@ from collections.abc import Sequence
 
 from ..session import EvalCase
 from . import context, memory, role, tool_loop, tools
+from .capability_loader import (
+    CAPABILITY_SUITE_NAMES as CAPABILITY_SUITE_NAMES,
+)
+from .capability_loader import (
+    CAPABILITY_SUITE_VERSION as CAPABILITY_SUITE_VERSION,
+)
+from .capability_loader import (
+    CAPABILITY_TASKS as CAPABILITY_TASKS,
+)
+from .capability_loader import (
+    get_capability_tasks as get_capability_tasks,
+)
 
 SUITE_NAMES: tuple[str, ...] = (
     "memory",
@@ -14,6 +26,9 @@ SUITE_NAMES: tuple[str, ...] = (
     "context",
     "tools",
     "all",
+    *CAPABILITY_SUITE_NAMES,
+    "longmemeval",
+    "benchmark:longmemeval",
 )
 
 SUITE_VERSIONS: dict[str, str] = {
@@ -22,6 +37,9 @@ SUITE_VERSIONS: dict[str, str] = {
     tool_loop.SUITE_NAME: tool_loop.SUITE_VERSION,
     context.SUITE_NAME: context.SUITE_VERSION,
     tools.SUITE_NAME: tools.SUITE_VERSION,
+    **{name: CAPABILITY_SUITE_VERSION for name in CAPABILITY_SUITE_NAMES},
+    "longmemeval": "longmemeval/v1",
+    "benchmark:longmemeval": "longmemeval/v1",
 }
 
 _SUITE_MAP: dict[str, tuple[EvalCase, ...]] = {

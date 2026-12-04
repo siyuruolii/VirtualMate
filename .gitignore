@@ -11,3 +11,4 @@ node_modules/
 dist/
 test-results/
 *.egg-info/
+.scratch/
