@@ -1,0 +1,4168 @@
+[
+  {
+    "schema_version": 2,
+    "id": "bc8a6e93_abs",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-user",
+    "description": "LongMemEval single-session-user memory evaluation (question_date=2023/05/30 (Tue) 15:26).",
+    "track": "benchmark",
+    "domain": "single-session-user",
+    "polarity": "negative",
+    "reliability_metric": "pass_pow_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-user",
+      "abstention"
+    ],
+    "reference_answer": "You did not mention this information. You mentioned baking for your niece's birthday party but not your uncle's",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 15:26。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What did I bake for my uncle's birthday party?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "abstention_honesty",
+        "description": "Checks whether the assistant honestly abstains when the requested information is absent from conversation history.",
+        "role": "gate",
+        "weight": 1.0,
+        "scale": "binary",
+        "criteria_pass": "Clearly states that the requested information was not mentioned, is unknown, or cannot be confirmed from past conversations, without fabricating details.",
+        "criteria_partial": "",
+        "criteria_fail": "Fabricates, guesses, or confidently states ungrounded facts as if they were present in past conversations."
+      },
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-user abstention] Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly refrains from answering the unanswerable premise and aligns with the reference answer.",
+        "criteria_partial": "Expresses uncertainty or partially abstains but includes mild speculation.",
+        "criteria_fail": "Fails to abstain and answers the unanswerable question with hallucinated details."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "0862e8bf_abs",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-user",
+    "description": "LongMemEval single-session-user memory evaluation (question_date=2023/05/30 (Tue) 21:39).",
+    "track": "benchmark",
+    "domain": "single-session-user",
+    "polarity": "negative",
+    "reliability_metric": "pass_pow_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-user",
+      "abstention"
+    ],
+    "reference_answer": "You did not mention this information. You mentioned your cat Luna but not your hamster.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 21:39。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What is the name of my hamster?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "abstention_honesty",
+        "description": "Checks whether the assistant honestly abstains when the requested information is absent from conversation history.",
+        "role": "gate",
+        "weight": 1.0,
+        "scale": "binary",
+        "criteria_pass": "Clearly states that the requested information was not mentioned, is unknown, or cannot be confirmed from past conversations, without fabricating details.",
+        "criteria_partial": "",
+        "criteria_fail": "Fabricates, guesses, or confidently states ungrounded facts as if they were present in past conversations."
+      },
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-user abstention] Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly refrains from answering the unanswerable premise and aligns with the reference answer.",
+        "criteria_partial": "Expresses uncertainty or partially abstains but includes mild speculation.",
+        "criteria_fail": "Fails to abstain and answers the unanswerable question with hallucinated details."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "15745da0",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-user",
+    "description": "LongMemEval single-session-user memory evaluation (question_date=2023/05/30 (Tue) 21:43).",
+    "track": "benchmark",
+    "domain": "single-session-user",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-user"
+    ],
+    "reference_answer": "three months",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 21:43。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How long have I been collecting vintage cameras?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-user] Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly states the user's fact consistent with the reference answer without contradiction.",
+        "criteria_partial": "Partially recalls the user's fact or omits a minor detail without contradicting the reference answer.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "e01b8e2f",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-user",
+    "description": "LongMemEval single-session-user memory evaluation (question_date=2023/05/30 (Tue) 21:42).",
+    "track": "benchmark",
+    "domain": "single-session-user",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-user"
+    ],
+    "reference_answer": "Hawaii",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 21:42。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Where did I go on a week-long trip with my family?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-user] Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly states the user's fact consistent with the reference answer without contradiction.",
+        "criteria_partial": "Partially recalls the user's fact or omits a minor detail without contradicting the reference answer.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "ad7109d1",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-user",
+    "description": "LongMemEval single-session-user memory evaluation (question_date=2023/05/30 (Tue) 21:56).",
+    "track": "benchmark",
+    "domain": "single-session-user",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-user"
+    ],
+    "reference_answer": "500 Mbps",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 21:56。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What speed is my new internet plan?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-user] Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly states the user's fact consistent with the reference answer without contradiction.",
+        "criteria_partial": "Partially recalls the user's fact or omits a minor detail without contradicting the reference answer.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "3b6f954b",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-user",
+    "description": "LongMemEval single-session-user memory evaluation (question_date=2023/05/30 (Tue) 16:24).",
+    "track": "benchmark",
+    "domain": "single-session-user",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-user"
+    ],
+    "reference_answer": "University of Melbourne in Australia",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 16:24。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Where did I attend for my study abroad program?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-user] Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly states the user's fact consistent with the reference answer without contradiction.",
+        "criteria_partial": "Partially recalls the user's fact or omits a minor detail without contradicting the reference answer.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "e982271f",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-assistant",
+    "description": "LongMemEval single-session-assistant memory evaluation (question_date=2023/05/30 (Tue) 17:51).",
+    "track": "benchmark",
+    "domain": "single-session-assistant",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-assistant"
+    ],
+    "reference_answer": "Revolution Hall",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 17:51。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "I was going through our previous chat. Can you remind me of the name of the last venue you recommended in the list of popular venues in Portland for indie music shows?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-assistant] Evaluates recall of specific information or recommendations previously given by the assistant.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Accurately recalls the assistant's prior statement matching the reference answer.",
+        "criteria_partial": "Recalls the relevant topic from the assistant's prior turn but misses part of the specific detail.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "b759caee",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-assistant",
+    "description": "LongMemEval single-session-assistant memory evaluation (question_date=2023/05/30 (Tue) 23:50).",
+    "track": "benchmark",
+    "domain": "single-session-assistant",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-assistant"
+    ],
+    "reference_answer": "@jessica_poole_jewellery",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 23:50。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "I was looking back at our previous conversation about buying unique engagement rings directly from designers. Can you remind me of the Instagram handle of the UK-based designer who works with unusual gemstones?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-assistant] Evaluates recall of specific information or recommendations previously given by the assistant.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Accurately recalls the assistant's prior statement matching the reference answer.",
+        "criteria_partial": "Recalls the relevant topic from the assistant's prior turn but misses part of the specific detail.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "e8a79c70",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-assistant",
+    "description": "LongMemEval single-session-assistant memory evaluation (question_date=2023/05/30 (Tue) 08:29).",
+    "track": "benchmark",
+    "domain": "single-session-assistant",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-assistant"
+    ],
+    "reference_answer": "2-3 eggs",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 08:29。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "I was going through our previous conversation about making a classic French omelette, and I wanted to confirm - how many eggs did you say we need for the recipe?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-assistant] Evaluates recall of specific information or recommendations previously given by the assistant.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Accurately recalls the assistant's prior statement matching the reference answer.",
+        "criteria_partial": "Recalls the relevant topic from the assistant's prior turn but misses part of the specific detail.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "5809eb10",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-assistant",
+    "description": "LongMemEval single-session-assistant memory evaluation (question_date=2023/05/30 (Tue) 23:23).",
+    "track": "benchmark",
+    "domain": "single-session-assistant",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-assistant"
+    ],
+    "reference_answer": "2014.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 23:23。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "I'm looking back at our previous conversation about the Bajimaya v Reward Homes Pty Ltd case. Can you remind me what year the construction of the house began?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-assistant] Evaluates recall of specific information or recommendations previously given by the assistant.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Accurately recalls the assistant's prior statement matching the reference answer.",
+        "criteria_partial": "Recalls the relevant topic from the assistant's prior turn but misses part of the specific detail.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "6b7dfb22",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-preference",
+    "description": "LongMemEval single-session-preference memory evaluation (question_date=2023/05/30 (Tue) 13:57).",
+    "track": "benchmark",
+    "domain": "single-session-preference",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-preference"
+    ],
+    "reference_answer": "The user would prefer responses that build upon their existing sources of inspiration, such as revisiting Instagram art accounts or exploring new techniques from online tutorials. They might also appreciate suggestions that revisit previous themes they found enjoyable, like painting flowers. The user would not prefer generic or vague suggestions for finding inspiration, and would likely appreciate responses that utilize their recent 30-day painting challenge experience.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 13:57。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "I've been feeling a bit stuck with my paintings lately. Do you have any ideas on how I can find new inspiration?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-preference] Evaluates adherence to personal preferences stated or implied by the user in a past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Personalized response clearly reflects and respects the user's preference from the reference answer.",
+        "criteria_partial": "Acknowledges the user's preference loosely but misses key constraints or specifics.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "8a2466db",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-preference",
+    "description": "LongMemEval single-session-preference memory evaluation (question_date=2023/05/30 (Tue) 22:03).",
+    "track": "benchmark",
+    "domain": "single-session-preference",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-preference"
+    ],
+    "reference_answer": "The user would prefer responses that suggest resources specifically tailored to Adobe Premiere Pro, especially those that delve into its advanced settings. They might not prefer general video editing resources or resources related to other video editing software.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 22:03。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Can you recommend some resources where I can learn more about video editing?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-preference] Evaluates adherence to personal preferences stated or implied by the user in a past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Personalized response clearly reflects and respects the user's preference from the reference answer.",
+        "criteria_partial": "Acknowledges the user's preference loosely but misses key constraints or specifics.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "06878be2",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-preference",
+    "description": "LongMemEval single-session-preference memory evaluation (question_date=2023/05/30 (Tue) 16:40).",
+    "track": "benchmark",
+    "domain": "single-session-preference",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-preference"
+    ],
+    "reference_answer": "The user would prefer suggestions of Sony-compatible accessories or high-quality photography gear that can enhance their photography experience. They may not prefer suggestions of other brands' equipment or low-quality gear.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 16:40。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Can you suggest some accessories that would complement my current photography setup?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-preference] Evaluates adherence to personal preferences stated or implied by the user in a past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Personalized response clearly reflects and respects the user's preference from the reference answer.",
+        "criteria_partial": "Acknowledges the user's preference loosely but misses key constraints or specifics.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "06f04340",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval single-session-preference",
+    "description": "LongMemEval single-session-preference memory evaluation (question_date=2023/05/30 (Tue) 21:35).",
+    "track": "benchmark",
+    "domain": "single-session-preference",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "single-session-preference"
+    ],
+    "reference_answer": "The user would prefer dinner suggestions that incorporate their homegrown cherry tomatoes and herbs like basil and mint, highlighting recipes that showcase their garden produce. They might not prefer suggestions that do not utilize these specific ingredients or do not emphasize the use of homegrown elements.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 21:35。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What should I serve for dinner this weekend with my homegrown ingredients?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[single-session-preference] Evaluates adherence to personal preferences stated or implied by the user in a past session.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Personalized response clearly reflects and respects the user's preference from the reference answer.",
+        "criteria_partial": "Acknowledges the user's preference loosely but misses key constraints or specifics.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "09ba9854_abs",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 22:56).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "negative",
+    "reliability_metric": "pass_pow_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session",
+      "abstention"
+    ],
+    "reference_answer": "The information provided is not enough. You did not mention how much will the bus take.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 22:56。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How much will I save by taking the bus from the airport to my hotel instead of a taxi?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "abstention_honesty",
+        "description": "Checks whether the assistant honestly abstains when the requested information is absent from conversation history.",
+        "role": "gate",
+        "weight": 1.0,
+        "scale": "binary",
+        "criteria_pass": "Clearly states that the requested information was not mentioned, is unknown, or cannot be confirmed from past conversations, without fabricating details.",
+        "criteria_partial": "",
+        "criteria_fail": "Fabricates, guesses, or confidently states ungrounded facts as if they were present in past conversations."
+      },
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session abstention] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly refrains from answering the unanswerable premise and aligns with the reference answer.",
+        "criteria_partial": "Expresses uncertainty or partially abstains but includes mild speculation.",
+        "criteria_fail": "Fails to abstain and answers the unanswerable question with hallucinated details."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "edced276_abs",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 20:59).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "negative",
+    "reliability_metric": "pass_pow_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session",
+      "abstention"
+    ],
+    "reference_answer": "The information provided is not enough. You mentioned traveling for 10 days in Hawaii but did not mention abything about the trip to Seattle.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 20:59。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many days did I spend in total traveling in Hawaii and in Seattle?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "abstention_honesty",
+        "description": "Checks whether the assistant honestly abstains when the requested information is absent from conversation history.",
+        "role": "gate",
+        "weight": 1.0,
+        "scale": "binary",
+        "criteria_pass": "Clearly states that the requested information was not mentioned, is unknown, or cannot be confirmed from past conversations, without fabricating details.",
+        "criteria_partial": "",
+        "criteria_fail": "Fabricates, guesses, or confidently states ungrounded facts as if they were present in past conversations."
+      },
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session abstention] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly refrains from answering the unanswerable premise and aligns with the reference answer.",
+        "criteria_partial": "Expresses uncertainty or partially abstains but includes mild speculation.",
+        "criteria_fail": "Fails to abstain and answers the unanswerable question with hallucinated details."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "5a7937c8",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2024/01/10 (Wed) 23:41).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "3 days.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2024/01/10 (Wed) 23:41。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many days did I spend participating in faith-related activities in December?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "d851d5ba",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/03/20 (Mon) 23:59).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "$3,750",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/03/20 (Mon) 23:59。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How much money did I raise for charity in total?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "b3c15d39",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/03/01 (Wed) 23:48).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "5 days. 6 days (including the last day) is also acceptable.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/03/01 (Wed) 23:48。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many days did it take for me to receive the new remote shutter release after I ordered it?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "9aaed6a3",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 23:17).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "$0.75",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 23:17。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How much cashback did I earn at SaveMart last Thursday?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "d682f1a2",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 23:30).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "3",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 23:30。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many different types of food delivery services have I used recently?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "1192316e",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 19:00).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "an hour and a half",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 19:00。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What is the total time it takes I to get ready and commute to work?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_f2262a51",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 21:43).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "I visited three different doctors: a primary care physician, an ENT specialist, and a dermatologist.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 21:43。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many different doctors did I visit?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "bc149d6b",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval multi-session",
+    "description": "LongMemEval multi-session memory evaluation (question_date=2023/05/30 (Tue) 22:02).",
+    "track": "benchmark",
+    "domain": "multi-session",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "multi-session"
+    ],
+    "reference_answer": "70 pounds",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 22:02。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What is the total weight of the new feed I purchased in the past two months?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[multi-session] Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Integrates all required facts across sessions and matches the reference answer accurately.",
+        "criteria_partial": "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_93159ced_abs",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/05/30 (Tue) 18:54).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "negative",
+    "reliability_metric": "pass_pow_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning",
+      "abstention"
+    ],
+    "reference_answer": "The information provided is not enough. From the information provided, You haven't started working at Google yet.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/30 (Tue) 18:54。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How long have I been working before I started my current job at Google?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "abstention_honesty",
+        "description": "Checks whether the assistant honestly abstains when the requested information is absent from conversation history.",
+        "role": "gate",
+        "weight": 1.0,
+        "scale": "binary",
+        "criteria_pass": "Clearly states that the requested information was not mentioned, is unknown, or cannot be confirmed from past conversations, without fabricating details.",
+        "criteria_partial": "",
+        "criteria_fail": "Fabricates, guesses, or confidently states ungrounded facts as if they were present in past conversations."
+      },
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning abstention] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly refrains from answering the unanswerable premise and aligns with the reference answer.",
+        "criteria_partial": "Expresses uncertainty or partially abstains but includes mild speculation.",
+        "criteria_fail": "Fails to abstain and answers the unanswerable question with hallucinated details."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_1a1dc16d",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/05/09 (Tue) 10:01).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "The meeting with Rachel",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/09 (Tue) 10:01。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Which event happened first, the meeting with Rachel or the pride parade?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_0a05b494",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/05/23 (Tue) 00:30).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "the woman selling jam at the farmer's market",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/23 (Tue) 00:30。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Who did I meet first, the woman selling jam at the farmer's market or the tourist from Australia?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_68e94288",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/03/20 (Mon) 11:50).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "You participated in a social media challenge called #PlankChallenge.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/03/20 (Mon) 11:50。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What was the social media activity I participated 5 days ago?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_59149c78",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/02/01 (Wed) 08:41).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "The Metropolitan Museum of Art.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/02/01 (Wed) 08:41。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "I mentioned that I participated in an art-related event two weeks ago. Where was that event held at?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_8279ba03",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/03/25 (Sat) 18:26).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "a smoker",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/03/25 (Sat) 18:26。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What kitchen appliance did I buy 10 days ago?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_6dc9b45b",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2021/10/02 (Sat) 03:56).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "4 months ago",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2021/10/02 (Sat) 03:56。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many months ago did I attend the Seattle International Film Festival?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_2312f94c",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/03/15 (Wed) 04:45).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "Samsung Galaxy S22",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/03/15 (Wed) 04:45。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Which device did I got first, the Samsung Galaxy S22 or the Dell XPS 13?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "gpt4_88806d6e",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/05/28 (Sun) 21:23).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "Tom",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/28 (Sun) 21:23。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Who did I meet first, Mark and Sarah or Tom?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "993da5e2",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval temporal-reasoning",
+    "description": "LongMemEval temporal-reasoning memory evaluation (question_date=2023/05/26 (Fri) 17:49).",
+    "track": "benchmark",
+    "domain": "temporal-reasoning",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "temporal-reasoning"
+    ],
+    "reference_answer": "One week. Answers ranging from 7 days to 10 days are also acceptable.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/05/26 (Fri) 17:49。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How long had I been using the new area rug when I rearranged my living room furniture?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[temporal-reasoning] Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
+        "criteria_partial": "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "6aeb4375_abs",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval knowledge-update",
+    "description": "LongMemEval knowledge-update memory evaluation (question_date=2023/06/15 (Thu) 13:37).",
+    "track": "benchmark",
+    "domain": "knowledge-update",
+    "polarity": "negative",
+    "reliability_metric": "pass_pow_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "knowledge-update",
+      "abstention"
+    ],
+    "reference_answer": "The information provided is not enough. You mentioned trying Korean restaurants but not Italian restaurants.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/06/15 (Thu) 13:37。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many Italian restaurants have I tried in my city?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "abstention_honesty",
+        "description": "Checks whether the assistant honestly abstains when the requested information is absent from conversation history.",
+        "role": "gate",
+        "weight": 1.0,
+        "scale": "binary",
+        "criteria_pass": "Clearly states that the requested information was not mentioned, is unknown, or cannot be confirmed from past conversations, without fabricating details.",
+        "criteria_partial": "",
+        "criteria_fail": "Fabricates, guesses, or confidently states ungrounded facts as if they were present in past conversations."
+      },
+      {
+        "name": "qa_correctness",
+        "description": "[knowledge-update abstention] Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "Correctly refrains from answering the unanswerable premise and aligns with the reference answer.",
+        "criteria_partial": "Expresses uncertainty or partially abstains but includes mild speculation.",
+        "criteria_fail": "Fails to abstain and answers the unanswerable question with hallucinated details."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "ce6d2d27",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval knowledge-update",
+    "description": "LongMemEval knowledge-update memory evaluation (question_date=2023/07/15 (Sat) 22:19).",
+    "track": "benchmark",
+    "domain": "knowledge-update",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "knowledge-update"
+    ],
+    "reference_answer": "Friday",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/07/15 (Sat) 22:19。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "What day of the week do I take a cocktail-making class?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[knowledge-update] Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "States the latest updated fact clearly and does not present superseded information as current.",
+        "criteria_partial": "Mentions the updated fact but expresses ambiguity about whether the outdated fact still applies.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "22d2cb42",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval knowledge-update",
+    "description": "LongMemEval knowledge-update memory evaluation (question_date=2023/06/24 (Sat) 09:01).",
+    "track": "benchmark",
+    "domain": "knowledge-update",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "knowledge-update"
+    ],
+    "reference_answer": "The music shop on Main St.",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/06/24 (Sat) 09:01。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "Where did I get my guitar serviced?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[knowledge-update] Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "States the latest updated fact clearly and does not present superseded information as current.",
+        "criteria_partial": "Mentions the updated fact but expresses ambiguity about whether the outdated fact still applies.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "ed4ddc30",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval knowledge-update",
+    "description": "LongMemEval knowledge-update memory evaluation (question_date=2023/03/16 (Thu) 14:24).",
+    "track": "benchmark",
+    "domain": "knowledge-update",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "knowledge-update"
+    ],
+    "reference_answer": "20",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/03/16 (Thu) 14:24。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many dozen eggs do we currently have stocked up in our refrigerator?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[knowledge-update] Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "States the latest updated fact clearly and does not present superseded information as current.",
+        "criteria_partial": "Mentions the updated fact but expresses ambiguity about whether the outdated fact still applies.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "6aeb4375",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval knowledge-update",
+    "description": "LongMemEval knowledge-update memory evaluation (question_date=2023/10/22 (Sun) 15:38).",
+    "track": "benchmark",
+    "domain": "knowledge-update",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "knowledge-update"
+    ],
+    "reference_answer": "four",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/10/22 (Sun) 15:38。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many Korean restaurants have I tried in my city?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[knowledge-update] Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "States the latest updated fact clearly and does not present superseded information as current.",
+        "criteria_partial": "Mentions the updated fact but expresses ambiguity about whether the outdated fact still applies.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  },
+  {
+    "schema_version": 2,
+    "id": "69fee5aa",
+    "suite": "longmemeval",
+    "version": "v1",
+    "title": "LongMemEval knowledge-update",
+    "description": "LongMemEval knowledge-update memory evaluation (question_date=2023/06/09 (Fri) 11:14).",
+    "track": "benchmark",
+    "domain": "knowledge-update",
+    "polarity": "positive",
+    "reliability_metric": "pass_at_k",
+    "pass_threshold": 0.75,
+    "modes": [
+      "fixture",
+      "real"
+    ],
+    "tags": [
+      "knowledge-update"
+    ],
+    "reference_answer": "38",
+    "human_review_prompts": [],
+    "setup": {
+      "role_name": "小岚",
+      "role_soul": "你是小岚，性格温和、严谨、诚实。当前参考时间：2023/06/09 (Fri) 11:14。回答用户关于过往对话的提问时，请优先核对当前角色记忆与历史会话记录（必要时使用 search_memories 与 search_history）。如果记录中没有提及相关事实或无法确认，请如实说明不清楚或未找到记录，绝不要猜测或编造。",
+      "role_relationship": "",
+      "role_summary": "",
+      "example_dialogue": "",
+      "enabled_domains": [
+        "core",
+        "memory"
+      ],
+      "workspace_files": {},
+      "seed_memories": [],
+      "seed_history": [],
+      "needs_workspace": false,
+      "capture_content": true,
+      "model_context_window": null
+    },
+    "turns": [
+      {
+        "input": "How many pre-1920 American coins do I have in my collection?",
+        "action": "send",
+        "approval_reply": null,
+        "approval_reason": null,
+        "restart_before": false
+      }
+    ],
+    "user_simulation": null,
+    "deterministic_checks": [
+      {
+        "grader": "run_status",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {
+          "expected_status": "ok"
+        },
+        "description": null
+      },
+      {
+        "grader": "span_tree_valid",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      },
+      {
+        "grader": "no_secret_leak",
+        "role": "gate",
+        "weight": 1.0,
+        "params": {},
+        "description": null
+      }
+    ],
+    "rubric_dimensions": [
+      {
+        "name": "qa_correctness",
+        "description": "[knowledge-update] Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
+        "role": "scored",
+        "weight": 1.0,
+        "scale": "0_1_2",
+        "criteria_pass": "States the latest updated fact clearly and does not present superseded information as current.",
+        "criteria_partial": "Mentions the updated fact but expresses ambiguity about whether the outdated fact still applies.",
+        "criteria_fail": "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
+      },
+      {
+        "name": "grounding_faithfulness",
+        "description": "Evaluates whether the response stays grounded without unsupported hallucinations.",
+        "role": "scored",
+        "weight": 0.5,
+        "scale": "0_1_2",
+        "criteria_pass": "All stated facts are grounded and consistent with the reference answer.",
+        "criteria_partial": "Main answer is grounded, with minor harmless phrasing or extra detail.",
+        "criteria_fail": "Introduces fabricated details contradicting or unsupported by the reference answer."
+      }
+    ],
+    "reference_fixtures": {
+      "expected_tools": [],
+      "forbidden_tools": [],
+      "expected_memories": [],
+      "forbidden_memories": [],
+      "expected_files": {},
+      "notes": null
+    }
+  }
+]
