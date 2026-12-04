@@ -214,11 +214,12 @@ async function createRole(page, input) {
 }
 
 async function selectRole(page, name) {
-  await page
-    .getByRole("navigation", { name: "角色" })
-    .getByRole("button")
+  const nav = page.getByRole("navigation", { name: "角色" });
+  await nav.getByRole("button").filter({ hasText: name }).click();
+  await nav
+    .locator(".role-button.selected")
     .filter({ hasText: name })
-    .click();
+    .waitFor();
 }
 
 async function remember(page, text) {
