@@ -371,6 +371,8 @@ def execute_task_spec(
     session.capture_content = effective_capture
     if task_needs_workspace(task.setup):
         session.needs_workspace = True
+    if task.setup.model_context_window is not None:
+        session.use_model_context_window(task.setup.model_context_window)
 
     role_id = ""
     initial_memories: tuple[MemoryRecordSnapshot, ...] = ()
@@ -922,7 +924,7 @@ def _build_expected_pass_fixture(
             relative_path=rel.replace("\\", "/"),
             size_bytes=len(content.encode("utf-8")),
             sha256=f"sha-{idx}",
-            preview=content,
+            preview=(redact_eval_text(content) if task.setup.capture_content else None),
         )
         for idx, (rel, content) in enumerate(
             task.setup.workspace_files.items(), start=1
@@ -938,7 +940,9 @@ def _build_expected_pass_fixture(
                 relative_path=norm,
                 size_bytes=len(content.encode("utf-8")),
                 sha256=f"sha-final-{norm}",
-                preview=content,
+                preview=(
+                    redact_eval_text(content) if task.setup.capture_content else None
+                ),
             )
         final_ws = tuple(ws_map.values())
 

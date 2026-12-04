@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Self
 
@@ -22,6 +23,10 @@ type RubricScale = Literal["binary", "0_1_2", "0_to_1"]
 type TurnAction = Literal["send", "send_and_stop", "continue", "retry"]
 type ApprovalChoice = Literal["approved", "rejected"]
 
+_TOP_LEVEL_TASK_DEFAULTS: frozenset[str] = frozenset(
+    {"schema_version", "suite", "version", "track", "domain"}
+)
+
 
 class TaskSetupSpec(BaseModel):
     """声明评估任务初始角色设定、全局能力域、记忆种子与工作区文件。"""
@@ -39,6 +44,7 @@ class TaskSetupSpec(BaseModel):
     seed_history: tuple[dict[str, JsonValue], ...] = ()
     needs_workspace: bool = False
     capture_content: bool = True
+    model_context_window: PositiveInt | None = None
 
 
 class ScriptedUserTurn(BaseModel):
@@ -156,7 +162,44 @@ class TaskSpec(BaseModel):
         return self
 
 
+def parse_task_specs_toml(
+    raw_text: str,
+    *,
+    source: str = "<toml>",
+) -> tuple[TaskSpec, ...]:
+    """从 UTF-8 TOML 文本解析单条 TaskSpec 或 `[[tasks]]` 多任务集合。"""
+    raw_data = tomllib.loads(raw_text)
+    if "tasks" not in raw_data:
+        return (TaskSpec.model_validate_json(json.dumps(raw_data, default=str)),)
+
+    raw_tasks = raw_data["tasks"]
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        raise ValueError(f"Expected non-empty [[tasks]] array in {source}.")
+    extra_top = set(raw_data.keys()) - {"tasks", *_TOP_LEVEL_TASK_DEFAULTS}
+    if extra_top:
+        raise ValueError(
+            f"Unsupported top-level key(s) in multi-task TOML {source}: {sorted(extra_top)!r}"
+        )
+    defaults = {
+        key: raw_data[key] for key in _TOP_LEVEL_TASK_DEFAULTS if key in raw_data
+    }
+    parsed: list[TaskSpec] = []
+    for idx, entry in enumerate(raw_tasks):
+        if not isinstance(entry, Mapping):
+            raise ValueError(
+                f"Expected table at tasks[{idx}] in {source}, got {type(entry).__name__}."
+            )
+        merged = {**defaults, **entry}
+        parsed.append(TaskSpec.model_validate_json(json.dumps(merged, default=str)))
+    return tuple(parsed)
+
+
+def load_task_specs_toml(path: Path) -> tuple[TaskSpec, ...]:
+    """从 UTF-8 TOML 文件加载单条 TaskSpec 或 `[[tasks]]` 多任务元组。"""
+    return parse_task_specs_toml(path.read_text(encoding="utf-8"), source=str(path))
+
+
 def load_task_spec_toml(path: Path) -> TaskSpec:
-    """从 UTF-8 TOML 文件加载并严格校验 TaskSpec 模型。"""
+    """从 UTF-8 TOML 文件加载并严格校验单条 TaskSpec 模型。"""
     raw_data = tomllib.loads(path.read_text(encoding="utf-8"))
     return TaskSpec.model_validate_json(json.dumps(raw_data, default=str))

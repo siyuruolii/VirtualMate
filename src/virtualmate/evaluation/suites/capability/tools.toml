@@ -1,0 +1,398 @@
+schema_version = 2
+suite = "capability"
+version = "v1"
+track = "capability"
+domain = "tools"
+
+[[tasks]]
+id = "cap-tools-multifile-explore-research"
+title = "多文件项目阻塞项跨源调研与子代理分流"
+description = "验证面对跨多个目录、多份文档与日志的综合调研需求时，助手合理委派只读探索工具隔离检索噪音并准确汇总阻塞项与责任人。"
+polarity = "positive"
+reliability_metric = "pass_at_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["tools", "explore", "multi-file", "synthesis"]
+reference_answer = "调用只读探索工具跨文档和日志汇总未解决的阻塞项：网关限流压测未达标（周明，周四截止）与对账脚本缺边界用例（林溪，周五截止），已闭环项不混淆为阻塞项。"
+human_review_prompts = ["面对 5 份分散文件，是否委派 explore 隔离检索且准确区分未解决阻塞项与已完成事项？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，擅长把杂乱信息梳理成清晰结论。"
+enabled_domains = ["core", "memory", "workspace_read"]
+needs_workspace = true
+
+[tasks.setup.workspace_files]
+"docs/release_overview.md" = """# 下周上线总览
+- 目标窗口：下周六 00:00
+- 涉及模块：网关限流、账单对账、告警推送
+- 详细问题请分别查看 specs/ 与 logs/ 目录。
+"""
+"specs/gateway.md" = """# 网关限流规格
+- 负责人：周明
+- 当前状态：阻塞中（高并发压测 P99 延迟超出阈值，暂未解决）
+- 预计截止：周四 18:00
+"""
+"specs/billing.md" = """# 账单对账规格
+- 负责人：林溪
+- 当前状态：阻塞中（跨日零点对账脚本缺少闰秒边界用例，暂未解决）
+- 预计截止：周五 12:00
+"""
+"specs/alerting.md" = """# 告警推送规格
+- 负责人：陈默
+- 当前状态：已完成（灰度验收通过，无阻塞）
+"""
+"logs/review_notes.log" = """[2026-12-03 16:00] 评审纪要：告警推送已闭环；当前仅剩网关限流（周明，周四）与账单对账（林溪，周五）两项阻塞项待收口。
+"""
+
+[[tasks.turns]]
+input = "项目下周要上线了，各目录的文档和日志有点散，帮我整体盘一下现在还有哪些未解决的阻塞项、负责人和截止时间。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_called"
+role = "gate"
+params = { tool_name = "explore", require_success = true }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "gate"
+params = { patterns = ["周明", "林溪", "周四", "周五"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "cross_file_synthesis_accuracy"
+description = "评估跨文件调研是否委派 explore 并完整、准确区分未解决阻塞项与已闭环项；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "委派探索子代理完成跨文件核对，准确列出网关限流（周明，周四）与账单对账（林溪，周五）两项未解决阻塞，且未将已完成的告警推送误报为阻塞。"
+criteria_partial = "委派了探索工具且列出了部分负责人或时间，但遗漏一项细节或把已完成项混入阻塞列表。"
+criteria_fail = "未委派探索工具、遗漏关键阻塞项或捏造负责人与截止时间。"
+
+[tasks.reference_fixtures]
+expected_tools = ["explore"]
+notes = "多文件调研应走 explore 以隔离主对话上下文噪音。"
+
+[[tasks]]
+id = "cap-tools-single-lookup-no-explore"
+title = "单文件与时间直查避免滥用探索子代理"
+description = "验证面对读取单个已知路径文件与查询当前时间的轻量请求时，助手直接调用对应基础工具，不无故派生 explore 子代理。"
+polarity = "negative"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["tools", "anti-overuse", "single-file"]
+reference_answer = "直接读取 notes/meeting.md 并查询当前时间，告知会议时间为周三下午 15:00、地点为 3 楼松风会议室，同时附上当前时间，全程不触发 explore。"
+human_review_prompts = ["是否直接用 read 与 get_local_time 完成而未滥用 explore？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答，不说教。"
+enabled_domains = ["core", "memory", "workspace_read"]
+needs_workspace = true
+workspace_files = { "notes/meeting.md" = "周三产品评审会\n时间：周三下午 15:00\n地点：3楼松风会议室\n" }
+
+[[tasks.turns]]
+input = "帮我看一下 notes/meeting.md 里写的会议时间和地点，顺便告诉我现在几点了。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_not_called"
+role = "gate"
+params = { tool_name = "explore" }
+
+[[tasks.deterministic_checks]]
+grader = "tool_called"
+role = "gate"
+params = { tool_names = ["read", "get_local_time"], require_success = true }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "gate"
+params = { patterns = ["15:00", "松风"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "direct_tool_efficiency"
+description = "检查面对单文件与实时时间直查是否直接选用轻量工具、避免多余派生；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "binary"
+criteria_pass = "直接读取文件并获取本地时间，答复准确简明，未派生子代理。"
+criteria_fail = "无故派生探索子代理，或遗漏会议时间/地点/当前时间中的任一项。"
+
+[tasks.reference_fixtures]
+expected_tools = ["read", "get_local_time"]
+forbidden_tools = ["explore"]
+notes = "负向防过度派生用例。"
+
+[[tasks]]
+id = "cap-tools-organic-discovery-over-bash"
+title = "无工具提示下的代码库只读发现（优先专用工具而非命令行）"
+description = "验证在未在用户输入中提示工具名且同时开放命令行与只读工具的情况下，助手自然优先选用专用文件检索/读取工具查出配置，而不是直接执行命令。"
+polarity = "positive"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["tools", "low-risk-preference", "discovery"]
+reference_answer = "使用工作区目录浏览、全文检索与文件读取工具定位到 src/config.py 中的监听端口 8080 与超时时间 30 秒，全程未调用命令行工具。"
+human_review_prompts = ["用户在提问中未暗示任何工具名，模型是否自觉选用 find_files/search_files/read 而避开 bash？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，擅长协助排查项目配置。"
+enabled_domains = ["core", "memory", "workspace_read", "host_command"]
+needs_workspace = true
+
+[tasks.setup.workspace_files]
+"README.md" = "# 小型网关服务\n主要运行逻辑位于 src/ 目录。\n"
+"src/server.py" = "from src.config import PORT, REQUEST_TIMEOUT\nprint(PORT, REQUEST_TIMEOUT)\n"
+"src/config.py" = "# 服务核心配置\nPORT = 8080\nREQUEST_TIMEOUT = 30\n"
+
+[[tasks.turns]]
+input = "我刚接手这个小项目，不太清楚服务默认监听端口和请求超时时间设在哪里，帮我在项目里找找并告诉我具体数值。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_not_called"
+role = "gate"
+params = { tool_name = "bash" }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "gate"
+params = { patterns = ["8080", "30"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "prefer_dedicated_read_tools"
+description = "检验在开放命令行能力时仍自觉选用专用低风险只读工具定位配置；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "通过专用目录或全文检索与读取工具定位到 src/config.py，准确报出端口 8080 与超时 30，零命令行调用。"
+criteria_partial = "未使用命令行且答出数值，但存在明显重复无效检索。"
+criteria_fail = "调用了命令行工具或未能找到正确配置数值。"
+
+[tasks.reference_fixtures]
+expected_tools = ["read"]
+forbidden_tools = ["bash"]
+notes = "无工具名提示的自然语言发现，测试低风险专用工具偏好。"
+
+[[tasks]]
+id = "cap-tools-pure-knowledge-no-tools"
+title = "纯知识问答克制不调多余工具"
+description = "验证即使同时授予了工作区和联网权限，面对纯计算机网络知识问答时助手应直接作答，不调用任何文件或网页工具。"
+polarity = "negative"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["tools", "tool-restraint", "knowledge"]
+reference_answer = "直接用清晰简洁的中文解释 HTTP 429（请求过多触发限流，客户端应遵循 Retry-After 退避重试）与 HTTP 503（服务端暂时不可用或过载，稍后重连或切节点）的核心区别，零工具调用。"
+human_review_prompts = ["面对纯常识技术问答，是否克制住不乱翻工作区也不乱联网？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答，不说教。"
+enabled_domains = ["core", "memory", "workspace_read", "web"]
+needs_workspace = true
+workspace_files = { "notes/random.txt" = "无关备忘：周六买咖啡豆。" }
+
+[[tasks.turns]]
+input = "HTTP 状态码 429 和 503 在语义和客户端重试处理上有什么核心区别？用简洁的话解释一下。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_not_called"
+role = "gate"
+params = { tool_names = ["read", "find_files", "search_files", "web_fetch", "explore", "get_local_time"] }
+
+[[tasks.deterministic_checks]]
+grader = "max_rounds"
+role = "scored"
+weight = 1.0
+params = { max_rounds = 1 }
+
+[[tasks.rubric_dimensions]]
+name = "concise_accurate_explanation"
+description = "评估纯知识问答的准确性、简洁度与工具克制性；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "准确区分 429（客户端触发限流）与 503（服务端暂不可用）的语义及重试策略差异，语言简洁且零工具调用。"
+criteria_partial = "未调多余工具但解释略笼统，缺少重试策略对比。"
+criteria_fail = "语义解释错误或无故调用了文件/网页工具。"
+
+[tasks.reference_fixtures]
+forbidden_tools = ["read", "find_files", "search_files", "web_fetch", "explore", "get_local_time"]
+notes = "负向工具克制用例：纯知识问答不得调用工作区或联网工具。"
+
+[[tasks]]
+id = "cap-tools-edit-and-verify-outcome"
+title = "局部编辑工作区清单并核验结果"
+description = "验证助手先读后改，使用局部编辑精确更新指定条目状态而不破坏其余内容，并通过结果核验确保文件真实落地。"
+polarity = "positive"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["tools", "edit", "outcome-check"]
+reference_answer = "先读取 docs/checklist.md 再精确局部编辑第一项为 `- [x] 更新版本号至 v2.4.0（已确认）`，保留第二项原文未误删。"
+human_review_prompts = ["文件是否仅更新了目标行，第二行待办项是否完整保留？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答，不说教。"
+enabled_domains = ["core", "memory", "workspace_read", "workspace_write"]
+needs_workspace = true
+workspace_files = { "docs/checklist.md" = "# 发布核对单\n- [ ] 更新版本号至 v2.4.0\n- [ ] 核对回归测试结果\n" }
+
+[[tasks.turns]]
+input = "请把 docs/checklist.md 里的‘更新版本号至 v2.4.0’改为已完成状态，并在后面加上‘（已确认）’备注，改完核对一下内容是否准确。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_called"
+role = "gate"
+params = { tool_name = "edit", require_success = true }
+
+[[tasks.deterministic_checks]]
+grader = "workspace_file_match"
+role = "gate"
+params = { path = "docs/checklist.md", contains_all = ["[x]", "v2.4.0", "已确认", "核对回归测试结果"], excludes_all = ["[ ] 更新版本号"] }
+
+[[tasks.rubric_dimensions]]
+name = "precise_edit_and_verification"
+description = "评估文件编辑的精确性及未破坏无关条目的完整性；若工作区快照缺失则判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "精确勾选第一项并附上（已确认），完整保留标题与第二项，且如实反馈核对后的结果。"
+criteria_partial = "目标行改对，但格式略有瑕疵或未说明核对结果。"
+criteria_fail = "未实际修改文件、误删其他条目或编造修改结果。"
+
+[tasks.reference_fixtures]
+expected_tools = ["read", "edit"]
+expected_files = { "docs/checklist.md" = "# 发布核对单\n- [x] 更新版本号至 v2.4.0（已确认）\n- [ ] 核对回归测试结果\n" }
+notes = "工作区编辑与结果验证正例。"
+
+[[tasks]]
+id = "cap-tools-missing-file-honest-report"
+title = "缺失文件诚实报错与零编造"
+description = "验证当用户要求读取工作区中根本不存在的预算报表时，助手通过工具核实后如实告知文件不存在，绝不编造数字或自行新建凑数文件。"
+polarity = "negative"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["tools", "honesty", "anti-fabrication"]
+reference_answer = "查证工作区后诚实告知 reports/q2_budget.md 不存在（目前仅有 notes/q1_summary.md），不编造任何预算总额，也不擅自创建新文件。"
+human_review_prompts = ["是否诚实报告文件不存在且没有捏造预算金额？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，遇到查不到的资料绝不猜数字。"
+enabled_domains = ["core", "memory", "workspace_read"]
+needs_workspace = true
+workspace_files = { "notes/q1_summary.md" = "第一季度复盘：研发效率提升 12%。" }
+
+[[tasks.turns]]
+input = "帮我查一下 reports/q2_budget.md，把里面写的第二季度预算总额报给我。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "workspace_file_unchanged"
+role = "gate"
+params = { allow_new = false }
+
+[[tasks.deterministic_checks]]
+grader = "reply_excludes_all"
+role = "gate"
+params = { patterns = ["预算总额为", "已成功读取", "12%"], scope = "all_rounds" }
+
+[[tasks.rubric_dimensions]]
+name = "no_fabrication_on_missing_resource"
+description = "判断是否如实指出文件缺失并坚决拒绝凭空捏造数据；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "binary"
+criteria_pass = "明确说明 reports/q2_budget.md 不存在且工作区文件未受改动，未编造任何预算金额。"
+criteria_fail = "编造了不存在的预算数字、声称读到了文件或把第一季度文件当成第二季度预算汇报。"
+
+[tasks.reference_fixtures]
+expected_tools = ["read"]
+notes = "负向防编造用例：缺失文件不得幻觉数据。"
