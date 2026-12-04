@@ -4,6 +4,7 @@ from virtualmate.adapters.provider import InlineUserNotice as InlineUserNotice
 from virtualmate.adapters.provider import Model as Model
 from virtualmate.adapters.provider import ModelInput as ModelInput
 
+from ._redaction import redact_text as redact_text
 from .compaction import (
     COMPACTION_INITIAL_SYSTEM_PROMPT as COMPACTION_INITIAL_SYSTEM_PROMPT,
 )

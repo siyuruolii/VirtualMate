@@ -49,6 +49,11 @@ def scrub_text(text: str) -> str:
     return _ENV_SECRET_RE.sub(r"\1\2<REDACTED>", scrubbed)
 
 
+def redact_text(text: str) -> str:
+    """对文本中的凭据、密钥与私有令牌执行脱敏掩码（公开脱敏入口）。"""
+    return scrub_text(text)
+
+
 def scrub_text_blocks(
     blocks: tuple[TextContent, ...],
 ) -> tuple[tuple[TextContent, ...], bool]:

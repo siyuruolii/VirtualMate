@@ -19,7 +19,12 @@ where = ["src"]
 include = ["virtualmate*"]
 
 [tool.setuptools.package-data]
-"virtualmate.evaluation" = ["assets/*.css", "assets/*.js"]
+"virtualmate.evaluation" = [
+    "assets/*.css",
+    "assets/*.js",
+    "suites/capability/*.toml",
+    "benchmarks/manifests/*.json",
+]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP"]
@@ -165,3 +170,9 @@ name = "Domain models are independent of persistence"
 type = "forbidden"
 source_modules = ["virtualmate.roles.role", "virtualmate.settings.settings", "virtualmate.role_memory.memory", "virtualmate.role_memory.governance", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.memory", "virtualmate.agent.permission", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
 forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.settings.repository", "virtualmate.role_memory.repository", "virtualmate.role_memory._helpers", "virtualmate.role_memory._search", "virtualmate.role_memory._writes", "virtualmate.conversations.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]
+
+[[tool.importlinter.contracts]]
+name = "Eval models, specs, and graders are independent of runtime and SQLite"
+type = "forbidden"
+source_modules = ["virtualmate.evaluation.models", "virtualmate.evaluation.spec_models", "virtualmate.evaluation.graders"]
+forbidden_modules = ["virtualmate.evaluation.session", "virtualmate.evaluation.runner", "virtualmate.desktop", "sqlite3", "_sqlite3"]
