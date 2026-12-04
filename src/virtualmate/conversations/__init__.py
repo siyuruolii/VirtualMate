@@ -4,6 +4,7 @@ from .conversation import Conversation as Conversation
 from .entry import CompactionEntry as CompactionEntry
 from .entry import CompactionEntryTrigger as CompactionEntryTrigger
 from .entry import ConversationEntry as ConversationEntry
+from .entry import ConversationPreview as ConversationPreview
 from .entry import HistorySearchHit as HistorySearchHit
 from .entry import MemoryUpdateAction as MemoryUpdateAction
 from .entry import MemoryUpdateCategory as MemoryUpdateCategory

@@ -98,11 +98,14 @@ async function controlledModel() {
         read,
         start: () => send({ type: "response_start", model: "controlled" }),
         text: (text) => send({ type: "text_delta", delta: text }),
-        finish: (reason = "stop") =>
+        finish: (
+          reason = "stop",
+          usage = { input_tokens: 12, output_tokens: 6 },
+        ) =>
           send({
             type: "response_end",
             finish_reason: reason,
-            message: { usage: { input_tokens: 12, output_tokens: 6 } },
+            message: { usage },
           }),
       };
     },
@@ -137,7 +140,10 @@ async function withDesktop(exercise) {
       fixturesDir,
       async launch() {
         application = await electron.launch({
-          args: process.platform === "linux" ? ["--no-sandbox", "."] : ["."],
+          args:
+            process.platform === "linux"
+              ? ["--no-sandbox", "."]
+              : ["--disable-gpu", "."],
           env: environment,
         });
         const page = await application.firstWindow();
@@ -223,7 +229,7 @@ async function remember(page, text) {
     .getByRole("list", { name: "已保存的记忆" })
     .getByText(text, { exact: true })
     .waitFor();
-  await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+  await page.getByRole("button", { name: "去聊天", exact: true }).click();
 }
 
 async function send(page, text) {
@@ -394,20 +400,24 @@ test(
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
       const detail = page.locator('section[aria-label="角色卡"]');
       await detail.waitFor();
-      await detail
-        .getByText("喜欢手冲咖啡的温柔学姐", { exact: true })
-        .waitFor();
-      await detail
-        .getByText("温和细心，喜欢在傍晚和人聊生活琐事。", { exact: true })
-        .waitFor();
-      await detail
-        .getByText("认识多年的学姐，习惯叫我阿远。", { exact: true })
-        .waitFor();
-      await detail
-        .getByText("今天风有点凉，先喝口热咖啡再说吧。", { exact: true })
-        .waitFor();
+      assert.equal(
+        await detail.getByLabel("一句话简介").inputValue(),
+        "喜欢手冲咖啡的温柔学姐",
+      );
+      assert.equal(
+        await detail.getByLabel("灵魂设定").inputValue(),
+        "温和细心，喜欢在傍晚和人聊生活琐事。",
+      );
+      assert.equal(
+        await detail.getByLabel("与你的关系与称呼").inputValue(),
+        "认识多年的学姐，习惯叫我阿远。",
+      );
+      assert.equal(
+        await detail.getByLabel("说话示例").inputValue(),
+        "今天风有点凉，先喝口热咖啡再说吧。",
+      );
       await expectLoadedAvatarImage(
-        detail.locator("img.role-avatar"),
+        page.locator(".role-hero-card img.role-avatar"),
         headerAvatarSrc,
       );
       assert.deepEqual(session.pageErrors, []);
@@ -441,18 +451,14 @@ test(
       assert.deepEqual(await readdir(avatarsDir), [file1]);
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
-      await page.getByRole("button", { name: "编辑角色", exact: true }).click();
-      await fillRoleForm(page, {
-        name: "阿澄",
-        soul: "冷静观察者",
-        avatarPath: pngB,
-      });
-      await page.getByRole("button", { name: "保存修改", exact: true }).click();
+      await page.getByLabel("角色头像").setInputFiles(pngB);
+      await page.getByAltText("头像预览").waitFor();
+      await page.getByRole("button", { name: "保存", exact: true }).click();
 
-      const detail = page.locator('section[aria-label="角色卡"]');
-      await detail.waitFor();
+      const hero = page.locator(".role-hero-card");
+      await hero.waitFor();
       const src2 = await expectLoadedAvatarImage(
-        detail.locator("img.role-avatar"),
+        hero.locator("img.role-avatar"),
       );
       assert.notEqual(src2, src1);
       const file2 = src2.match(AVATAR_SRC_RE)[1];
@@ -482,17 +488,16 @@ test(
       assert.deepEqual(session.pageErrors, []);
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
-      await page.getByRole("button", { name: "编辑角色", exact: true }).click();
       await page.getByRole("button", { name: "移除头像", exact: true }).click();
-      await page.getByRole("button", { name: "保存修改", exact: true }).click();
+      await page.getByRole("button", { name: "保存", exact: true }).click();
 
-      const detailAfterRestart = page.locator('section[aria-label="角色卡"]');
-      await detailAfterRestart.waitFor();
+      const heroAfterRestart = page.locator(".role-hero-card");
+      await heroAfterRestart.waitFor();
       assert.equal(
-        await detailAfterRestart.locator("img.role-avatar").count(),
+        await heroAfterRestart.locator("img.role-avatar").count(),
         0,
       );
-      await detailAfterRestart
+      await heroAfterRestart
         .locator(".role-avatar.avatar-fallback")
         .getByText("阿", { exact: true })
         .waitFor();
@@ -525,7 +530,6 @@ test(
       await remember(page, "用户喜欢乌龙茶");
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
-      await page.getByRole("button", { name: "编辑角色", exact: true }).click();
       await fillRoleForm(page, {
         name: "林栀",
         summary: "更新后的简介",
@@ -533,25 +537,29 @@ test(
         relationship: "更新后的关系称呼",
         exampleDialogue: "更新后的说话示例",
       });
-      await page.getByRole("button", { name: "保存修改", exact: true }).click();
+      await page.getByRole("button", { name: "保存", exact: true }).click();
 
-      await page.locator('section[aria-label="角色卡"]').waitFor();
+      await page
+        .locator(".role-hero-card")
+        .getByText("林栀", { exact: true })
+        .waitFor();
       const sidebarNav = page.getByRole("navigation", { name: "角色" });
       await sidebarNav.getByText("林栀", { exact: true }).waitFor();
       assert.equal(
         await sidebarNav.getByText("小岚", { exact: true }).count(),
         0,
       );
-      const header = page.locator("main > header");
-      await header.getByText("林栀", { exact: true }).waitFor();
-      await header.getByText("更新后的简介", { exact: true }).waitFor();
 
-      await page.getByRole("button", { name: "角色记忆", exact: true }).click();
+      await page.getByRole("tab", { name: "记忆", exact: true }).click();
       await page
         .getByRole("list", { name: "已保存的记忆" })
         .getByText("用户喜欢乌龙茶", { exact: true })
         .waitFor();
-      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
+
+      const header = page.locator("main > header");
+      await header.getByText("林栀", { exact: true }).waitFor();
+      await header.getByText("更新后的简介", { exact: true }).waitFor();
 
       await page.getByText("第一轮问候", { exact: true }).waitFor();
       await settled(page).getByText("第一轮回复", { exact: true }).waitFor();
@@ -595,15 +603,18 @@ test(
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
       const detail = page.locator('section[aria-label="角色卡"]');
-      await detail.getByText("小岚", { exact: true }).waitFor();
-      await detail.getByText("灵魂A", { exact: true }).waitFor();
-      await detail
+      await page
+        .locator(".role-hero-card")
+        .getByText("小岚", { exact: true })
+        .waitFor();
+      assert.equal(await detail.getByLabel("灵魂设定").inputValue(), "灵魂A");
+      await page
         .getByRole("status")
         .getByText("当前角色正在回复，暂不可编辑或删除。", { exact: true })
         .waitFor();
       assert.equal(
-        await detail
-          .getByRole("button", { name: "编辑角色", exact: true })
+        await page
+          .getByRole("button", { name: "保存", exact: true })
           .isDisabled(),
         true,
       );
@@ -613,6 +624,7 @@ test(
           .isDisabled(),
         true,
       );
+      assert.equal(await detail.getByLabel("角色名称").isDisabled(), true);
 
       await assert.rejects(
         call(page, "roles.update", {
@@ -628,11 +640,12 @@ test(
       );
 
       await selectRole(page, "阿衡");
-      await page.getByRole("button", { name: "角色卡", exact: true }).click();
-      await page.getByRole("button", { name: "编辑角色", exact: true }).click();
       await fillRoleForm(page, { name: "阿衡新", soul: "灵魂B更新" });
-      await page.getByRole("button", { name: "保存修改", exact: true }).click();
-      await detail.getByText("阿衡新", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "保存", exact: true }).click();
+      await page
+        .locator(".role-hero-card")
+        .getByText("阿衡新", { exact: true })
+        .waitFor();
 
       await detail
         .getByRole("button", { name: "删除角色", exact: true })
@@ -646,6 +659,7 @@ test(
         .getByText("阿衡新", { exact: true })
         .waitFor({ state: "detached" });
 
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
       await page
         .locator("[data-streaming]")
         .getByText("正在输出中的回复", { exact: true })
@@ -658,8 +672,8 @@ test(
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
       assert.equal(
-        await detail
-          .getByRole("button", { name: "编辑角色", exact: true })
+        await page
+          .getByRole("button", { name: "保存", exact: true })
           .isDisabled(),
         false,
       );
@@ -759,7 +773,7 @@ test(
         .getByText("待删角色", { exact: true })
         .waitFor({ state: "detached" });
       await page
-        .locator("main > header")
+        .locator(".role-hero-card")
         .getByText("保留角色", { exact: true })
         .waitFor();
 
@@ -785,7 +799,6 @@ test(
       });
       assert.deepEqual(await readdir(avatarsDir), [role2.avatar]);
 
-      await page.getByRole("button", { name: "角色卡", exact: true }).click();
       await detail
         .getByRole("button", { name: "删除角色", exact: true })
         .click();
@@ -809,5 +822,111 @@ test(
       });
       assert.deepEqual(await readdir(avatarsDir), []);
       assert.deepEqual(pageErrors, []);
+    }),
+);
+
+test(
+  "QQ chat search, previews, Enter/Shift+Enter, Role Hub reset/draft isolation, and Token/Context popover",
+  { timeout: 60000 },
+  () =>
+    withDesktop(async ({ launch, model }) => {
+      const { page, pageErrors, consoleErrors } = await launch();
+
+      await createRole(page, {
+        name: "林雾",
+        summary: "温柔咖啡学姐",
+        soul: "温和细心",
+      });
+      await createRole(page, {
+        name: "苏瑾",
+        summary: "理性技术搭档",
+        soul: "逻辑清晰",
+      });
+
+      // Shift+Enter inserts newline, Enter sends
+      const composer = page.getByLabel("消息", { exact: true });
+      await composer.fill("第一行");
+      await composer.press("Shift+Enter");
+      await composer.type("第二行");
+      assert.equal(await composer.inputValue(), "第一行\n第二行");
+      await composer.press("Enter");
+
+      const turn = await model.accept();
+      turn.start();
+      turn.text("收到，两行我都看到了。");
+      turn.finish("stop", {
+        input_tokens: 1200,
+        output_tokens: 300,
+        cached_tokens: 600,
+      });
+      await settled(page)
+        .getByText("收到，两行我都看到了。", { exact: true })
+        .waitFor();
+
+      // Sidebar preview & relative time update live
+      const nav = page.getByRole("navigation", { name: "角色" });
+      const sujinBtn = nav.getByRole("button").filter({ hasText: "苏瑾" });
+      await sujinBtn
+        .locator(".role-button-preview")
+        .getByText("收到，两行我都看到了。", { exact: true })
+        .waitFor();
+      const timeLabel = await sujinBtn
+        .locator(".role-button-time")
+        .textContent();
+      assert.match(timeLabel ?? "", /^\d{2}:\d{2}$/);
+
+      // Search filtering in ChatSidebar
+      const searchBox = page.getByLabel("搜索角色");
+      await searchBox.fill("咖啡");
+      await nav.getByRole("button").filter({ hasText: "林雾" }).waitFor();
+      assert.equal(
+        await nav.getByRole("button").filter({ hasText: "苏瑾" }).count(),
+        0,
+      );
+      await searchBox.fill("");
+      await sujinBtn.waitFor();
+
+      // Token / Cache / Context bar & popover
+      const usagePill = page.getByRole("button", {
+        name: "上下文与 Token 用量",
+      });
+      const pillText = await usagePill.textContent();
+      assert.match(pillText ?? "", /缓存 50%/);
+      assert.match(pillText ?? "", /本次 ↑1\.2k ↓300/);
+      await usagePill.click();
+      const popover = page.getByRole("dialog", {
+        name: "上下文与 Token 详情",
+      });
+      await popover.waitFor();
+      await popover.getByText("实测", { exact: true }).waitFor();
+      await popover.getByText("600 (50%)", { exact: true }).first().waitFor();
+      await popover.getByText("fixture", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await popover.waitFor({ state: "detached" });
+
+      // Role Hub navigation, reset, and role-switch draft isolation
+      await page.getByRole("button", { name: "角色中心", exact: true }).click();
+      const nameInput = page.getByLabel("角色名称");
+      await nameInput.fill("未保存草稿");
+      await page.getByRole("button", { name: "重置", exact: true }).click();
+      assert.equal(await nameInput.inputValue(), "苏瑾");
+
+      await nameInput.fill("苏瑾草稿");
+      await selectRole(page, "林雾");
+      assert.equal(await page.getByLabel("角色名称").inputValue(), "林雾");
+      await selectRole(page, "苏瑾");
+      assert.equal(await page.getByLabel("角色名称").inputValue(), "苏瑾");
+
+      // Settings return restores previousSection ("roles")
+      await page.getByRole("button", { name: "全局设置", exact: true }).click();
+      await page.locator('section[aria-label="全局设置"]').waitFor();
+      await page.getByRole("button", { name: "返回", exact: true }).click();
+      await page.locator(".role-hero-card").waitFor();
+
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
+      await page.locator("main > header").waitFor();
+
+      assert.deepEqual(pageErrors, []);
+      assert.deepEqual(consoleErrors, []);
     }),
 );

@@ -65,7 +65,7 @@ Verified against: `main@997781d` (2026-12-03)
    - 删除 `RoleCapabilitiesInput` 与 `_default_enabled_domains`；`CreateRole` 与 `UpdateRole` 仅保留纯粹人设与头像字段（`Params` 默认 `extra="forbid"` 会明确拒绝旧版 `capabilities` 载荷）。
    - `roles.create` / `roles.update` 分发逻辑移除 `capabilities` 处理分支。
    - 桌面数据库路径切换为 `data_dir / "virtualmate-v7.sqlite3"`。
-2. **前端（[api.ts](../../src/renderer/api.ts)、[RoleForm.tsx](../../src/renderer/roles/RoleForm.tsx)、[RoleDetail.tsx](../../src/renderer/roles/RoleDetail.tsx)、[SettingsPanel.tsx](../../src/renderer/settings/SettingsPanel.tsx)）**：
+2. **前端（[api.ts](../../src/renderer/api.ts)、[RoleForm.tsx](../../src/renderer/roles/RoleForm.tsx)、`RoleDetail.tsx`、[SettingsPanel.tsx](../../src/renderer/settings/SettingsPanel.tsx)）**：
    - `api.ts` 移除 `RoleCapabilityPreset`、`CAPABILITY_DOMAIN_ORDER`、`ROLE_CAPABILITY_PRESETS`、`RoleCapabilities`（保留 `CapabilityDomain` 供 `ApprovalDetails` 与审批事件使用）；`Role`、`RoleCreateInput`、`RoleUpdateInput` 彻底移除 `capabilities`。
    - `RoleForm.tsx` / `RoleDetail.tsx` 删除预设下拉框、能力勾选列表与工作区目录选择/展示，仅保留纯粹角色卡表单与详情。
    - `SettingsPanel.tsx` 更新说明文案为“全局能力开关与默认工作区统一作用于全部角色（高风险操作仍需逐次人工审批）”。

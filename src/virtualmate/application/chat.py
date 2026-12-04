@@ -36,13 +36,17 @@ from virtualmate.agent import (
     TraceObserver,
     TraceSink,
     default_permission_policy,
+    estimate_message_token_units,
+    estimate_text_tokens,
     extract_user_urls,
     format_memory_update_section,
     format_persona_update_section,
     memory_tools,
+    resolve_model_context_window,
     select_core_memories,
+    tokens_from_units,
 )
-from virtualmate.conversations import Conversations, MessageEntry
+from virtualmate.conversations import CompactionEntry, Conversations, MessageEntry
 from virtualmate.messages import TextContent, UserMessage
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
@@ -92,6 +96,19 @@ class ChatUpdate(BaseModel):
     consolidation: MemoryConsolidationOutcome | None = None
 
 
+class ContextStats(BaseModel):
+    """汇总角色当前会话上下文窗口、压缩阈值、压缩次数与活跃窗口估算用量。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    model_name: str | None = None
+    context_window_tokens: int
+    compaction_trigger_tokens: int
+    compaction_count: int = 0
+    last_compaction_position: int | None = None
+    active_estimated_tokens: int = 0
+
+
 class ChatHistory(BaseModel):
     """封装角色有序历史记录、恢复动作及活动运行与挂起审批详情。"""
 
@@ -101,6 +118,7 @@ class ChatHistory(BaseModel):
     recovery: Recovery | None
     pending_approval: ApprovalDetails | None = None
     active_run_id: str | None = None
+    context_stats: ContextStats | None = None
 
 
 @dataclass
@@ -140,6 +158,8 @@ class Chat:
         emit: Callable[[ChatUpdate], None],
         *,
         subagent_model: Model | None = None,
+        model_name: str | None = None,
+        context_window_tokens: int | None = None,
         tools: tuple[Tool, ...] = (),
         settings: AppSettings | None = None,
         project_root: Path | None = None,
@@ -158,11 +178,21 @@ class Chat:
             or memory_snapshot_ttl_seconds < 0
         ):
             raise ValueError("memory_snapshot_ttl_seconds 必须为非负数值。")
+        if context_window_tokens is not None and (
+            isinstance(context_window_tokens, bool) or context_window_tokens <= 0
+        ):
+            raise ValueError("context_window_tokens 必须为正整数。")
         self.roles = roles
         self.conversations = conversations
         self.memories = memories
         self.model = model
         self._subagent_model = subagent_model
+        self._model_name = model_name
+        self._context_window_tokens = (
+            context_window_tokens
+            if context_window_tokens is not None
+            else resolve_model_context_window(model_name)
+        )
         self.tools = tools
         self.settings = settings
         self.project_root = project_root
@@ -290,11 +320,29 @@ class Chat:
         self._frozen_memories.pop(role_id, None)
 
     def history(self, role_id: str) -> ChatHistory:
-        """校验角色并读取有序历史、恢复状态以及当前活动运行和挂起审批详情。"""
+        """校验角色并读取有序历史、恢复状态、活动运行、挂起审批详情及上下文用量统计。"""
         self.roles.get(role_id)
-        entries = self.conversations.entries_for_role(role_id)
+        timeline = self.conversations.timeline_for_role(role_id)
+        entries = [entry for entry in timeline if isinstance(entry, MessageEntry)]
         latest = entries[-1].message if entries else None
         run = self.active.get(role_id)
+        projection = _project_runtime_timeline(timeline)
+        compactions = [
+            entry for entry in timeline if isinstance(entry, CompactionEntry)
+        ]
+        last_compaction_position = max(
+            (entry.position for entry in compactions), default=None
+        )
+        active_units = sum(
+            estimate_message_token_units(message)
+            for message in projection.active_history
+        )
+        summary_tokens = (
+            estimate_text_tokens(projection.initial_compaction.summary)
+            if projection.initial_compaction is not None
+            else 0
+        )
+        active_estimated_tokens = tokens_from_units(active_units) + summary_tokens
         return ChatHistory(
             entries=entries,
             recovery=self.recovery.get(role_id, recovery_for(latest)),
@@ -302,6 +350,14 @@ class Chat:
             if run is not None
             else None,
             active_run_id=run.run_id if run is not None else None,
+            context_stats=ContextStats(
+                model_name=self._model_name,
+                context_window_tokens=self._context_window_tokens,
+                compaction_trigger_tokens=self.compaction_policy.trigger_tokens,
+                compaction_count=len(compactions),
+                last_compaction_position=last_compaction_position,
+                active_estimated_tokens=active_estimated_tokens,
+            ),
         )
 
     def pending_approvals(self) -> dict[str, ApprovalDetails]:

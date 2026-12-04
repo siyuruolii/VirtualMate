@@ -7,6 +7,13 @@ import {
   setApprovalResolving,
   syncHistory,
 } from "./state.ts";
+import {
+  extractEntryPreview,
+  formatMessageDividerTime,
+  formatSessionTime,
+  shouldShowTimeDivider,
+} from "./timeFormat.ts";
+import { computeChatUsageMetrics, formatCompactTokens } from "./usage.ts";
 
 function update(
   chat,
@@ -635,4 +642,228 @@ test("model_retry updates retryStatus across attempts and clears on progress or 
   });
   assert.equal(chat.run, undefined);
   assert.equal(chat.recovery, "continue");
+});
+
+test("formatSessionTime and formatMessageDividerTime format relative local times", () => {
+  const now = new Date(2026, 11, 4, 15, 30, 0); // 2026-12-04 15:30 local (Fri)
+  const sameDay = new Date(2026, 11, 4, 9, 5, 0).toISOString();
+  const yesterday = new Date(2026, 11, 3, 21, 15, 0).toISOString();
+  const threeDaysAgo = new Date(2026, 11, 1, 10, 4, 0).toISOString(); // Tuesday
+  const sameYearOlder = new Date(2026, 4, 9, 8, 20, 0).toISOString();
+  const lastYear = new Date(2025, 10, 2, 18, 0, 0).toISOString();
+
+  assert.equal(formatSessionTime(sameDay, now), "09:05");
+  assert.equal(formatSessionTime(yesterday, now), "昨天 21:15");
+  assert.equal(formatSessionTime(threeDaysAgo, now), "周二");
+  assert.equal(formatSessionTime(sameYearOlder, now), "05/09");
+  assert.equal(formatSessionTime(lastYear, now), "2025/11/02");
+  assert.equal(formatSessionTime("not-a-date", now), "");
+
+  assert.equal(formatMessageDividerTime(sameDay, now), "09:05");
+  assert.equal(formatMessageDividerTime(yesterday, now), "昨天 21:15");
+  assert.equal(formatMessageDividerTime(threeDaysAgo, now), "周二 10:04");
+  assert.equal(formatMessageDividerTime(sameYearOlder, now), "05/09 08:20");
+  assert.equal(formatMessageDividerTime(lastYear, now), "2025/11/02 18:00");
+});
+
+test("shouldShowTimeDivider triggers on first message or elapsed threshold", () => {
+  assert.equal(shouldShowTimeDivider(null, "2026-12-04T10:00:00Z"), true);
+  assert.equal(
+    shouldShowTimeDivider("2026-12-04T10:00:00Z", "2026-12-04T10:04:59Z"),
+    false,
+  );
+  assert.equal(
+    shouldShowTimeDivider("2026-12-04T10:00:00Z", "2026-12-04T10:05:00Z"),
+    true,
+  );
+  assert.equal(
+    shouldShowTimeDivider(
+      "2026-12-04T10:00:00Z",
+      "2026-12-04T10:01:30Z",
+      60_000,
+    ),
+    true,
+  );
+  assert.equal(shouldShowTimeDivider("2026-12-04T10:00:00Z", "bad"), false);
+});
+
+test("extractEntryPreview skips tool entries, collapses whitespace, truncates, and tags tool-call-only messages", () => {
+  const toolEntry = {
+    entry_id: "e-tool",
+    conversation_id: "c1",
+    position: 1,
+    created_at: "2026-12-04T10:00:00Z",
+    message: {
+      message_id: "m-tool",
+      role: "tool",
+      content: [{ type: "text", text: "tool output" }],
+      tool_call_id: "call-1",
+      name: "read",
+      is_error: false,
+      metadata: {},
+    },
+  };
+  assert.equal(extractEntryPreview(toolEntry), null);
+
+  const userEntry = {
+    entry_id: "e-user",
+    conversation_id: "c1",
+    position: 2,
+    created_at: "2026-12-04T10:01:00Z",
+    message: {
+      message_id: "m-user",
+      role: "user",
+      content: [{ type: "text", text: "  第一行\n\n   第二行\t内容  " }],
+    },
+  };
+  assert.deepEqual(extractEntryPreview(userEntry), {
+    preview_text: "第一行 第二行 内容",
+    last_message_at: "2026-12-04T10:01:00Z",
+  });
+
+  const longText = "字".repeat(90);
+  const longEntry = {
+    entry_id: "e-long",
+    conversation_id: "c1",
+    position: 3,
+    created_at: "2026-12-04T10:02:00Z",
+    message: {
+      message_id: "m-long",
+      role: "assistant",
+      content: [{ type: "text", text: longText }],
+      model: "test",
+      usage: null,
+      finish_reason: "stop",
+    },
+  };
+  const longPreview = extractEntryPreview(longEntry);
+  assert.equal(Array.from(longPreview.preview_text).length, 80);
+  assert.ok(longPreview.preview_text.endsWith("…"));
+
+  const toolCallOnlyEntry = {
+    entry_id: "e-tc",
+    conversation_id: "c1",
+    position: 4,
+    created_at: "2026-12-04T10:03:00Z",
+    message: {
+      message_id: "m-tc",
+      role: "assistant",
+      content: [
+        {
+          type: "tool_call",
+          tool_call_id: "call-2",
+          name: "get_local_time",
+          arguments: {},
+        },
+      ],
+      model: "test",
+      usage: null,
+      finish_reason: "tool_calls",
+    },
+  };
+  assert.deepEqual(extractEntryPreview(toolCallOnlyEntry), {
+    preview_text: "[工具调用]",
+    last_message_at: "2026-12-04T10:03:00Z",
+  });
+});
+
+test("computeChatUsageMetrics uses measured post-compaction usage or estimated fallback and aggregates totals", () => {
+  const preCompaction = {
+    entry_id: "e1",
+    conversation_id: "c1",
+    position: 2,
+    created_at: "2026-12-04T10:00:00Z",
+    message: {
+      message_id: "a1",
+      role: "assistant",
+      content: [{ type: "text", text: "hi" }],
+      model: "gpt-4.1",
+      usage: { input_tokens: 1000, output_tokens: 200, cached_tokens: 500 },
+      finish_reason: "stop",
+    },
+  };
+  const postCompaction = {
+    entry_id: "e2",
+    conversation_id: "c1",
+    position: 5,
+    created_at: "2026-12-04T10:05:00Z",
+    message: {
+      message_id: "a2",
+      role: "assistant",
+      content: [{ type: "text", text: "hello" }],
+      model: "gpt-4.1",
+      usage: { input_tokens: 4000, output_tokens: 500, cached_tokens: 2000 },
+      finish_reason: "stop",
+    },
+  };
+
+  // Case 1: post-compaction measured usage available
+  const measured = computeChatUsageMetrics([preCompaction, postCompaction], {
+    model_name: "gpt-4.1",
+    context_window_tokens: 128000,
+    compaction_trigger_tokens: 96000,
+    compaction_count: 1,
+    last_compaction_position: 3,
+    active_estimated_tokens: 3500,
+  });
+  assert.equal(measured.contextSource, "measured");
+  assert.equal(measured.contextUsedTokens, 4000);
+  assert.equal(measured.latestInputTokens, 4000);
+  assert.equal(measured.latestOutputTokens, 500);
+  assert.equal(measured.latestCachedTokens, 2000);
+  assert.equal(measured.latestCacheHitRate, 50);
+  assert.equal(measured.totalInputTokens, 5000);
+  assert.equal(measured.totalOutputTokens, 700);
+  assert.equal(measured.totalCachedTokens, 2500);
+  assert.equal(measured.totalCacheHitRate, 50);
+  assert.equal(measured.compactionTriggerTokens, 96000);
+  assert.equal(measured.compactionCount, 1);
+  assert.equal(measured.modelName, "gpt-4.1");
+
+  // Case 2: compaction happened after all assistant usage entries -> falls back to active_estimated_tokens
+  const estimated = computeChatUsageMetrics([preCompaction, postCompaction], {
+    model_name: "gpt-4.1",
+    context_window_tokens: 128000,
+    compaction_trigger_tokens: 96000,
+    compaction_count: 2,
+    last_compaction_position: 5,
+    active_estimated_tokens: 1800,
+  });
+  assert.equal(estimated.contextSource, "estimated");
+  assert.equal(estimated.contextUsedTokens, 1800);
+
+  // Case 3: cached_tokens omitted/null -> cache fields remain null
+  const noCacheEntry = {
+    entry_id: "e3",
+    conversation_id: "c1",
+    position: 1,
+    created_at: "2026-12-04T10:00:00Z",
+    message: {
+      message_id: "a3",
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      model: "controlled",
+      usage: { input_tokens: 12, output_tokens: 6, cached_tokens: null },
+      finish_reason: "stop",
+    },
+  };
+  const noCache = computeChatUsageMetrics([noCacheEntry], null);
+  assert.equal(noCache.contextSource, "measured");
+  assert.equal(noCache.contextUsedTokens, 12);
+  assert.equal(noCache.latestCachedTokens, null);
+  assert.equal(noCache.latestCacheHitRate, null);
+  assert.equal(noCache.totalCachedTokens, null);
+  assert.equal(noCache.totalCacheHitRate, null);
+  assert.equal(noCache.contextUsagePercent, null);
+  assert.equal(noCache.modelName, "controlled");
+});
+
+test("formatCompactTokens formats small, k, and large token counts", () => {
+  assert.equal(formatCompactTokens(0), "0");
+  assert.equal(formatCompactTokens(850), "850");
+  assert.equal(formatCompactTokens(1000), "1k");
+  assert.equal(formatCompactTokens(1200), "1.2k");
+  assert.equal(formatCompactTokens(12400), "12.4k");
+  assert.equal(formatCompactTokens(128000), "128k");
+  assert.equal(formatCompactTokens(1500000), "1.5M");
 });

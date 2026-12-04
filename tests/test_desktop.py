@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from virtualmate.agent.events import ModelRetryEvent, TurnEndEvent
 from virtualmate.application import ChatUpdate
-from virtualmate.desktop.protocol import Notification
+from virtualmate.desktop.protocol import Notification, Request, Success
 from virtualmate.evaluation.session import (
     ControlledFixtureServer,
     ScriptedToolCall,
@@ -2062,6 +2062,42 @@ class DesktopTest(unittest.TestCase):
                         process.stdin.close()
                     self.assertEqual(process.wait(timeout=5), 0)
 
+    def test_chat_previews_and_history_context_stats_over_rpc(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            role = session(
+                directory, command("roles.create", name="小岚", soul="温和")
+            )[0]["result"]
+            role_id = role["id"]
+
+            empty_previews = session(directory, command("chat.previews"))[0]["result"]
+            self.assertEqual(empty_previews, {})
+
+            send_resp = session(
+                directory, command("chat.send", role_id=role_id, text="你好呀")
+            )[0]
+            previews_resp, history_resp = session(
+                directory,
+                command("chat.previews"),
+                command("chat.history", role_id=role_id),
+            )
+            previews = previews_resp["result"]
+            self.assertIn(role_id, previews)
+            self.assertEqual(previews[role_id]["role_id"], role_id)
+            self.assertIn("温和", previews[role_id]["preview_text"])
+            self.assertEqual(
+                previews[role_id]["last_message_at"],
+                history_resp["result"]["entries"][-1]["created_at"],
+            )
+            self.assertIsNotNone(send_resp["reply"])
+
+            stats = history_resp["result"]["context_stats"]
+            self.assertEqual(stats["model_name"], "fixture")
+            self.assertEqual(stats["context_window_tokens"], 64_000)
+            self.assertEqual(stats["compaction_trigger_tokens"], 48_000)
+            self.assertEqual(stats["compaction_count"], 0)
+            self.assertIsNone(stats["last_compaction_position"])
+            self.assertGreater(stats["active_estimated_tokens"], 0)
+
 
 class DesktopProtocolSerializationTest(unittest.TestCase):
     def test_notification_round_trips_model_retry_and_turn_end_events(self) -> None:
@@ -2131,5 +2167,38 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
                             "error_kind": "unknown_kind",
                         },
                     }
+                }
+            )
+
+    def test_chat_previews_protocol_validation(self) -> None:
+        req = Request.model_validate({"id": 7, "method": "chat.previews", "params": {}})
+        self.assertEqual(req.method, "chat.previews")
+
+        resp = Success.model_validate(
+            {
+                "id": 7,
+                "result": {
+                    "role-1": {
+                        "role_id": "role-1",
+                        "preview_text": "你好",
+                        "last_message_at": "2026-12-04T10:00:00+00:00",
+                    }
+                },
+            }
+        )
+        self.assertEqual(resp.id, 7)
+
+        with self.assertRaises(ValidationError):
+            Success.model_validate(
+                {
+                    "id": 7,
+                    "result": {
+                        "role-1": {
+                            "role_id": "role-1",
+                            "preview_text": "你好",
+                            "last_message_at": "2026-12-04T10:00:00+00:00",
+                            "extra": 1,
+                        }
+                    },
                 }
             )

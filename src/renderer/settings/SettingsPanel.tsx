@@ -45,10 +45,14 @@ export function SettingsPanel({
 
   return (
     <section className="settings-panel" aria-label="全局设置">
-      <h1>全局能力与工作区设置</h1>
-      <p>
-        全局能力开关与默认工作区统一作用于全部角色（高风险操作仍需逐次人工审批）；所有变更将在下一轮对话开始时生效，进行中的运行保持原冻结配置。
-      </p>
+      <div className="settings-header">
+        <div>
+          <h1>全局能力与工作区设置</h1>
+          <p>
+            全局能力开关与默认工作区统一作用于全部角色（高风险操作仍需逐次人工审批）；所有变更将在下一轮对话开始时生效，进行中的运行保持原冻结配置。
+          </p>
+        </div>
+      </div>
 
       {state.project_root_override && (
         <div className="override-banner" role="status">
@@ -59,42 +63,44 @@ export function SettingsPanel({
         </div>
       )}
 
-      <form onSubmit={submit}>
-        <div className="field-group">
-          <label htmlFor="global-workspace-dir">全局默认工作区目录</label>
-          <div className="path-picker-row">
-            <input
-              id="global-workspace-dir"
-              type="text"
-              value={defaultWorkspaceDir}
-              onChange={(e) => setDefaultWorkspaceDir(e.target.value)}
-              placeholder="未配置（可填写已存在的绝对目录路径）"
-              disabled={busy}
-            />
-            {window.virtualmate.pickDirectory && (
-              <button
-                type="button"
-                className="quiet"
+      <form onSubmit={submit} className="settings-cards">
+        <div className="settings-card">
+          <div className="field-group field-group-last">
+            <label htmlFor="global-workspace-dir">全局默认工作区目录</label>
+            <div className="path-picker-row">
+              <input
+                id="global-workspace-dir"
+                type="text"
+                value={defaultWorkspaceDir}
+                onChange={(e) => setDefaultWorkspaceDir(e.target.value)}
+                placeholder="未配置（可填写已存在的绝对目录路径）"
                 disabled={busy}
-                onClick={() => void handlePickDirectory()}
-              >
-                选择目录
-              </button>
-            )}
-            {defaultWorkspaceDir && (
-              <button
-                type="button"
-                className="quiet"
-                disabled={busy}
-                onClick={() => setDefaultWorkspaceDir("")}
-              >
-                清空
-              </button>
-            )}
+              />
+              {window.virtualmate.pickDirectory && (
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => void handlePickDirectory()}
+                >
+                  选择目录
+                </button>
+              )}
+              {defaultWorkspaceDir && (
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => setDefaultWorkspaceDir("")}
+                >
+                  清空
+                </button>
+              )}
+            </div>
+            <p className="field-hint">
+              未配置任何工作区时，系统不会向模型开放工作区文件工具或本机命令。
+            </p>
           </div>
-          <p className="field-hint">
-            未配置任何工作区时，系统不会向模型开放工作区文件工具或本机命令。
-          </p>
         </div>
 
         <fieldset className="capability-fieldset" disabled={busy}>

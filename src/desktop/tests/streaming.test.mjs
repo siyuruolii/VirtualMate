@@ -93,7 +93,10 @@ async function withDesktop(exercise, { workspace = false } = {}) {
       dataDir,
       async launch() {
         application = await electron.launch({
-          args: process.platform === "linux" ? ["--no-sandbox", "."] : ["."],
+          args:
+            process.platform === "linux"
+              ? ["--no-sandbox", "."]
+              : ["--disable-gpu", "."],
           env: environment,
         });
         return application.firstWindow();
@@ -142,7 +145,7 @@ async function remember(page, text) {
     .getByRole("list", { name: "已保存的记忆" })
     .getByText(text, { exact: true })
     .waitFor();
-  await page.getByRole("button", { name: "返回聊天" }).click();
+  await page.getByRole("button", { name: "去聊天" }).click();
 }
 
 async function send(page, text) {

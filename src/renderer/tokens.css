@@ -1,0 +1,50 @@
+:root {
+  --titlebar-height: 36px;
+  --navrail-width: 56px;
+  --sidebar-width: 260px;
+
+  --bg-rail: #eef0f7;
+  --bg-list: #f6f7fb;
+  --bg-canvas: #f9f7fb;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f1f3fa;
+  --bg-selected: #ffffff;
+
+  --text-primary: #1f2433;
+  --text-secondary: #5e667b;
+  --text-muted: #8d95aa;
+
+  --border-subtle: #e6e9f2;
+  --border-strong: #d5dae8;
+
+  --accent: #2f7cf6;
+  --accent-hover: #226ae0;
+  --accent-soft: #e8f2ff;
+
+  --bubble-user: #e8f2ff;
+  --bubble-assistant: #ffffff;
+
+  --bg-approval: #fffbf2;
+  --border-approval: #f0c46c;
+  --text-approval: #8a5300;
+  --bg-approval-badge: #fff1cc;
+
+  --bg-danger-soft: #fef2f4;
+  --border-danger-soft: #f2c0ca;
+  --text-danger: #c93b55;
+  --bg-danger: #c93b55;
+  --bg-danger-hover: #b22e47;
+
+  --bg-success-soft: #eefaf3;
+  --border-success-soft: #c4ebd4;
+  --text-success: #1f6642;
+
+  --bg-warning-soft: #fff8eb;
+  --text-warning: #d9822b;
+
+  --shadow-card: 0 2px 8px rgba(31, 36, 51, 0.04);
+  --shadow-popover: 0 12px 32px rgba(31, 36, 51, 0.12);
+
+  --font-sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}

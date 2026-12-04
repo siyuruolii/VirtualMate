@@ -43,7 +43,10 @@ from virtualmate.agent import (
     ToolResultPruningPolicy,
     TraceCaptureConfig,
     TurnEndEvent,
+    estimate_message_token_units,
+    estimate_text_tokens,
     local_time_tool,
+    tokens_from_units,
 )
 from virtualmate.agent.provider_events import (
     AssistantMessageEvent,
@@ -54,11 +57,13 @@ from virtualmate.application import (
     Chat,
     ChatOutcome,
     ChatUpdate,
+    ContextStats,
     RoleLifecycle,
     RoleMemoryLifecycle,
 )
 from virtualmate.conversations import (
     CompactionEntry,
+    ConversationPreview,
     Conversations,
     MemoryUpdatedEntry,
     PersonaUpdatedEntry,
@@ -2931,3 +2936,209 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 await chat.close()
                 with suppress(Exception):
                     connection.close()
+
+    async def test_history_context_stats_default_custom_and_post_compaction(
+        self,
+    ) -> None:
+        class DummyModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            memories = RoleMemories(connection)
+            role = roles.create("小岚", "温和")
+
+            default_chat = Chat(
+                roles,
+                conversations,
+                memories,
+                DummyModel(),
+                RecordingTraceSink(),
+                lambda _: None,
+            )
+            default_history = default_chat.history(role.id)
+            self.assertEqual(
+                default_history.context_stats,
+                ContextStats(
+                    model_name=None,
+                    context_window_tokens=64_000,
+                    compaction_trigger_tokens=48_000,
+                    compaction_count=0,
+                    last_compaction_position=None,
+                    active_estimated_tokens=0,
+                ),
+            )
+
+            model_chat = Chat(
+                roles,
+                conversations,
+                memories,
+                DummyModel(),
+                RecordingTraceSink(),
+                lambda _: None,
+                model_name="deepseek-chat",
+                compaction_policy=CompactionPolicy.for_model("deepseek-chat"),
+            )
+            self.assertEqual(
+                model_chat.history(role.id).context_stats,
+                ContextStats(
+                    model_name="deepseek-chat",
+                    context_window_tokens=128_000,
+                    compaction_trigger_tokens=96_000,
+                    compaction_count=0,
+                    last_compaction_position=None,
+                    active_estimated_tokens=0,
+                ),
+            )
+
+            custom_chat = Chat(
+                roles,
+                conversations,
+                memories,
+                DummyModel(),
+                RecordingTraceSink(),
+                lambda _: None,
+                model_name="deepseek-chat",
+                context_window_tokens=32_000,
+                compaction_policy=CompactionPolicy.for_model(
+                    "deepseek-chat", context_window_tokens=32_000
+                ),
+            )
+            conv = conversations.for_role(role.id)
+            early_msg = UserMessage(
+                message_id="u1", content=(TextContent(text="早期很长的前缀对话" * 20),)
+            )
+            kept_msg = AssistantMessage(
+                message_id="a1",
+                content=(TextContent(text="保留的近期回复"),),
+                finish_reason="stop",
+            )
+            conversations.append_batch(conv.id, (early_msg, kept_msg))
+            before_compaction = custom_chat.history(role.id).context_stats
+            assert before_compaction is not None
+            self.assertEqual(before_compaction.context_window_tokens, 32_000)
+            self.assertEqual(before_compaction.compaction_trigger_tokens, 24_000)
+            self.assertEqual(before_compaction.compaction_count, 0)
+            self.assertIsNone(before_compaction.last_compaction_position)
+            expected_before = tokens_from_units(
+                estimate_message_token_units(early_msg)
+                + estimate_message_token_units(kept_msg)
+            )
+            self.assertEqual(before_compaction.active_estimated_tokens, expected_before)
+
+            summary = "已压缩摘要"
+            compaction_entry = conversations.append_compaction(
+                conv.id,
+                summary=summary,
+                first_kept_message_id=kept_msg.message_id,
+                compacted_message_count=1,
+            )
+            after_compaction = custom_chat.history(role.id).context_stats
+            assert after_compaction is not None
+            self.assertEqual(after_compaction.compaction_count, 1)
+            self.assertEqual(
+                after_compaction.last_compaction_position, compaction_entry.position
+            )
+            expected_after = tokens_from_units(
+                estimate_message_token_units(kept_msg)
+            ) + estimate_text_tokens(summary)
+            self.assertEqual(after_compaction.active_estimated_tokens, expected_after)
+            self.assertLess(
+                after_compaction.active_estimated_tokens,
+                before_compaction.active_estimated_tokens,
+            )
+
+
+class ConversationsPreviewTest(unittest.TestCase):
+    def test_latest_previews_empty_tool_skip_truncation_and_cascade_delete(
+        self,
+    ) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "previews.sqlite3")) as connection,
+        ):
+            roles = Roles(connection)
+            conversations = Conversations(connection)
+            self.assertEqual(conversations.latest_previews(), {})
+
+            role_a = roles.create("小岚", "温和")
+            role_b = roles.create("阿衡", "冷静")
+            conv_a = conversations.for_role(role_a.id)
+            conv_b = conversations.for_role(role_b.id)
+            self.assertEqual(conversations.latest_previews(), {})
+
+            conversations.append(
+                conv_a.id,
+                UserMessage(message_id="u1", content=(TextContent(text="早安"),)),
+            )
+            tool_call_assistant = AssistantMessage(
+                message_id="a1",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="tc1", name="get_local_time", arguments={}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            )
+            tool_result = ToolResultMessage(
+                message_id="t1",
+                tool_call_id="tc1",
+                name="get_local_time",
+                content=(TextContent(text="2026-12-04 10:00"),),
+                is_error=False,
+            )
+            conversations.append_batch(conv_a.id, (tool_call_assistant, tool_result))
+            previews_tool_only = conversations.latest_previews()
+            self.assertEqual(set(previews_tool_only.keys()), {role_a.id})
+            self.assertEqual(previews_tool_only[role_a.id].preview_text, "[工具调用]")
+
+            long_text = f"  {'a' * 40}\n\t{'b' * 50}  "
+            latest_a = conversations.append(
+                conv_a.id,
+                AssistantMessage(
+                    message_id="a2",
+                    content=(TextContent(text=long_text),),
+                    finish_reason="stop",
+                ),
+            )
+            exact_80 = "x" * 80
+            latest_b = conversations.append(
+                conv_b.id,
+                UserMessage(message_id="u2", content=(TextContent(text=exact_80),)),
+            )
+            conversations.append_persona_updated_if_has_history(
+                role_b.id, changed_fields=("name",), name="阿衡"
+            )
+
+            previews = conversations.latest_previews()
+            self.assertEqual(
+                previews[role_a.id],
+                ConversationPreview(
+                    role_id=role_a.id,
+                    preview_text=f"{'a' * 40} {'b' * 38}…",
+                    last_message_at=latest_a.created_at,
+                ),
+            )
+            self.assertEqual(len(previews[role_a.id].preview_text or ""), 80)
+            self.assertEqual(
+                previews[role_b.id],
+                ConversationPreview(
+                    role_id=role_b.id,
+                    preview_text=exact_80,
+                    last_message_at=latest_b.created_at,
+                ),
+            )
+
+            roles.delete(role_a.id)
+            after_delete = conversations.latest_previews()
+            self.assertEqual(set(after_delete.keys()), {role_b.id})

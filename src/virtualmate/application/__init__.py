@@ -4,6 +4,7 @@ from .chat import Chat as Chat
 from .chat import ChatHistory as ChatHistory
 from .chat import ChatOutcome as ChatOutcome
 from .chat import ChatUpdate as ChatUpdate
+from .chat import ContextStats as ContextStats
 from .memories import MemoryConsolidationOutcome as MemoryConsolidationOutcome
 from .memories import RoleMemoryLifecycle as RoleMemoryLifecycle
 from .roles import RoleLifecycle as RoleLifecycle

@@ -1,7 +1,23 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { ApprovalDecision, ApprovalDetails, Content, Role } from "../api";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import type {
+  ApprovalDecision,
+  ApprovalDetails,
+  Content,
+  ContextStats,
+  Role,
+} from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
+import { ContextUsageBar } from "./ContextUsageBar";
 import type { ActiveRun, ChatState, RetryStatus } from "./state";
+import { formatMessageDividerTime, shouldShowTimeDivider } from "./timeFormat";
+import { computeChatUsageMetrics } from "./usage";
 
 const DISPLAY_FIELD_LABELS: Record<string, string> = {
   command: "原始命令",
@@ -182,6 +198,7 @@ function ApprovalCard({
 export function ChatPanel({
   role,
   chat,
+  contextStats,
   busy,
   onSend,
   onStop,
@@ -190,6 +207,7 @@ export function ChatPanel({
 }: {
   role: Role;
   chat: ChatState;
+  contextStats?: ContextStats | null;
   busy: boolean;
   onSend: (text: string) => Promise<boolean>;
   onStop: (id: string) => void;
@@ -207,14 +225,40 @@ export function ChatPanel({
   const recovery = chat.recovery;
   const blocked = busy || !!run;
   const pendingApproval = run?.pendingApproval;
+
+  const usageMetrics = useMemo(
+    () => computeChatUsageMetrics(entries, contextStats),
+    [entries, contextStats],
+  );
+
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [entries, run, pendingApproval]);
-  async function send(event: FormEvent) {
-    event.preventDefault();
+
+  async function submitDraft() {
     if (!draft.trim() || blocked) return;
     if (await onSend(draft)) setDraft("");
   }
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    await submitDraft();
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault();
+      void submitDraft();
+    }
+  }
+
+  let prevVisibleIso: string | null = null;
+
   return (
     <>
       <div className="messages" aria-live="polite" aria-busy={blocked}>
@@ -225,54 +269,84 @@ export function ChatPanel({
             <p>从一句问候开始。</p>
           </div>
         )}
-        {entries.map(({ message }) => {
+        {entries.map(({ entry_id, created_at, message }) => {
           const toolIntent =
             message.role === "tool"
               ? toolIntents?.[message.tool_call_id]
               : undefined;
+          const showDivider =
+            message.role !== "tool" &&
+            shouldShowTimeDivider(prevVisibleIso, created_at);
+          if (message.role !== "tool") {
+            prevVisibleIso = created_at;
+          }
+
           return (
-            <article
-              key={message.message_id}
-              className={`message ${message.role}`}
-            >
-              {message.role === "tool" ? (
-                <details>
-                  <summary>
-                    {toolIntent ?? message.name} ·{" "}
-                    {message.is_error ? "工具调用未完成" : "工具结果"}
-                  </summary>
-                  {toolIntent && (
-                    <small className="tool-name-note">
-                      工具：{message.name}
-                    </small>
-                  )}
-                  <ContentBlocks
-                    blocks={message.content}
-                    toolIntents={toolIntents}
-                  />
-                </details>
-              ) : (
-                <>
-                  <div className="message-author">
-                    {message.role === "user" ? "你" : role.name}
-                  </div>
-                  <ContentBlocks
-                    blocks={message.content}
-                    toolIntents={toolIntents}
-                  />
-                </>
+            <div key={entry_id} className="message-group">
+              {showDivider && (
+                <div className="time-divider">
+                  {formatMessageDividerTime(created_at)}
+                </div>
               )}
-              {message.role === "assistant" &&
-                message.finish_reason === "interrupted" && (
-                  <small className="thinking">已中断</small>
+              <article className={`message ${message.role}`}>
+                {message.role === "tool" ? (
+                  <details>
+                    <summary>
+                      {toolIntent ?? message.name} ·{" "}
+                      {message.is_error ? "工具调用未完成" : "工具结果"}
+                    </summary>
+                    {toolIntent && (
+                      <small className="tool-name-note">
+                        工具：{message.name}
+                      </small>
+                    )}
+                    <ContentBlocks
+                      blocks={message.content}
+                      toolIntents={toolIntents}
+                    />
+                  </details>
+                ) : message.role === "user" ? (
+                  <>
+                    <div className="message-bubble">
+                      <ContentBlocks
+                        blocks={message.content}
+                        toolIntents={toolIntents}
+                      />
+                    </div>
+                    <span className="user-avatar" aria-hidden="true">
+                      我
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <RoleAvatar role={role} size="sm" />
+                    <div className="message-content">
+                      <div className="message-bubble">
+                        <ContentBlocks
+                          blocks={message.content}
+                          toolIntents={toolIntents}
+                        />
+                        {message.finish_reason === "interrupted" && (
+                          <small className="thinking interrupted-badge">
+                            已中断
+                          </small>
+                        )}
+                      </div>
+                    </div>
+                  </>
                 )}
-            </article>
+              </article>
+            </div>
           );
         })}
         {!!run?.content.length && (
           <article className="message assistant" data-streaming="true">
-            <div className="message-author">{role.name}</div>
-            <ContentBlocks blocks={run.content} toolIntents={toolIntents} />
+            <RoleAvatar role={role} size="sm" />
+            <div className="message-content">
+              <div className="message-bubble">
+                <ContentBlocks blocks={run.content} toolIntents={toolIntents} />
+              </div>
+            </div>
           </article>
         )}
         {run && pendingApproval && (
@@ -303,37 +377,44 @@ export function ChatPanel({
         </label>
         <textarea
           id="message"
+          aria-label="消息"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          rows={2}
-          placeholder={`和${role.name}说点什么…`}
+          onKeyDown={handleKeyDown}
+          rows={3}
+          placeholder={`和${role.name}说点什么…（Enter 发送，Shift+Enter 换行）`}
           disabled={blocked}
         />
-        {run ? (
-          <button
-            type="button"
-            disabled={run.stopping}
-            onClick={() => onStop(run.id)}
-          >
-            停止
-          </button>
-        ) : (
-          <>
-            {recovery && (
+        <div className="composer-toolbar">
+          <ContextUsageBar metrics={usageMetrics} />
+          <div className="composer-actions">
+            {run ? (
               <button
                 type="button"
-                className="quiet"
-                disabled={busy}
-                onClick={() => onRecover(recovery)}
+                disabled={run.stopping}
+                onClick={() => onStop(run.id)}
               >
-                {recovery === "continue" ? "继续" : "重试"}
+                停止
               </button>
+            ) : (
+              <>
+                {recovery && (
+                  <button
+                    type="button"
+                    className="quiet"
+                    disabled={busy}
+                    onClick={() => onRecover(recovery)}
+                  >
+                    {recovery === "continue" ? "继续" : "重试"}
+                  </button>
+                )}
+                <button disabled={blocked || !draft.trim()} type="submit">
+                  发送
+                </button>
+              </>
             )}
-            <button disabled={blocked || !draft.trim()} type="submit">
-              发送
-            </button>
-          </>
-        )}
+          </div>
+        </div>
       </form>
     </>
   );
