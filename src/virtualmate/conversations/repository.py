@@ -7,9 +7,16 @@ from datetime import UTC, datetime
 from typing import TypeGuard
 from uuid import uuid4
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
-from virtualmate.messages import AssistantMessage, Message, UserMessage, message_text
+from virtualmate.messages import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolCallContent,
+    UserMessage,
+    message_text,
+)
 from virtualmate.storage import build_fts_query, tokenize_for_fts
 
 from .conversation import Conversation
@@ -17,6 +24,7 @@ from .entry import (
     CompactionEntry,
     CompactionEntryTrigger,
     ConversationEntry,
+    ConversationPreview,
     HistorySearchHit,
     MemoryUpdateAction,
     MemoryUpdateCategory,
@@ -148,6 +156,23 @@ def _truncate_excerpt(text: str, *, max_chars: int = 400) -> str:
     if len(cleaned) <= max_chars:
         return cleaned
     return f"{cleaned[: max_chars - 3]}..."
+
+
+def _extract_preview_text(message: Message) -> str | None:
+    """从用户或助手消息中提取折叠空白并截断至 80 字的会话摘要，纯工具调用返回占位文案。"""
+    if not isinstance(message, (UserMessage, AssistantMessage)):
+        return None
+    raw = " ".join(
+        block.text for block in message.content if isinstance(block, TextContent)
+    )
+    collapsed = " ".join(raw.split())
+    if collapsed:
+        if len(collapsed) > 80:
+            return f"{collapsed[:79]}…"
+        return collapsed
+    if any(isinstance(block, ToolCallContent) for block in message.content):
+        return "[工具调用]"
+    return None
 
 
 def _parse_persona_changed_fields(
@@ -870,3 +895,43 @@ class Conversations:
             action="deleted",
             memory_id=memory_id,
         )
+
+    def latest_previews(self) -> dict[str, ConversationPreview]:
+        """批量查询各角色最近一条用户或助手消息的只读摘要与时间戳，无消息角色省略。"""
+        rows = self.connection.execute(
+            """
+            WITH ranked AS (
+                SELECT
+                    c.role_id AS role_id,
+                    ce.created_at AS created_at,
+                    ce.payload AS payload,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY ce.conversation_id
+                        ORDER BY ce.position DESC
+                    ) AS rn
+                FROM conversation_entries AS ce
+                JOIN conversations AS c ON c.id = ce.conversation_id
+                WHERE ce.kind = 'message'
+                  AND json_extract(ce.payload, '$.role') IN ('user', 'assistant')
+            )
+            SELECT role_id, created_at, payload
+            FROM ranked
+            WHERE rn = 1
+            """
+        ).fetchall()
+        previews: dict[str, ConversationPreview] = {}
+        for row in rows:
+            role_id = str(row["role_id"])
+            preview_text: str | None = None
+            try:
+                message = message_adapter.validate_json(row["payload"])
+            except ValidationError:
+                preview_text = None
+            else:
+                preview_text = _extract_preview_text(message)
+            previews[role_id] = ConversationPreview(
+                role_id=role_id,
+                preview_text=preview_text,
+                last_message_at=str(row["created_at"]),
+            )
+        return previews

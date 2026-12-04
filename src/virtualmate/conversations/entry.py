@@ -185,3 +185,13 @@ class HistorySearchHit(BaseModel):
     role: Literal["user", "assistant"]
     excerpt: str
     matched: bool
+
+
+class ConversationPreview(BaseModel):
+    """封装角色最近一条用户或助手消息的轻量只读摘要与时间戳。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    role_id: str
+    preview_text: str | None = None
+    last_message_at: str | None = None

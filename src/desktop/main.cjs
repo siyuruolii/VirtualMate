@@ -19,6 +19,7 @@ const methods = new Set([
   "roles.delete",
   "messages.list",
   "chat.history",
+  "chat.previews",
   "chat.send",
   "chat.continue",
   "chat.retry",
@@ -110,13 +111,24 @@ function broadcast(channel, payload) {
 }
 
 async function openWindow() {
+  const isMac = process.platform === "darwin";
   const window = new BrowserWindow({
     width: 1160,
     height: 800,
     minWidth: 780,
     minHeight: 600,
-    backgroundColor: "#f7f8fc",
+    backgroundColor: "#f6f7fb",
     title: "VirtualMate",
+    ...(isMac
+      ? { titleBarStyle: "hiddenInset" }
+      : {
+          titleBarStyle: "hidden",
+          titleBarOverlay: {
+            color: "#f6f7fb",
+            symbolColor: "#4b556b",
+            height: 36,
+          },
+        }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -125,13 +137,24 @@ async function openWindow() {
       backgroundThrottling: false,
     },
   });
+  if (!isMac) {
+    window.setMenuBarVisibility(false);
+  }
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   await window.loadFile(path.join(root, "dist/index.html"));
+  if (!window.isVisible()) window.show();
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
-else
+else {
+  app.on("second-instance", () => {
+    const [existing] = BrowserWindow.getAllWindows();
+    if (!existing) return;
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+  });
   app.whenReady().then(async () => {
     const dataDir = process.env.VIRTUALMATE_DATA_DIR || app.getPath("userData");
     const avatarsDir = path.join(dataDir, "avatars");
@@ -176,6 +199,7 @@ else
       if (!BrowserWindow.getAllWindows().length) void openWindow();
     });
   });
+}
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
   if (quitting || !backend) return;

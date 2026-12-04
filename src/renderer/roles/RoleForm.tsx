@@ -117,133 +117,143 @@ export function RoleForm({
 
   return (
     <section className="role-editor" aria-labelledby={titleId}>
-      {!isEdit && <div className="editor-symbol">✦</div>}
-      <h1 id={titleId}>{isEdit ? "编辑角色卡" : "认识一位新伙伴"}</h1>
-      <p>
-        {isEdit
-          ? "修改角色设定与头像，保存后将在下一轮回复中生效。"
-          : "给角色一个名字，写下角色的身份、性格、语气和价值倾向。"}
-      </p>
+      <div className="role-editor-header">
+        {!isEdit && <div className="editor-symbol">✦</div>}
+        <h1 id={titleId}>{isEdit ? "编辑角色卡" : "认识一位新伙伴"}</h1>
+        <p>
+          {isEdit
+            ? "修改角色设定与头像，保存后将在下一轮回复中生效。"
+            : "给角色一个名字，写下角色的身份、性格、语气和价值倾向。"}
+        </p>
+      </div>
       {isEdit && locked && (
-        <p className="thinking" role="status">
+        <p className="role-lock-banner" role="status">
           当前角色正在回复或等待工具审批，暂不可保存修改，请等待结束后再试。
         </p>
       )}
-      <form onSubmit={submit}>
-        <div className="field-group">
-          <label htmlFor="role-avatar">角色头像</label>
-          <div className="avatar-picker">
-            {previewDataUrl ? (
-              <img
-                className="role-avatar avatar-lg"
-                src={previewDataUrl}
-                alt="头像预览"
-              />
-            ) : (
-              <RoleAvatar
-                role={{
-                  id: role?.id ?? "new-role-preview",
-                  name: name || role?.name || "?",
-                  avatar: hasExistingAvatar ? (role?.avatar ?? null) : null,
-                }}
-                size="lg"
-              />
-            )}
-            <div className="avatar-picker-controls">
-              <div className="avatar-picker-actions">
-                <input
-                  ref={fileInputRef}
-                  id="role-avatar"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  disabled={busy}
-                  onChange={handleAvatarChange}
+      <form onSubmit={submit} className="role-form-cards">
+        <div className="role-profile-card">
+          <div className="field-group field-group-last">
+            <label htmlFor="role-avatar">角色头像</label>
+            <div className="avatar-picker">
+              {previewDataUrl ? (
+                <img
+                  className="role-avatar avatar-lg"
+                  src={previewDataUrl}
+                  alt="头像预览"
                 />
-                {hasAvatar && (
-                  <button
-                    type="button"
-                    className="quiet"
+              ) : (
+                <RoleAvatar
+                  role={{
+                    id: role?.id ?? "new-role-preview",
+                    name: name || role?.name || "?",
+                    avatar: hasExistingAvatar ? (role?.avatar ?? null) : null,
+                  }}
+                  size="lg"
+                />
+              )}
+              <div className="avatar-picker-controls">
+                <div className="avatar-picker-actions">
+                  <input
+                    ref={fileInputRef}
+                    id="role-avatar"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
                     disabled={busy}
-                    onClick={handleRemoveAvatar}
-                  >
-                    移除头像
-                  </button>
+                    onChange={handleAvatarChange}
+                  />
+                  {hasAvatar && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy}
+                      onClick={handleRemoveAvatar}
+                    >
+                      移除头像
+                    </button>
+                  )}
+                </div>
+                <p className="field-hint">
+                  支持 PNG、JPG、WebP 格式，文件大小不超过 2 MB。
+                </p>
+                {avatarError && (
+                  <p className="field-error" aria-live="polite">
+                    {avatarError}
+                  </p>
                 )}
               </div>
-              <p className="field-hint">
-                支持 PNG、JPG、WebP 格式，文件大小不超过 2 MB。
-              </p>
-              {avatarError && (
-                <p className="field-error" aria-live="polite">
-                  {avatarError}
-                </p>
-              )}
             </div>
           </div>
         </div>
 
-        <div className="field-group">
-          <label htmlFor="role-name">角色名称</label>
-          <input
-            id="role-name"
-            autoFocus
-            required
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="例如，小岚"
-          />
+        <div className="role-profile-card">
+          <div className="field-group">
+            <label htmlFor="role-name">角色名称</label>
+            <input
+              id="role-name"
+              autoFocus
+              required
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="例如，小岚"
+            />
+          </div>
+
+          <div className="field-group field-group-last">
+            <label htmlFor="role-summary">一句话简介</label>
+            <input
+              id="role-summary"
+              maxLength={120}
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              placeholder="例如，喜欢手冲咖啡的温柔学姐"
+            />
+            <p className="field-hint">
+              仅用于聊天顶部与角色概览展示，不会发给模型
+            </p>
+          </div>
         </div>
 
-        <div className="field-group">
-          <label htmlFor="role-summary">一句话简介</label>
-          <input
-            id="role-summary"
-            maxLength={120}
-            value={summary}
-            onChange={(e) => setSummary(e.target.value)}
-            placeholder="例如，喜欢手冲咖啡的温柔学姐"
-          />
-          <p className="field-hint">
-            仅用于聊天顶部与角色概览展示，不会发给模型
-          </p>
+        <div className="role-profile-card">
+          <div className="field-group field-group-last">
+            <label htmlFor="role-soul">灵魂设定</label>
+            <textarea
+              id="role-soul"
+              required
+              rows={5}
+              maxLength={8000}
+              value={soul}
+              onChange={(e) => setSoul(e.target.value)}
+              placeholder="温和、务实，愿意倾听。用简短自然的中文交流。"
+            />
+          </div>
         </div>
 
-        <div className="field-group">
-          <label htmlFor="role-soul">灵魂设定</label>
-          <textarea
-            id="role-soul"
-            required
-            rows={5}
-            maxLength={8000}
-            value={soul}
-            onChange={(e) => setSoul(e.target.value)}
-            placeholder="温和、务实，愿意倾听。用简短自然的中文交流。"
-          />
-        </div>
+        <div className="role-profile-card">
+          <div className="field-group">
+            <label htmlFor="role-relationship">与你的关系与称呼</label>
+            <textarea
+              id="role-relationship"
+              rows={3}
+              maxLength={400}
+              value={relationship}
+              onChange={(e) => setRelationship(e.target.value)}
+              placeholder="例如，认识多年的老朋友，平常喊我小名或直接叫名字。"
+            />
+          </div>
 
-        <div className="field-group">
-          <label htmlFor="role-relationship">与你的关系与称呼</label>
-          <textarea
-            id="role-relationship"
-            rows={3}
-            maxLength={400}
-            value={relationship}
-            onChange={(e) => setRelationship(e.target.value)}
-            placeholder="例如，认识多年的老朋友，平常喊我小名或直接叫名字。"
-          />
-        </div>
-
-        <div className="field-group">
-          <label htmlFor="role-example-dialogue">说话示例</label>
-          <textarea
-            id="role-example-dialogue"
-            rows={4}
-            maxLength={2000}
-            value={exampleDialogue}
-            onChange={(e) => setExampleDialogue(e.target.value)}
-            placeholder="写下 1–3 句符合角色口吻的示范对话，用来定调语气与节奏。"
-          />
+          <div className="field-group field-group-last">
+            <label htmlFor="role-example-dialogue">说话示例</label>
+            <textarea
+              id="role-example-dialogue"
+              rows={4}
+              maxLength={2000}
+              value={exampleDialogue}
+              onChange={(e) => setExampleDialogue(e.target.value)}
+              placeholder="写下 1–3 句符合角色口吻的示范对话，用来定调语气与节奏。"
+            />
+          </div>
         </div>
 
         <div className="form-actions">

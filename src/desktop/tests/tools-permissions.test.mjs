@@ -91,7 +91,10 @@ async function withDesktop(exercise, { workspace = false } = {}) {
       dataDir,
       async launch() {
         application = await electron.launch({
-          args: process.platform === "linux" ? ["--no-sandbox", "."] : ["."],
+          args:
+            process.platform === "linux"
+              ? ["--no-sandbox", "."]
+              : ["--disable-gpu", "."],
           env: environment,
         });
         return application.firstWindow();
@@ -438,15 +441,16 @@ test(
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
       const detail = page.locator('section[aria-label="角色卡"]');
-      await detail
+      await detail.waitFor();
+      await page
         .getByRole("status")
         .getByText("当前角色有待确认的工具审批，暂不可编辑或删除角色。", {
           exact: true,
         })
         .waitFor();
       assert.equal(
-        await detail
-          .getByRole("button", { name: "编辑角色", exact: true })
+        await page
+          .getByRole("button", { name: "保存", exact: true })
           .isDisabled(),
         true,
       );
@@ -465,7 +469,7 @@ test(
         /正在回复/,
       );
 
-      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
       await card.waitFor();
       await card.getByRole("button", { name: "批准本次", exact: true }).click();
       const second = await model.accept();
@@ -476,8 +480,14 @@ test(
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
       assert.equal(
+        await page
+          .getByRole("button", { name: "保存", exact: true })
+          .isDisabled(),
+        false,
+      );
+      assert.equal(
         await detail
-          .getByRole("button", { name: "编辑角色", exact: true })
+          .getByRole("button", { name: "删除角色", exact: true })
           .isDisabled(),
         false,
       );

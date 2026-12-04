@@ -9,7 +9,7 @@ from virtualmate.application import (
     ChatHistory,
     ChatUpdate,
 )
-from virtualmate.conversations import MessageEntry
+from virtualmate.conversations import ConversationPreview, MessageEntry
 from virtualmate.messages import UserText
 from virtualmate.role_memory import (
     IsoDate,
@@ -177,6 +177,7 @@ class Request(Params):
         "roles.delete",
         "messages.list",
         "chat.history",
+        "chat.previews",
         "chat.send",
         "chat.continue",
         "chat.retry",
@@ -207,6 +208,7 @@ type Result = (
     | str
     | ChatHistory
     | dict[str, ApprovalDetails]
+    | dict[str, ConversationPreview]
     | list[Role]
     | list[RoleMemory]
     | list[MessageEntry]

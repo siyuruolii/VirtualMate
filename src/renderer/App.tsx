@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import {
   api,
   type ApprovalDetails,
+  type ContextStats,
+  type ConversationPreview,
   type DesktopSettingsState,
   type MemoryConsolidationOutcome,
   type MemoryMaintenanceState,
+  type MessageEntry,
   type Role,
   type RoleMemory,
 } from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
+import { ChatSidebar } from "./chat/ChatSidebar";
 import {
   acceptRun,
   applyUpdate,
@@ -17,19 +21,14 @@ import {
   syncHistory,
   type ChatState,
 } from "./chat/state";
-import { MemoryPanel, type MemoryFilters } from "./role-memory/MemoryPanel";
+import { extractEntryPreview } from "./chat/timeFormat";
+import { NavRail, type AppSection } from "./layout/NavRail";
+import { TitleBar } from "./layout/TitleBar";
+import type { MemoryFilters } from "./role-memory/MemoryPanel";
 import { RoleAvatar } from "./roles/RoleAvatar";
-import { RoleDetail } from "./roles/RoleDetail";
-import { RoleForm } from "./roles/RoleForm";
+import { RoleHubPanel } from "./roles/RoleHubPanel";
+import { RoleSidebar, type RoleHubMode } from "./roles/RoleSidebar";
 import { SettingsPanel } from "./settings/SettingsPanel";
-
-type ViewMode =
-  | { kind: "chat" }
-  | { kind: "create" }
-  | { kind: "role-view" }
-  | { kind: "role-edit" }
-  | { kind: "memories" }
-  | { kind: "settings" };
 
 const defaultMemoryFilters: MemoryFilters = {
   status: "active",
@@ -37,11 +36,63 @@ const defaultMemoryFilters: MemoryFilters = {
   query: "",
 };
 
+function formatError(failure: unknown): string {
+  return failure instanceof Error
+    ? failure.message.replace(
+        /^Error invoking remote method '[^']+': Error: /,
+        "",
+      )
+    : "操作失败，请重试。";
+}
+
+function findLatestPreviewFromEntries(
+  roleId: string,
+  entries: MessageEntry[],
+): ConversationPreview | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const extracted = extractEntryPreview(entries[i]);
+    if (extracted) {
+      return {
+        role_id: roleId,
+        preview_text: extracted.preview_text,
+        last_message_at: extracted.last_message_at,
+      };
+    }
+  }
+  return null;
+}
+
+function pickInitialRole(
+  roles: Role[],
+  previews: Record<string, ConversationPreview>,
+): Role | undefined {
+  if (!roles.length) return undefined;
+  return [...roles].sort((a, b) => {
+    const timeA = previews[a.id]?.last_message_at ?? a.created_at;
+    const timeB = previews[b.id]?.last_message_at ?? b.created_at;
+    if (timeA !== timeB) return timeB.localeCompare(timeA);
+    return b.created_at.localeCompare(a.created_at);
+  })[0];
+}
+
 export function App() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [role, setRole] = useState<Role>();
   const [chats, setChats] = useState<Record<string, ChatState>>({});
-  const [view, setView] = useState<ViewMode>({ kind: "chat" });
+  const [previews, setPreviews] = useState<Record<string, ConversationPreview>>(
+    {},
+  );
+  const [contextStatsByRole, setContextStatsByRole] = useState<
+    Record<string, ContextStats | null>
+  >({});
+  const [section, setSection] = useState<AppSection>("chat");
+  const [previousSection, setPreviousSection] = useState<"chat" | "roles">(
+    "chat",
+  );
+  const [roleHubMode, setRoleHubMode] = useState<RoleHubMode>({
+    kind: "detail",
+    tab: "profile",
+  });
   const [memories, setMemories] = useState<RoleMemory[]>([]);
   const [memoryMaintenance, setMemoryMaintenance] =
     useState<MemoryMaintenanceState | null>(null);
@@ -62,11 +113,14 @@ export function App() {
   const [error, setError] = useState("");
 
   const roleRef = useRef<Role | undefined>(role);
-  const viewRef = useRef<ViewMode>(view);
+  const sectionRef = useRef<AppSection>(section);
+  const roleHubModeRef = useRef<RoleHubMode>(roleHubMode);
   const filtersRef = useRef<MemoryFilters>(memoryFilters);
   const completedConsolidationsRef = useRef<Set<string>>(new Set());
+
   roleRef.current = role;
-  viewRef.current = view;
+  sectionRef.current = section;
+  roleHubModeRef.current = roleHubMode;
   filtersRef.current = memoryFilters;
 
   async function refreshMemories(roleId: string, filters: MemoryFilters) {
@@ -83,13 +137,33 @@ export function App() {
     setMemoryMaintenance(maintenance);
   }
 
-  async function selectRole(selected: Role) {
+  async function selectRole(
+    selected: Role,
+    options?: {
+      nextSection?: "chat" | "roles";
+      nextTab?: "profile" | "memory";
+    },
+  ) {
     const history = await api.history(selected.id);
     setRole(selected);
     setChats((current) => ({
       ...current,
       [selected.id]: syncHistory(current[selected.id] ?? emptyChat, history),
     }));
+    setContextStatsByRole((current) => ({
+      ...current,
+      [selected.id]: history.context_stats ?? null,
+    }));
+    const latestPreview = findLatestPreviewFromEntries(
+      selected.id,
+      history.entries,
+    );
+    if (latestPreview) {
+      setPreviews((current) => ({
+        ...current,
+        [selected.id]: latestPreview,
+      }));
+    }
     setPendingApprovals((current) => {
       const pending = history.pending_approval;
       if (pending) {
@@ -100,10 +174,27 @@ export function App() {
       delete next[selected.id];
       return next;
     });
-    setView({ kind: "chat" });
     setMemories([]);
     setMemoryMaintenance(null);
     setMemoryFilters(defaultMemoryFilters);
+
+    const targetSection = options?.nextSection;
+    if (targetSection) {
+      setSection(targetSection);
+      setPreviousSection(targetSection);
+    }
+    const effectiveSection = targetSection ?? sectionRef.current;
+    const effectiveTab =
+      options?.nextTab ??
+      (roleHubModeRef.current.kind === "detail"
+        ? roleHubModeRef.current.tab
+        : "profile");
+    if (effectiveSection === "roles") {
+      setRoleHubMode({ kind: "detail", tab: effectiveTab });
+      if (effectiveTab === "memory") {
+        await refreshMemories(selected.id, defaultMemoryFilters);
+      }
+    }
   }
 
   async function perform(action: () => Promise<void>): Promise<boolean> {
@@ -113,14 +204,7 @@ export function App() {
       await action();
       return true;
     } catch (failure) {
-      setError(
-        failure instanceof Error
-          ? failure.message.replace(
-              /^Error invoking remote method '[^']+': Error: /,
-              "",
-            )
-          : "操作失败，请重试。",
-      );
+      setError(formatError(failure));
       return false;
     } finally {
       setBusy(false);
@@ -136,6 +220,36 @@ export function App() {
           update,
         ),
       }));
+      if (update.entry) {
+        const nextPreview = extractEntryPreview(update.entry);
+        if (nextPreview) {
+          setPreviews((current) => ({
+            ...current,
+            [update.role_id]: {
+              role_id: update.role_id,
+              ...nextPreview,
+            },
+          }));
+        }
+      }
+      if (update.event?.type === "compaction_end") {
+        void api
+          .history(update.role_id)
+          .then((history) => {
+            setChats((current) => ({
+              ...current,
+              [update.role_id]: syncHistory(
+                current[update.role_id] ?? emptyChat,
+                history,
+              ),
+            }));
+            setContextStatsByRole((current) => ({
+              ...current,
+              [update.role_id]: history.context_stats ?? null,
+            }));
+          })
+          .catch(() => {});
+      }
       if (update.event?.type === "tool_approval_requested") {
         const requested = update.event;
         setPendingApprovals((current) => ({
@@ -183,7 +297,9 @@ export function App() {
       if (
         (update.memories_changed || update.consolidation) &&
         roleRef.current?.id === update.role_id &&
-        viewRef.current.kind === "memories"
+        sectionRef.current === "roles" &&
+        roleHubModeRef.current.kind === "detail" &&
+        roleHubModeRef.current.tab === "memory"
       ) {
         void refreshMemories(update.role_id, filtersRef.current).catch(
           () => {},
@@ -211,15 +327,21 @@ export function App() {
       },
     );
     void perform(async () => {
-      const [items, initialPending, initialSettings] = await Promise.all([
-        api.roles(),
-        api.pendingApprovals(),
-        api.getSettings(),
-      ]);
+      const [items, initialPreviews, initialPending, initialSettings] =
+        await Promise.all([
+          api.roles(),
+          api.chatPreviews(),
+          api.pendingApprovals(),
+          api.getSettings(),
+        ]);
       setRoles(items);
+      setPreviews(initialPreviews);
       setPendingApprovals(initialPending);
       setSettingsState(initialSettings);
-      if (items[0]) await selectRole(items[0]);
+      const initialRole = pickInitialRole(items, initialPreviews);
+      if (initialRole) {
+        await selectRole(initialRole, { nextSection: "chat" });
+      }
     });
     return () => {
       unsubscribe();
@@ -228,7 +350,7 @@ export function App() {
   }, []);
 
   const chat = (role && chats[role.id]) || emptyChat;
-  const notice = error || (view.kind === "chat" ? chat.notice : "");
+  const notice = error || (section === "chat" ? chat.notice : "");
   const activeConsolidationRunId = role
     ? (consolidationRuns[role.id] ?? null)
     : null;
@@ -239,6 +361,7 @@ export function App() {
     Boolean(chat.run) ||
     roleHasPendingApproval ||
     Boolean(activeConsolidationRunId);
+  const hasAnyPendingApproval = Object.keys(pendingApprovals).length > 0;
 
   function recordAcceptedRun(roleId: string, runId: string) {
     setChats((current) => ({
@@ -258,389 +381,430 @@ export function App() {
     });
   }
 
+  function openCreateRole(fromSection: "chat" | "roles") {
+    setError("");
+    setPreviousSection(fromSection);
+    setSection("roles");
+    setRoleHubMode({ kind: "create" });
+  }
+
+  function handleNavSelect(target: AppSection) {
+    setError("");
+    if (target === "settings") {
+      if (section !== "settings") {
+        setPreviousSection(section);
+      }
+      void perform(async () => {
+        setSettingsState(await api.getSettings());
+        setSection("settings");
+      });
+      return;
+    }
+    if (target === "chat") {
+      setPreviousSection("chat");
+      setSection("chat");
+      return;
+    }
+    setPreviousSection("roles");
+    setSection("roles");
+    if (roleHubMode.kind === "create") {
+      setRoleHubMode({ kind: "detail", tab: "profile" });
+    } else if (roleHubMode.tab === "memory" && role) {
+      void perform(() => refreshMemories(role.id, memoryFilters));
+    }
+  }
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">✦</span>VirtualMate
-        </div>
-        <div className="sidebar-heading">
-          <h2>我的角色</h2>
-          <button
-            className="icon-button"
-            aria-label="创建角色"
-            disabled={busy}
-            onClick={() => {
-              setView({ kind: "create" });
-              setError("");
-            }}
-          >
-            +
-          </button>
-        </div>
-        <nav aria-label="角色">
-          {roles.map((item) => {
-            const hasPending = Boolean(pendingApprovals[item.id]);
-            return (
-              <button
-                className={`role-button ${role?.id === item.id ? "selected" : ""}`}
-                key={item.id}
-                disabled={busy}
-                onClick={() => void perform(() => selectRole(item))}
-              >
-                <RoleAvatar role={item} size="sm" />
-                <span className="role-button-name">{item.name}</span>
-                {hasPending && <span className="pending-badge">待确认</span>}
-              </button>
-            );
-          })}
-        </nav>
-        {!roles.length && <p className="sidebar-empty">创建你的第一位伙伴</p>}
-        <div className="sidebar-footer">
-          <button
-            type="button"
-            className="quiet sidebar-settings-button"
-            disabled={busy}
-            onClick={() =>
-              void perform(async () => {
-                setSettingsState(await api.getSettings());
-                setView({ kind: "settings" });
-              })
+    <div className="app-frame">
+      <TitleBar />
+      <div
+        className={`app-shell ${section === "settings" ? "app-shell-no-sidebar" : ""}`}
+      >
+        <NavRail
+          section={section}
+          busy={busy}
+          hasPendingApproval={hasAnyPendingApproval}
+          onSelectSection={handleNavSelect}
+        />
+
+        {section === "chat" && (
+          <ChatSidebar
+            roles={roles}
+            selectedRoleId={role?.id}
+            previews={previews}
+            pendingApprovals={pendingApprovals}
+            busy={busy}
+            onSelectRole={(item) =>
+              void perform(() => selectRole(item, { nextSection: "chat" }))
             }
-          >
-            全局设置
-          </button>
-          <div className="local-note">角色、聊天记录与记忆保存在本机</div>
-        </div>
-      </aside>
-      <main>
-        <header>
-          {view.kind === "settings" ? (
-            <div>
-              <strong>全局设置</strong>
-              <p>管理工作区默认目录与能力总开关</p>
-            </div>
-          ) : view.kind === "create" ? (
-            <div>
-              <strong>创建角色</strong>
-              <p>写下角色的灵魂设定</p>
-            </div>
-          ) : view.kind === "role-edit" && role ? (
-            <div>
-              <strong>编辑角色</strong>
-              <p>{role.name}</p>
-            </div>
-          ) : role ? (
-            <div className="header-role">
-              <RoleAvatar role={role} size="md" />
-              <div>
-                <strong>{role.name}</strong>
-                {role.summary && <p>{role.summary}</p>}
-              </div>
-            </div>
-          ) : (
-            <div>
-              <strong>欢迎来到 VirtualMate</strong>
-              <p>为日常留一个可以说话的地方</p>
+            onCreateRole={() => openCreateRole("chat")}
+          />
+        )}
+
+        {section === "roles" && (
+          <RoleSidebar
+            roles={roles}
+            selectedRoleId={role?.id}
+            roleHubMode={roleHubMode}
+            pendingApprovals={pendingApprovals}
+            busy={busy}
+            onSelectRole={(item) =>
+              void perform(() =>
+                selectRole(item, {
+                  nextSection: "roles",
+                  nextTab:
+                    roleHubMode.kind === "detail" ? roleHubMode.tab : "profile",
+                }),
+              )
+            }
+            onCreateRole={() => openCreateRole("roles")}
+          />
+        )}
+
+        <main>
+          {section === "chat" && (
+            <header>
+              {role ? (
+                <>
+                  <div className="header-role">
+                    <RoleAvatar role={role} size="md" />
+                    <div>
+                      <strong>{role.name}</strong>
+                      {role.summary && <p>{role.summary}</p>}
+                    </div>
+                  </div>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy}
+                      onClick={() => {
+                        setError("");
+                        setPreviousSection("chat");
+                        setSection("roles");
+                        setRoleHubMode({ kind: "detail", tab: "profile" });
+                      }}
+                    >
+                      角色卡
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(async () => {
+                          await refreshMemories(role.id, memoryFilters);
+                          setPreviousSection("chat");
+                          setSection("roles");
+                          setRoleHubMode({ kind: "detail", tab: "memory" });
+                        })
+                      }
+                    >
+                      角色记忆
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <strong>欢迎来到 VirtualMate</strong>
+                  <p>为日常留一个可以说话的地方</p>
+                </div>
+              )}
+            </header>
+          )}
+
+          {notice && (
+            <div className="error" role="alert">
+              {notice}
             </div>
           )}
-          {role &&
-            view.kind !== "create" &&
-            view.kind !== "role-edit" &&
-            view.kind !== "settings" && (
-              <div className="form-actions">
-                <button
-                  className="quiet"
-                  disabled={busy}
-                  onClick={() => {
-                    setError("");
-                    setView((current) =>
-                      current.kind === "role-view"
-                        ? { kind: "chat" }
-                        : { kind: "role-view" },
-                    );
-                  }}
-                >
-                  {view.kind === "role-view" ? "返回聊天" : "角色卡"}
-                </button>
-                <button
-                  className="quiet"
-                  disabled={busy}
-                  onClick={() =>
-                    void perform(async () => {
-                      if (view.kind === "memories") {
-                        setView({ kind: "chat" });
-                      } else {
-                        await refreshMemories(role.id, memoryFilters);
-                        setView({ kind: "memories" });
-                      }
-                    })
-                  }
-                >
-                  {view.kind === "memories" ? "返回聊天" : "角色记忆"}
-                </button>
-              </div>
-            )}
-        </header>
-        {notice && (
-          <div className="error" role="alert">
-            {notice}
-          </div>
-        )}
-        {view.kind === "settings" && settingsState ? (
-          <SettingsPanel
-            state={settingsState}
-            busy={busy}
-            onCancel={() => {
-              setError("");
-              setView({ kind: "chat" });
-            }}
-            onSave={async (nextSettings) => {
-              await perform(async () => {
-                setSettingsState(await api.updateSettings(nextSettings));
-                setView({ kind: "chat" });
-              });
-            }}
-          />
-        ) : view.kind === "create" ? (
-          <RoleForm
-            key="create"
-            mode="create"
-            busy={busy}
-            onCancel={() => {
-              setError("");
-              setView({ kind: "chat" });
-            }}
-            onCreate={async (input) => {
-              await perform(async () => {
-                const created = await api.createRole(input);
-                setRoles(await api.roles());
-                await selectRole(created);
-              });
-            }}
-          />
-        ) : role && view.kind === "role-view" ? (
-          <RoleDetail
-            key={role.id}
-            role={role}
-            running={roleRunning}
-            hasPendingApproval={roleHasPendingApproval}
-            busy={busy}
-            onEdit={() => {
-              setError("");
-              setView({ kind: "role-edit" });
-            }}
-            onDelete={async () => {
-              const deletingId = role.id;
-              await perform(async () => {
-                await api.deleteRole(deletingId);
-                setChats((current) => {
-                  const next = { ...current };
-                  delete next[deletingId];
-                  return next;
+
+          {section === "settings" && settingsState ? (
+            <SettingsPanel
+              state={settingsState}
+              busy={busy}
+              onCancel={() => {
+                setError("");
+                setSection(previousSection);
+              }}
+              onSave={async (nextSettings) => {
+                await perform(async () => {
+                  setSettingsState(await api.updateSettings(nextSettings));
+                  setSection(previousSection);
                 });
-                setPendingApprovals((current) => {
-                  if (!(deletingId in current)) return current;
-                  const next = { ...current };
-                  delete next[deletingId];
-                  return next;
-                });
-                setMemories([]);
-                setMemoryMaintenance(null);
-                const items = await api.roles();
-                setRoles(items);
-                if (items[0]) {
-                  await selectRole(items[0]);
+              }}
+            />
+          ) : section === "roles" ? (
+            <RoleHubPanel
+              mode={roleHubMode}
+              role={role}
+              running={roleRunning}
+              hasPendingApproval={roleHasPendingApproval}
+              busy={busy}
+              memories={memories}
+              memoryMaintenance={memoryMaintenance}
+              memoryFilters={memoryFilters}
+              consolidatingRunId={activeConsolidationRunId}
+              consolidationOutcome={
+                role ? (consolidationOutcomes[role.id] ?? null) : null
+              }
+              onSelectTab={(nextTab) => {
+                setError("");
+                if (nextTab === "memory" && role) {
+                  void perform(async () => {
+                    await refreshMemories(role.id, memoryFilters);
+                    setRoleHubMode({ kind: "detail", tab: "memory" });
+                  });
                 } else {
-                  setRole(undefined);
-                  setView({ kind: "chat" });
+                  setRoleHubMode({ kind: "detail", tab: nextTab });
                 }
-              });
-            }}
-          />
-        ) : role && view.kind === "role-edit" ? (
-          <RoleForm
-            key={`edit-${role.id}`}
-            mode="edit"
-            role={role}
-            busy={busy}
-            locked={roleRunning}
-            onCancel={() => {
-              setError("");
-              setView({ kind: "role-view" });
-            }}
-            onUpdate={async (input) => {
-              await perform(async () => {
-                const updated = await api.updateRole(input);
-                setRoles(await api.roles());
-                setRole(updated);
-                setView({ kind: "role-view" });
-              });
-            }}
-          />
-        ) : role && view.kind === "memories" ? (
-          <MemoryPanel
-            key={role.id}
-            role={role}
-            memories={memories}
-            maintenance={memoryMaintenance}
-            filters={memoryFilters}
-            busy={busy}
-            running={Boolean(chat.run)}
-            consolidatingRunId={activeConsolidationRunId}
-            consolidationOutcome={consolidationOutcomes[role.id] ?? null}
-            onFiltersChange={(next) => {
-              setMemoryFilters(next);
-              void refreshMemories(role.id, next).catch((failure) => {
-                setError(
-                  failure instanceof Error
-                    ? failure.message.replace(
-                        /^Error invoking remote method '[^']+': Error: /,
-                        "",
-                      )
-                    : "操作失败，请重试。",
-                );
-              });
-            }}
-            onUpdate={(id, input) =>
-              perform(async () => {
-                await api.updateMemory(role.id, id, input);
-                await refreshMemories(role.id, memoryFilters);
-              })
-            }
-            onTogglePinned={(id, nextPinned) =>
-              perform(async () => {
-                await api.setMemoryPinned(role.id, id, nextPinned);
-                await refreshMemories(role.id, memoryFilters);
-              })
-            }
-            onArchive={(id) =>
-              perform(async () => {
-                await api.archiveMemory(role.id, id);
-                await refreshMemories(role.id, memoryFilters);
-              })
-            }
-            onRestore={(id) =>
-              perform(async () => {
-                await api.restoreMemory(role.id, id);
-                await refreshMemories(role.id, memoryFilters);
-              })
-            }
-            onDelete={(id) =>
-              perform(async () => {
-                await api.deleteMemory(role.id, id);
-                await refreshMemories(role.id, memoryFilters);
-              })
-            }
-            onAdd={(input) =>
-              perform(async () => {
-                await api.addMemory(role.id, input);
-                await refreshMemories(role.id, memoryFilters);
-              })
-            }
-            onStartConsolidation={async () => {
-              await perform(async () => {
+              }}
+              onGoToChat={() => {
+                setError("");
+                setPreviousSection("chat");
+                setSection("chat");
+              }}
+              onCreateRole={async (input) => {
+                await perform(async () => {
+                  const created = await api.createRole(input);
+                  const [items, nextPreviews] = await Promise.all([
+                    api.roles(),
+                    api.chatPreviews(),
+                  ]);
+                  setRoles(items);
+                  setPreviews(nextPreviews);
+                  setRoleHubMode({ kind: "detail", tab: "profile" });
+                  await selectRole(created, { nextSection: "chat" });
+                });
+              }}
+              onCancelCreate={() => {
+                setError("");
+                if (previousSection === "chat") {
+                  setSection("chat");
+                  setRoleHubMode({ kind: "detail", tab: "profile" });
+                } else {
+                  setRoleHubMode({ kind: "detail", tab: "profile" });
+                }
+              }}
+              onUpdateRole={async (input) => {
+                return perform(async () => {
+                  const updated = await api.updateRole(input);
+                  setRoles(await api.roles());
+                  setRole(updated);
+                });
+              }}
+              onDeleteRole={async () => {
+                if (!role) return;
+                const deletingId = role.id;
+                await perform(async () => {
+                  await api.deleteRole(deletingId);
+                  setChats((current) => {
+                    const next = { ...current };
+                    delete next[deletingId];
+                    return next;
+                  });
+                  setPreviews((current) => {
+                    if (!(deletingId in current)) return current;
+                    const next = { ...current };
+                    delete next[deletingId];
+                    return next;
+                  });
+                  setContextStatsByRole((current) => {
+                    if (!(deletingId in current)) return current;
+                    const next = { ...current };
+                    delete next[deletingId];
+                    return next;
+                  });
+                  setPendingApprovals((current) => {
+                    if (!(deletingId in current)) return current;
+                    const next = { ...current };
+                    delete next[deletingId];
+                    return next;
+                  });
+                  setMemories([]);
+                  setMemoryMaintenance(null);
+                  const [items, nextPreviews] = await Promise.all([
+                    api.roles(),
+                    api.chatPreviews(),
+                  ]);
+                  setRoles(items);
+                  setPreviews(nextPreviews);
+                  if (items[0]) {
+                    await selectRole(items[0], {
+                      nextSection: "roles",
+                      nextTab: "profile",
+                    });
+                  } else {
+                    setRole(undefined);
+                    setSection("chat");
+                    setPreviousSection("chat");
+                    setRoleHubMode({ kind: "detail", tab: "profile" });
+                  }
+                });
+              }}
+              onStartCreateRole={() => openCreateRole("roles")}
+              onMemoryFiltersChange={(next) => {
+                if (!role) return;
+                setMemoryFilters(next);
+                void refreshMemories(role.id, next).catch((failure) => {
+                  setError(formatError(failure));
+                });
+              }}
+              onMemoryAdd={(input) => {
+                if (!role) return Promise.resolve(false);
+                return perform(async () => {
+                  await api.addMemory(role.id, input);
+                  await refreshMemories(role.id, memoryFilters);
+                });
+              }}
+              onMemoryUpdate={(id, input) => {
+                if (!role) return Promise.resolve(false);
+                return perform(async () => {
+                  await api.updateMemory(role.id, id, input);
+                  await refreshMemories(role.id, memoryFilters);
+                });
+              }}
+              onMemoryTogglePinned={(id, nextPinned) => {
+                if (!role) return Promise.resolve(false);
+                return perform(async () => {
+                  await api.setMemoryPinned(role.id, id, nextPinned);
+                  await refreshMemories(role.id, memoryFilters);
+                });
+              }}
+              onMemoryArchive={(id) => {
+                if (!role) return Promise.resolve(false);
+                return perform(async () => {
+                  await api.archiveMemory(role.id, id);
+                  await refreshMemories(role.id, memoryFilters);
+                });
+              }}
+              onMemoryRestore={(id) => {
+                if (!role) return Promise.resolve(false);
+                return perform(async () => {
+                  await api.restoreMemory(role.id, id);
+                  await refreshMemories(role.id, memoryFilters);
+                });
+              }}
+              onMemoryDelete={(id) => {
+                if (!role) return Promise.resolve(false);
+                return perform(async () => {
+                  await api.deleteMemory(role.id, id);
+                  await refreshMemories(role.id, memoryFilters);
+                });
+              }}
+              onStartConsolidation={async () => {
+                if (!role) return;
+                await perform(async () => {
+                  setConsolidationOutcomes((current) => {
+                    const next = { ...current };
+                    delete next[role.id];
+                    return next;
+                  });
+                  const runId = await api.consolidateMemories(role.id);
+                  if (!completedConsolidationsRef.current.has(runId)) {
+                    setConsolidationRuns((current) => ({
+                      ...current,
+                      [role.id]: runId,
+                    }));
+                  }
+                });
+              }}
+              onCancelConsolidation={async (runId) => {
+                await perform(async () => {
+                  await api.cancelConsolidation(runId);
+                });
+              }}
+              onDismissConsolidationOutcome={() => {
+                if (!role) return;
                 setConsolidationOutcomes((current) => {
                   const next = { ...current };
                   delete next[role.id];
                   return next;
                 });
-                const runId = await api.consolidateMemories(role.id);
-                if (!completedConsolidationsRef.current.has(runId)) {
-                  setConsolidationRuns((current) => ({
-                    ...current,
-                    [role.id]: runId,
-                  }));
-                }
-              });
-            }}
-            onCancelConsolidation={async (runId) => {
-              await perform(async () => {
-                await api.cancelConsolidation(runId);
-              });
-            }}
-            onDismissConsolidationOutcome={() => {
-              setConsolidationOutcomes((current) => {
-                const next = { ...current };
-                delete next[role.id];
-                return next;
-              });
-            }}
-          />
-        ) : role ? (
-          <ChatPanel
-            key={role.id}
-            role={role}
-            chat={chat}
-            busy={busy || Boolean(activeConsolidationRunId)}
-            onSend={(text) =>
-              perform(async () => {
-                recordAcceptedRun(role.id, await api.send(role.id, text));
-              })
-            }
-            onRecover={(action) =>
-              void perform(async () => {
-                recordAcceptedRun(role.id, await api.recover(role.id, action));
-              })
-            }
-            onStop={(id) => {
-              setStopping(role.id, id, true);
-              void perform(async () => {
-                await api.stop(id);
-              }).then((success) => {
-                if (!success) setStopping(role.id, id, false);
-              });
-            }}
-            onResolveApproval={async (runId, approvalId, decision, reason) => {
-              const roleId = role.id;
-              setChats((current) => ({
-                ...current,
-                [roleId]: setApprovalResolving(
-                  current[roleId] ?? emptyChat,
-                  runId,
-                  approvalId,
-                  true,
-                ),
-              }));
-              const ok = await perform(async () => {
-                await api.resolveApproval({
-                  role_id: roleId,
-                  run_id: runId,
-                  approval_id: approvalId,
-                  decision,
-                  reason: reason ?? null,
+              }}
+            />
+          ) : role ? (
+            <ChatPanel
+              key={role.id}
+              role={role}
+              chat={chat}
+              contextStats={contextStatsByRole[role.id] ?? null}
+              busy={busy || Boolean(activeConsolidationRunId)}
+              onSend={(text) =>
+                perform(async () => {
+                  recordAcceptedRun(role.id, await api.send(role.id, text));
+                })
+              }
+              onRecover={(action) =>
+                void perform(async () => {
+                  recordAcceptedRun(
+                    role.id,
+                    await api.recover(role.id, action),
+                  );
+                })
+              }
+              onStop={(id) => {
+                setStopping(role.id, id, true);
+                void perform(async () => {
+                  await api.stop(id);
+                }).then((success) => {
+                  if (!success) setStopping(role.id, id, false);
                 });
-              });
-              if (!ok) {
+              }}
+              onResolveApproval={async (
+                runId,
+                approvalId,
+                decision,
+                reason,
+              ) => {
+                const roleId = role.id;
                 setChats((current) => ({
                   ...current,
                   [roleId]: setApprovalResolving(
                     current[roleId] ?? emptyChat,
                     runId,
                     approvalId,
-                    false,
+                    true,
                   ),
                 }));
-              }
-            }}
-          />
-        ) : (
-          <section className="welcome">
-            <div className="editor-symbol">✦</div>
-            <h1>让陪伴，有自己的性格。</h1>
-            <p>创建一个角色，从今天想说的话开始。</p>
-            <button
-              disabled={busy}
-              onClick={() => {
-                setError("");
-                setView({ kind: "create" });
+                const ok = await perform(async () => {
+                  await api.resolveApproval({
+                    role_id: roleId,
+                    run_id: runId,
+                    approval_id: approvalId,
+                    decision,
+                    reason: reason ?? null,
+                  });
+                });
+                if (!ok) {
+                  setChats((current) => ({
+                    ...current,
+                    [roleId]: setApprovalResolving(
+                      current[roleId] ?? emptyChat,
+                      runId,
+                      approvalId,
+                      false,
+                    ),
+                  }));
+                }
               }}
-            >
-              创建第一个角色
-            </button>
-          </section>
-        )}
-      </main>
+            />
+          ) : (
+            <section className="welcome">
+              <div className="editor-symbol">✦</div>
+              <h1>让陪伴，有自己的性格。</h1>
+              <p>创建一个角色，从今天想说的话开始。</p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => openCreateRole("chat")}
+              >
+                创建第一个角色
+              </button>
+            </section>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

@@ -4,7 +4,6 @@ delete environment.ELECTRON_RUN_AS_NODE;
 const child = spawn(require("electron"), ["."], {
   env: environment,
   stdio: "inherit",
-  windowsHide: true,
 });
 child.on("exit", (code) => process.exit(code ?? 1));
 child.on("error", (error) => {

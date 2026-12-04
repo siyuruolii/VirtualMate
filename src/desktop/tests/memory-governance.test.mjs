@@ -81,7 +81,10 @@ test(
     let application;
     try {
       application = await electron.launch({
-        args: process.platform === "linux" ? ["--no-sandbox", "."] : ["."],
+        args:
+          process.platform === "linux"
+            ? ["--no-sandbox", "."]
+            : ["--disable-gpu", "."],
         env: environment,
       });
       const page = await application.firstWindow();
@@ -185,7 +188,7 @@ test(
           category: "profile",
         });
       }
-      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
       await page.getByText(/建议整理合并/).waitFor();
 

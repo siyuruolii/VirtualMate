@@ -25,7 +25,10 @@ from .context import CompactionState as CompactionState
 from .context import CompactionTrigger as CompactionTrigger
 from .context import ToolResultPruningPolicy as ToolResultPruningPolicy
 from .context import WorkspaceFileTracks as WorkspaceFileTracks
+from .context import estimate_message_token_units as estimate_message_token_units
+from .context import estimate_text_tokens as estimate_text_tokens
 from .context import resolve_model_context_window as resolve_model_context_window
+from .context import tokens_from_units as tokens_from_units
 from .events import AgentEndEvent as AgentEndEvent
 from .events import AgentEvent as AgentEvent
 from .events import AgentStartEvent as AgentStartEvent

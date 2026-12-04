@@ -222,6 +222,8 @@ async def serve(
                 lambda update: write(Notification(update=update)),
                 settings=app_settings,
                 project_root=project_root,
+                model_name=model_name,
+                context_window_tokens=context_window_tokens,
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,
@@ -317,6 +319,9 @@ async def serve(
                         return chat.history(
                             ForRole.model_validate(request.params).role_id
                         )
+                    case "chat.previews":
+                        Params.model_validate(request.params)
+                        return conversations.latest_previews()
                     case "chat.send":
                         message = SendMessage.model_validate(request.params)
                         if memory_lifecycle.has_active_consolidation(message.role_id):

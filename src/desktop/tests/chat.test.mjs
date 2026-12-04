@@ -20,7 +20,10 @@ test(
     delete environment.OPENAI_API_KEY;
     const launch = () =>
       electron.launch({
-        args: process.platform === "linux" ? ["--no-sandbox", "."] : ["."],
+        args:
+          process.platform === "linux"
+            ? ["--no-sandbox", "."]
+            : ["--disable-gpu", "."],
         env: environment,
       });
     let application;
@@ -57,7 +60,7 @@ test(
         .getByText("我喜欢无糖咖啡", { exact: true })
         .waitFor();
       await page.screenshot({ path: "test-results/desktop-memory.png" });
-      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
       const send = async (text) => {
         const replies = page.locator(
           ".message.assistant:not([data-streaming])",
@@ -79,7 +82,7 @@ test(
         await saved.locator(".memory-text").textContent(),
         "我喜欢无糖咖啡",
       );
-      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
       assert.match(await send("推荐一种饮品"), /茉莉花茶/);
       await page.getByRole("button", { name: "创建角色", exact: true }).click();
       await page.getByLabel("角色名称").fill("阿衡");
@@ -90,7 +93,7 @@ test(
         .click();
       await page.getByRole("button", { name: "角色记忆", exact: true }).click();
       await page.getByText("还没有保存记忆。", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+      await page.getByRole("button", { name: "去聊天", exact: true }).click();
       assert.doesNotMatch(await send("推荐一种饮品"), /无糖咖啡|茉莉花茶/);
       const traces = readTraces(dataDir);
       assert.equal(traces.length, 5);
@@ -140,7 +143,10 @@ test(
     delete environment.OPENAI_API_KEY;
     const launch = () =>
       electron.launch({
-        args: process.platform === "linux" ? ["--no-sandbox", "."] : ["."],
+        args:
+          process.platform === "linux"
+            ? ["--no-sandbox", "."]
+            : ["--disable-gpu", "."],
         env: environment,
       });
     let application;
@@ -222,6 +228,11 @@ test(
       environment.VIRTUALMATE_MODEL_MODE = "fixture-error";
       application = await launch();
       page = await application.firstWindow();
+      await page
+        .getByRole("navigation", { name: "角色" })
+        .getByRole("button")
+        .filter({ hasText: "小岚" })
+        .click();
       await page.getByLabel("消息", { exact: true }).fill("请保留这段输入");
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page

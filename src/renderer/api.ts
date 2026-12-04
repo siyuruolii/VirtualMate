@@ -323,11 +323,27 @@ export interface ChatUpdate {
   consolidation?: MemoryConsolidationOutcome | null;
 }
 
+export interface ConversationPreview {
+  role_id: string;
+  preview_text: string | null;
+  last_message_at: string | null;
+}
+
+export interface ContextStats {
+  model_name: string | null;
+  context_window_tokens: number;
+  compaction_trigger_tokens: number;
+  compaction_count: number;
+  last_compaction_position: number | null;
+  active_estimated_tokens: number;
+}
+
 export interface ChatHistoryResponse {
   entries: MessageEntry[];
   recovery: Recovery;
   pending_approval: ApprovalDetails | null;
   active_run_id: string | null;
+  context_stats?: ContextStats | null;
 }
 
 declare global {
@@ -420,6 +436,10 @@ export const api = {
     window.virtualmate.call("chat.history", {
       role_id,
     }) as Promise<ChatHistoryResponse>,
+  chatPreviews: () =>
+    window.virtualmate.call("chat.previews") as Promise<
+      Record<string, ConversationPreview>
+    >,
   send: (role_id: string, text: string) =>
     window.virtualmate.call("chat.send", { role_id, text }) as Promise<string>,
   recover: (role_id: string, action: "continue" | "retry") =>
