@@ -15,6 +15,11 @@ from pathlib import Path
 
 from virtualmate.agent import RunTrace
 
+from .benchmarks import (
+    BenchmarkAdapter,
+    get_benchmark_adapter,
+    has_benchmark_adapter,
+)
 from .grader import (
     JudgeMode,
     build_eval_report,
@@ -34,7 +39,7 @@ from .grader import (
     compute_pass_pow_k as compute_pass_pow_k,
 )
 from .graders import JudgeClient, JudgeConfig
-from .io_utils import atomic_write_text, remove_tree
+from .io_utils import atomic_write_text, backup_sqlite_snapshot, remove_tree
 from .io_utils import collect_git_info as collect_git_info
 from .models import (
     CaseSummary,
@@ -532,6 +537,9 @@ def _run_single_task_trial(
     simulator: UserSimulator | None,
     active_sessions: set[EvalSession],
     active_lock: threading.Lock,
+    benchmark_adapter: BenchmarkAdapter | None = None,
+    ingest_strategy: str | None = None,
+    dataset_dir: Path | None = None,
 ) -> tuple[TrialResult, list[EvalTraceRecord], OutcomeSnapshot | None]:
     """在隔离目录内执行单次 TaskSpec 试验、捕获脱敏快照并按需执行混合评分。"""
     if meta.mode not in task.modes:
@@ -555,12 +563,31 @@ def _run_single_task_trial(
         )
 
     work_dir = _trial_work_dir(output, task.id, repeat_index)
-    _prepare_trial_workdir(
-        work_dir=work_dir,
-        case_id=task.id,
-        repeat_index=repeat_index,
-        prepared_manifest=prepared_manifest,
-    )
+    if prepared_manifest is None and benchmark_adapter is not None:
+        remove_tree(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        inline_prep_dir = work_dir / ".inline-prep"
+        inline_snap = benchmark_adapter.prepare_snapshot(
+            task,
+            repeat_index,
+            output=inline_prep_dir,
+            ingest_strategy=ingest_strategy,
+            dataset_dir=dataset_dir,
+            mode=meta.mode,
+        )
+        if inline_snap.business_db_path is not None:
+            backup_sqlite_snapshot(
+                Path(inline_snap.business_db_path),
+                work_dir / "virtualmate-v7.sqlite3",
+            )
+        remove_tree(inline_prep_dir)
+    else:
+        _prepare_trial_workdir(
+            work_dir=work_dir,
+            case_id=task.id,
+            repeat_index=repeat_index,
+            prepared_manifest=prepared_manifest,
+        )
 
     session = EvalSession(
         work_dir,
@@ -723,7 +750,6 @@ def run_evaluation(
     simulator: UserSimulator | None = None,
 ) -> EvalReport:
     """运行回归案例或 TaskSpec 套件并返回完整 EvalReport，支持并发执行、Prepared 快照与断点续跑。"""
-    del subset, ingest_strategy, dataset_dir
     if repeats < 1:
         raise ValueError("--repeat must be >= 1.")
     if workers < 1:
@@ -734,6 +760,7 @@ def run_evaluation(
     resolved_output = output.resolve()
     tasks: tuple[TaskSpec, ...] = ()
     legacy_cases: tuple[EvalCase, ...] = ()
+    benchmark_adapter: BenchmarkAdapter | None = None
     if tasks_file is not None:
         tasks = load_tasks_from_path(tasks_file, case_ids=case_ids)
         if not tasks:
@@ -741,6 +768,30 @@ def run_evaluation(
         items: tuple[EvalCase | TaskSpec, ...] = tasks
         track: EvalTrack = tasks[0].track
         effective_suite = suite if suite != "all" else tasks[0].suite
+    elif has_benchmark_adapter(suite):
+        benchmark_adapter = get_benchmark_adapter(suite)
+        prep_specs_file: Path | None = None
+        if from_prepared is not None:
+            resolved_prep = from_prepared.resolve()
+            candidate_specs = (
+                resolved_prep.parent if resolved_prep.is_file() else resolved_prep
+            ) / "task_specs.json"
+            if candidate_specs.is_file():
+                prep_specs_file = candidate_specs
+        if prep_specs_file is not None and dataset_dir is None:
+            tasks = load_tasks_from_path(prep_specs_file, case_ids=case_ids)
+        else:
+            benchmark_adapter.ensure_dataset(dataset_dir=dataset_dir)
+            tasks = benchmark_adapter.load_tasks(
+                subset=subset,
+                case_ids=case_ids,
+                dataset_dir=dataset_dir,
+            )
+        if not tasks:
+            raise ValueError("No evaluation tasks selected.")
+        items = tasks
+        track = "benchmark"
+        effective_suite = benchmark_adapter.name
     else:
         legacy_cases = get_cases(suite, case_ids)
         if not legacy_cases:
@@ -910,6 +961,9 @@ def run_evaluation(
             simulator=simulator,
             active_sessions=active_sessions,
             active_lock=active_lock,
+            benchmark_adapter=benchmark_adapter,
+            ingest_strategy=ingest_strategy,
+            dataset_dir=dataset_dir,
         )
 
     def _commit_result(

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "manifest_id": "longmemeval_dev_v1",
+  "description": "Frozen 40-question stratified dev subset for LongMemEval-S covering all 6 question categories plus abstention honesty.",
+  "dataset_repo": "xiaowu0162/longmemeval-cleaned",
+  "dataset_filename": "longmemeval_s_cleaned.json",
+  "dataset_url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json",
+  "dataset_sha256": null,
+  "target_size": 40,
+  "selection_rule": "deterministic_sha256_stratified",
+  "seed": "longmemeval_dev_v1",
+  "abstention_suffix": "_abs",
+  "abstention_quota": 6,
+  "category_quotas": {
+    "single-session-user": 6,
+    "single-session-assistant": 4,
+    "single-session-preference": 4,
+    "multi-session": 10,
+    "temporal-reasoning": 10,
+    "knowledge-update": 6
+  },
+  "pinned_question_ids": []
+}

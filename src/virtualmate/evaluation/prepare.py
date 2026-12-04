@@ -20,6 +20,11 @@ from virtualmate.roles import Roles
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
 from virtualmate.storage import connect
 
+from .benchmarks import (
+    BenchmarkAdapter,
+    get_benchmark_adapter,
+    has_benchmark_adapter,
+)
 from .io_utils import (
     atomic_write_text,
     backup_sqlite_snapshot,
@@ -500,7 +505,6 @@ def prepare_suite(
     dataset_dir: Path | None = None,
 ) -> PrepareManifest:
     """执行 Stage-1 快照预构建：生成零 WAL SQLite 快照、计算 SHA-256 并写入原子检查点与 manifest.json。"""
-    del subset, ingest_strategy, dataset_dir
     if repeats < 1:
         raise ValueError("--repeat must be >= 1.")
 
@@ -508,6 +512,7 @@ def prepare_suite(
     manifest_path = resolved_output / "manifest.json"
     tasks: tuple[TaskSpec, ...] = ()
     legacy_cases: tuple[EvalCase, ...] = ()
+    benchmark_adapter: BenchmarkAdapter | None = None
 
     if tasks_file is not None:
         tasks = load_tasks_from_path(tasks_file, case_ids=case_ids)
@@ -518,6 +523,19 @@ def prepare_suite(
         ordered_items: list[tuple[str, str, TaskSpec | None]] = [
             (task.id, task.suite, task) for task in tasks
         ]
+    elif has_benchmark_adapter(suite):
+        benchmark_adapter = get_benchmark_adapter(suite)
+        benchmark_adapter.ensure_dataset(dataset_dir=dataset_dir)
+        tasks = benchmark_adapter.load_tasks(
+            subset=subset,
+            case_ids=case_ids,
+            dataset_dir=dataset_dir,
+        )
+        if not tasks:
+            raise ValueError("No benchmark tasks selected for prepare.")
+        resolved_suite = benchmark_adapter.name
+        track = "benchmark"
+        ordered_items = [(task.id, task.suite, task) for task in tasks]
     else:
         legacy_cases = get_cases(suite, case_ids)
         if not legacy_cases:
@@ -589,12 +607,31 @@ def prepare_suite(
             manifest_path, initial_manifest.model_dump_json(indent=2) + "\n"
         )
 
+    if tasks:
+        atomic_write_text(
+            resolved_output / "task_specs.json",
+            json.dumps(
+                [task.model_dump(mode="json") for task in tasks],
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+        )
+
     for item_id, item_suite, maybe_task in ordered_items:
         for repeat_idx in range(1, repeats + 1):
             key = (item_id, repeat_idx)
             if key in snapshots_by_key:
                 continue
-            if maybe_task is not None:
+            if benchmark_adapter is not None and maybe_task is not None:
+                snap = benchmark_adapter.prepare_snapshot(
+                    maybe_task,
+                    repeat_idx,
+                    output=resolved_output,
+                    ingest_strategy=ingest_strategy,
+                    dataset_dir=dataset_dir,
+                )
+            elif maybe_task is not None:
                 snap = _prepare_single_task_snapshot(
                     maybe_task, repeat_idx, output=resolved_output
                 )
