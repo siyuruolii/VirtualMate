@@ -14,10 +14,19 @@ from .graders import JudgeConfig
 from .prepare import load_tasks_from_path, prepare_suite
 from .render import promote_directory, render_directory
 from .runner import run_evaluation
-from .suites import SUITE_NAMES
+from .suites import CAPABILITY_SUITE_NAMES, SUITE_NAMES
 from .task_executor import verify_task_specs
 
-_CLI_SUITE_CHOICES: tuple[str, ...] = (*SUITE_NAMES, "capability", "longmemeval")
+_CLI_SUITE_CHOICES: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            *SUITE_NAMES,
+            *CAPABILITY_SUITE_NAMES,
+            "longmemeval",
+            "benchmark:longmemeval",
+        )
+    )
+)
 
 
 def _parse_case_ids(raw: str | None) -> list[str] | None:

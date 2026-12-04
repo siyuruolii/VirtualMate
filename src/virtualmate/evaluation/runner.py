@@ -72,7 +72,12 @@ from .session import (
 )
 from .simulator import UserSimulator
 from .spec_models import TaskSpec
-from .suites import SUITE_VERSIONS, get_cases
+from .suites import (
+    CAPABILITY_SUITE_NAMES,
+    SUITE_VERSIONS,
+    get_capability_tasks,
+    get_cases,
+)
 from .task_executor import execute_task_spec, sanitize_rounds
 
 _atomic_write_text = atomic_write_text
@@ -113,7 +118,10 @@ def _suite_versions_for(
         if name in SUITE_VERSIONS:
             versions[name] = SUITE_VERSIONS[name]
     for task in tasks:
-        versions.setdefault(task.suite, f"{task.suite}/{task.version}")
+        versions.setdefault(
+            task.suite,
+            SUITE_VERSIONS.get(task.suite, f"{task.suite}/{task.version}"),
+        )
     return versions
 
 
@@ -768,6 +776,13 @@ def run_evaluation(
         items: tuple[EvalCase | TaskSpec, ...] = tasks
         track: EvalTrack = tasks[0].track
         effective_suite = suite if suite != "all" else tasks[0].suite
+    elif suite in CAPABILITY_SUITE_NAMES:
+        tasks = get_capability_tasks(suite, case_ids=case_ids)
+        if not tasks:
+            raise ValueError("No evaluation tasks selected.")
+        items = tasks
+        track = "capability"
+        effective_suite = suite
     elif has_benchmark_adapter(suite):
         benchmark_adapter = get_benchmark_adapter(suite)
         prep_specs_file: Path | None = None

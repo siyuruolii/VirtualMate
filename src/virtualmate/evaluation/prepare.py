@@ -42,7 +42,7 @@ from .models import (
 from .redaction import redact_eval_text
 from .session import EvalCase
 from .spec_models import TaskSetupSpec, TaskSpec, load_task_specs_toml
-from .suites import get_cases
+from .suites import CAPABILITY_SUITE_NAMES, get_capability_tasks, get_cases
 
 _WORKSPACE_DOMAINS: frozenset[str] = frozenset(
     {"workspace_read", "workspace_write", "host_command", "all"}
@@ -523,6 +523,13 @@ def prepare_suite(
         ordered_items: list[tuple[str, str, TaskSpec | None]] = [
             (task.id, task.suite, task) for task in tasks
         ]
+    elif suite in CAPABILITY_SUITE_NAMES:
+        tasks = get_capability_tasks(suite, case_ids=case_ids)
+        if not tasks:
+            raise ValueError("No capability tasks selected for prepare.")
+        resolved_suite = suite
+        track = "capability"
+        ordered_items = [(task.id, task.suite, task) for task in tasks]
     elif has_benchmark_adapter(suite):
         benchmark_adapter = get_benchmark_adapter(suite)
         benchmark_adapter.ensure_dataset(dataset_dir=dataset_dir)

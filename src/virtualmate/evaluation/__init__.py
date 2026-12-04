@@ -30,6 +30,24 @@ from .assertions import (
 from .assertions import (
     assert_tool_sequence as assert_tool_sequence,
 )
+from .benchmarks import (
+    BENCHMARK_ADAPTERS as BENCHMARK_ADAPTERS,
+)
+from .benchmarks import (
+    BenchmarkAdapter as BenchmarkAdapter,
+)
+from .benchmarks import (
+    LongMemEvalAdapter as LongMemEvalAdapter,
+)
+from .benchmarks import (
+    get_benchmark_adapter as get_benchmark_adapter,
+)
+from .benchmarks import (
+    has_benchmark_adapter as has_benchmark_adapter,
+)
+from .benchmarks import (
+    list_benchmark_adapters as list_benchmark_adapters,
+)
 from .calibration import (
     calibrate_reviews as calibrate_reviews,
 )
@@ -255,11 +273,29 @@ from .spec_models import (
 from .spec_models import (
     load_task_spec_toml as load_task_spec_toml,
 )
+from .spec_models import (
+    load_task_specs_toml as load_task_specs_toml,
+)
+from .spec_models import (
+    parse_task_specs_toml as parse_task_specs_toml,
+)
+from .suites import (
+    CAPABILITY_SUITE_NAMES as CAPABILITY_SUITE_NAMES,
+)
+from .suites import (
+    CAPABILITY_SUITE_VERSION as CAPABILITY_SUITE_VERSION,
+)
+from .suites import (
+    CAPABILITY_TASKS as CAPABILITY_TASKS,
+)
 from .suites import (
     SUITE_NAMES as SUITE_NAMES,
 )
 from .suites import (
     SUITE_VERSIONS as SUITE_VERSIONS,
+)
+from .suites import (
+    get_capability_tasks as get_capability_tasks,
 )
 from .suites import (
     get_cases as get_cases,

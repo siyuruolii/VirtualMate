@@ -94,14 +94,22 @@ def register_benchmark_adapter(adapter: BenchmarkAdapter) -> BenchmarkAdapter:
     return adapter
 
 
+def _normalize_adapter_key(name: str) -> str:
+    """规范化基准适配器名称，支持去除 benchmark: 前缀别名。"""
+    key = name.strip().lower()
+    if key.startswith("benchmark:"):
+        return key.split(":", 1)[1].strip()
+    return key
+
+
 def has_benchmark_adapter(name: str) -> bool:
     """判断给定套件名称是否已注册为外部基准适配器。"""
-    return name.strip().lower() in _ADAPTER_REGISTRY
+    return _normalize_adapter_key(name) in _ADAPTER_REGISTRY
 
 
 def get_benchmark_adapter(name: str) -> BenchmarkAdapter:
     """按套件名称查找已注册的外部基准适配器，未注册时抛出 KeyError。"""
-    key = name.strip().lower()
+    key = _normalize_adapter_key(name)
     if key not in _ADAPTER_REGISTRY:
         available = ", ".join(sorted(_ADAPTER_REGISTRY)) or "(none)"
         raise KeyError(f"Unknown benchmark adapter {name!r}; registered: {available}.")
