@@ -660,3 +660,204 @@ table.data-table th {
   text-align: center;
   color: var(--muted);
 }
+.badge-partial {
+  color: #111;
+  background: var(--warn);
+}
+.badge-unknown {
+  color: #fff;
+  background: var(--purple);
+}
+.badge-review {
+  color: #111;
+  background: var(--teal);
+}
+.badge-metric {
+  background: var(--surface-alt);
+  color: var(--info);
+  border-color: var(--border);
+}
+.blind-show-only {
+  display: none;
+}
+.blind-mode .blind-show-only {
+  display: inline;
+}
+.blind-mode .blind-hide-identity,
+.blind-mode .blind-hide-auto {
+  display: none;
+}
+button.action-btn.blind-active {
+  background: var(--purple);
+  color: #fff;
+  border-color: var(--purple);
+  font-weight: 600;
+}
+button.action-btn.export-btn {
+  background: var(--ok);
+  color: #fff;
+  border-color: var(--ok);
+  font-weight: 600;
+}
+.dim-score-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.dim-score-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+.grader-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-family: var(--mono);
+  border: 1px solid var(--border);
+}
+.grader-badge.pass {
+  background: rgba(46, 160, 67, 0.16);
+  border-color: rgba(46, 160, 67, 0.45);
+}
+.grader-badge.partial {
+  background: rgba(210, 153, 34, 0.18);
+  border-color: var(--warn);
+}
+.grader-badge.fail {
+  background: rgba(248, 81, 73, 0.2);
+  border-color: var(--fail);
+  font-weight: 600;
+}
+.grader-badge.unknown {
+  background: rgba(163, 113, 247, 0.2);
+  border-color: var(--purple);
+  font-weight: 600;
+}
+.review-drawer {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+}
+.review-drawer-hdr {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.review-btn-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+button.verdict-btn {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+button.verdict-btn.active.v-pass {
+  background: var(--ok);
+  color: #fff;
+  border-color: var(--ok);
+  font-weight: 600;
+}
+button.verdict-btn.active.v-partial {
+  background: var(--warn);
+  color: #111;
+  border-color: var(--warn);
+  font-weight: 600;
+}
+button.verdict-btn.active.v-fail {
+  background: var(--fail);
+  color: #fff;
+  border-color: var(--fail);
+  font-weight: 600;
+}
+button.verdict-btn.active.v-unknown {
+  background: var(--purple);
+  color: #fff;
+  border-color: var(--purple);
+  font-weight: 600;
+}
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+button.tag-chip {
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+}
+button.tag-chip.active {
+  background: var(--info);
+  color: #0b1117;
+  border-color: var(--info);
+  font-weight: 600;
+}
+.dim-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+.dim-review-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.review-note-input {
+  width: 100%;
+  margin-top: 6px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-family: var(--sans);
+  font-size: 0.84rem;
+}
+.pairwise-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+.review-status-pill {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--teal);
+}

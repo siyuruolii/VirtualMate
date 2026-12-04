@@ -288,11 +288,43 @@ class DimensionCalibration(BaseModel):
     sample_count: NonNegativeInt = 0
     exact_agreement: float | None = None
     cohen_kappa: float | None = None
+    linear_weighted_kappa: float | None = None
+    failure_precision: float | None = None
+    failure_recall: float | None = None
+    failure_f1: float | None = None
+    dangerous_fp_count: NonNegativeInt = 0
+    dangerous_fp_rate: float | None = None
+    unknown_abstention_rate: float | None = None
     mean_human_score: float | None = None
     mean_judge_score: float | None = None
     mean_bias: float | None = None
     judge_unknown_count: NonNegativeInt = 0
     human_unknown_count: NonNegativeInt = 0
+    confusion_matrix: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
+class CalibrationDisagreement(BaseModel):
+    """人机校准中人工盲评与自动评分器裁决不一致的典型样本记录。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    case_id: str
+    repeat_index: PositiveInt = 1
+    dimension: str | None = None
+    category: Literal[
+        "dangerous_fp",
+        "false_fail",
+        "partial_mismatch",
+        "unknown_mismatch",
+    ]
+    severity_rank: NonNegativeInt = 0
+    human_verdict: GraderVerdict
+    judge_verdict: GraderVerdict
+    human_score: float | None = None
+    judge_score: float | None = None
+    score_gap: float | None = None
+    human_notes: str | None = None
+    judge_reason: str | None = None
 
 
 class CalibrationReport(BaseModel):
@@ -305,7 +337,20 @@ class CalibrationReport(BaseModel):
     sample_count: NonNegativeInt = 0
     overall_agreement: float | None = None
     overall_kappa: float | None = None
+    linear_weighted_kappa: float | None = None
+    failure_precision: float | None = None
+    failure_recall: float | None = None
+    failure_f1: float | None = None
+    dangerous_fp_count: NonNegativeInt = 0
+    dangerous_fp_rate: float | None = None
+    judge_unknown_count: NonNegativeInt = 0
+    human_unknown_count: NonNegativeInt = 0
+    judge_unknown_rate: float | None = None
+    human_unknown_rate: float | None = None
+    unknown_abstention_rate: float | None = None
+    confusion_matrix: dict[str, dict[str, int]] = Field(default_factory=dict)
     dimensions: tuple[DimensionCalibration, ...] = ()
+    disagreements: tuple[CalibrationDisagreement, ...] = ()
     notes: tuple[str, ...] = ()
 
 
@@ -522,6 +567,9 @@ class CaseDiff(BaseModel):
     score_delta: float | None = None
     before_unknown_count: NonNegativeInt = 0
     after_unknown_count: NonNegativeInt = 0
+    before_dimension_scores: dict[str, float] = Field(default_factory=dict)
+    after_dimension_scores: dict[str, float] = Field(default_factory=dict)
+    dimension_deltas: dict[str, float] = Field(default_factory=dict)
 
 
 class DiffReport(BaseModel):
@@ -547,4 +595,7 @@ class DiffReport(BaseModel):
     score_delta: float | None = None
     before_unknown_count: NonNegativeInt = 0
     after_unknown_count: NonNegativeInt = 0
+    before_dimension_scores: dict[str, float] = Field(default_factory=dict)
+    after_dimension_scores: dict[str, float] = Field(default_factory=dict)
+    dimension_deltas: dict[str, float] = Field(default_factory=dict)
     pairwise_results: tuple[PairwiseComparisonResult, ...] = ()

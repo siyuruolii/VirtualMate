@@ -38,6 +38,7 @@ from virtualmate.evaluation.models import (
     TrialResult,
 )
 from virtualmate.evaluation.render import (
+    OPTIONAL_PORTABLE_FILES,
     PORTABLE_REPORT_FILES,
     atomic_write_text,
     promote_directory,
@@ -822,9 +823,12 @@ class EvalReportsTest(unittest.TestCase):
             self.assertEqual(
                 prom_proc.returncode, 0, prom_proc.stdout + prom_proc.stderr
             )
-            self.assertEqual(
-                sorted(p.name for p in promoted_out.iterdir()),
-                sorted(PORTABLE_REPORT_FILES),
+            promoted_names = {p.name for p in promoted_out.iterdir()}
+            self.assertTrue(set(PORTABLE_REPORT_FILES).issubset(promoted_names))
+            self.assertTrue(
+                promoted_names.issubset(
+                    set(PORTABLE_REPORT_FILES) | set(OPTIONAL_PORTABLE_FILES)
+                )
             )
             self.assertEqual(list(promoted_out.rglob("*.sqlite3*")), [])
 

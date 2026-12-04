@@ -19,12 +19,19 @@ from .models import (
     EvalReport,
     EvalTraceRecord,
 )
+from .spec_models import TaskSpec
 
 PORTABLE_REPORT_FILES: tuple[str, ...] = (
     "report.json",
     "eval_traces.jsonl",
     "summary.md",
     "report.html",
+)
+OPTIONAL_PORTABLE_FILES: tuple[str, ...] = (
+    "eval_outcomes.jsonl",
+    "task_specs.json",
+    "calibration.json",
+    "calibration.md",
 )
 
 
@@ -123,6 +130,33 @@ def _trace_summary_by_case(
     return {case_id: (vals[0], vals[1]) for case_id, vals in counts.items()}
 
 
+def _case_score(case: CaseSummary) -> float | None:
+    """提取单个案例的连续得分（优先 mean_score，回退 score）。"""
+    return case.mean_score if case.mean_score is not None else case.score
+
+
+def _case_hard_gate_label(case: CaseSummary) -> str:
+    """格式化单个案例的硬门控通过状态摘要。"""
+    if case.gate_pass_rate is not None:
+        if case.gate_pass_rate >= 1.0 - 1e-9:
+            return "PASS"
+        return f"FAIL ({case.gate_pass_rate:.0%})"
+    gate_flags = [
+        t.hard_gates_passed for t in case.trials if t.hard_gates_passed is not None
+    ]
+    if not gate_flags:
+        return "-"
+    passed_cnt = sum(1 for flag in gate_flags if flag)
+    if passed_cnt == len(gate_flags):
+        return "PASS"
+    return f"FAIL ({passed_cnt}/{len(gate_flags)})"
+
+
+def _case_needs_review(case: CaseSummary) -> bool:
+    """判断单个案例的任一试验是否触发人工复核标记。"""
+    return any(trial.needs_human_review for trial in case.trials)
+
+
 def _build_checklist_items(
     cases: Sequence[CaseSummary],
 ) -> list[tuple[str, str]]:
@@ -131,6 +165,13 @@ def _build_checklist_items(
     for case in cases:
         for prompt in case.human_review_prompts:
             items.append((case.case_id, prompt))
+        if not case.human_review_prompts and _case_needs_review(case):
+            items.append(
+                (
+                    case.case_id,
+                    "Review incomplete/unknown grader outcomes and verify trial evidence.",
+                )
+            )
     if not items:
         items.append(
             (
@@ -145,15 +186,33 @@ def render_summary_markdown(
     report: EvalReport,
     traces: Sequence[EvalTraceRecord],
 ) -> str:
-    """渲染单次评估的 Markdown 摘要（元信息、KPI 表、逐案例统计与人工复核清单）。"""
+    """渲染单次评估的 Markdown 摘要（元信息、KPI 表、v2 评分/维度统计与人工复核清单）。"""
     meta = report.meta
     trace_stats = _trace_summary_by_case(traces)
+    needs_review_cases = sum(1 for case in report.cases if _case_needs_review(case))
+    has_v2_signals = (
+        report.track != "regression"
+        or report.mean_score is not None
+        or bool(report.domain_scores)
+        or report.grading_meta is not None
+        or report.ungraded_cases > 0
+        or report.unknown_grader_count > 0
+        or any(
+            _case_score(case) is not None
+            or bool(case.dimension_scores)
+            or case.gate_pass_rate is not None
+            or case.unknown_grader_count > 0
+            for case in report.cases
+        )
+    )
+
     lines: list[str] = [
         f"# Evaluation Summary: {meta.suite} ({meta.mode})",
         "",
         "## Run Metadata",
         "",
         f"- **suite**: `{meta.suite}` (versions: `{json.dumps(meta.suite_versions, ensure_ascii=False, sort_keys=True)}`)",
+        f"- **track**: `{report.track}`",
         f"- **mode**: `{meta.mode}`",
         f"- **requested_model**: `{meta.requested_model}`",
         f"- **variant**: `{meta.variant}`",
@@ -163,31 +222,91 @@ def render_summary_markdown(
         f"- **capture_content**: `{meta.capture_content}`",
         f"- **human_review**: `{report.human_review}`",
         f"- **trace_records**: `{len(traces)}`",
-        "",
-        "## Suite KPI",
-        "",
-        "| pass_rate | passed / failed / skipped (total) | error_count | cancelled_count | max_requests_count | tool_error_count |",
-        "| --- | --- | --- | --- | --- | --- |",
-        (
-            f"| {report.pass_rate:.1%} "
-            f"| {report.passed_cases} / {report.failed_cases} / {report.skipped_cases} ({report.total_cases}) "
-            f"| {report.error_count} "
-            f"| {report.cancelled_count} "
-            f"| {report.max_requests_count} "
-            f"| {report.tool_error_count} |"
-        ),
-        "",
-        "## Per-Case Results",
-        "",
-        (
-            "| case_id | suite | status | pass_rate | pass@1 | pass@k | pass^1 | pass^k "
-            "| elapsed_ms (med/min..max/spread) | ttft_ms (med/min..max/spread) "
-            "| input_tokens (med/min..max/spread) | output_tokens (med/min..max/spread) "
-            "| cached_tokens (med/min..max/spread) | cache_hit_rate (med/min..max/spread) "
-            "| peak_ctx_tokens (med/min..max/spread) | traces (tools) | failed_checks |"
-        ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
+    if report.mean_score is not None:
+        lines.append(f"- **mean_score**: `{report.mean_score:.3f}`")
+    if report.grading_meta is not None:
+        gm = report.grading_meta
+        lines.append(
+            f"- **grading_meta**: judge_model=`{gm.judge_model or '-'}`, "
+            f"pass_threshold=`{gm.pass_threshold:.2f}`, "
+            f"blinded=`{gm.blinded}`, deterministic_only=`{gm.deterministic_only}`"
+        )
+    if report.ungraded_cases > 0 or report.unknown_grader_count > 0:
+        lines.append(
+            f"- **grading_flags**: ungraded_cases=`{report.ungraded_cases}`, "
+            f"unknown_grader_count=`{report.unknown_grader_count}`, "
+            f"needs_human_review_cases=`{needs_review_cases}`"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Suite KPI",
+            "",
+            "| pass_rate | passed / failed / skipped (total) | error_count | cancelled_count | max_requests_count | tool_error_count |",
+            "| --- | --- | --- | --- | --- | --- |",
+            (
+                f"| {report.pass_rate:.1%} "
+                f"| {report.passed_cases} / {report.failed_cases} / {report.skipped_cases} ({report.total_cases}) "
+                f"| {report.error_count} "
+                f"| {report.cancelled_count} "
+                f"| {report.max_requests_count} "
+                f"| {report.tool_error_count} |"
+            ),
+        ]
+    )
+
+    if has_v2_signals:
+        mean_score_str = (
+            "-" if report.mean_score is None else f"{report.mean_score:.3f}"
+        )
+        lines.extend(
+            [
+                "",
+                "## Score & Grading Summary",
+                "",
+                "| track | mean_score | ungraded_cases | unknown_grader_count | needs_human_review_cases |",
+                "| --- | --- | --- | --- | --- |",
+                (
+                    f"| {md_cell(report.track)} "
+                    f"| {mean_score_str} "
+                    f"| {report.ungraded_cases} "
+                    f"| {report.unknown_grader_count} "
+                    f"| {needs_review_cases} |"
+                ),
+            ]
+        )
+
+    if report.domain_scores:
+        lines.extend(
+            [
+                "",
+                "## Domain Scores",
+                "",
+                "| domain | mean_score |",
+                "| --- | --- |",
+            ]
+        )
+        for dom, dom_score in sorted(report.domain_scores.items()):
+            lines.append(f"| {md_cell(dom)} | {dom_score:.3f} |")
+
+    lines.extend(
+        [
+            "",
+            "## Per-Case Results",
+            "",
+            (
+                "| case_id | suite | status | metric | pass_rate | score | hard_gates "
+                "| unknown | needs_review | dimensions | pass@1 | pass@k | pass^1 | pass^k "
+                "| elapsed_ms (med/min..max/spread) | ttft_ms (med/min..max/spread) "
+                "| input_tokens (med/min..max/spread) | output_tokens (med/min..max/spread) "
+                "| cached_tokens (med/min..max/spread) | cache_hit_rate (med/min..max/spread) "
+                "| peak_ctx_tokens (med/min..max/spread) | traces (tools) | failed_checks |"
+            ),
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
 
     for case in report.cases:
         p_at_1 = case.pass_at_k.get("1", 0.0)
@@ -196,11 +315,34 @@ def render_summary_markdown(
         p_pow_k = _lookup_k_metric(case.pass_pow_k, case.repeats)
         failed_text = ", ".join(case.failed_checks) if case.failed_checks else "-"
         trace_count, tool_count = trace_stats.get(case.case_id, (0, 0))
+        case_score = _case_score(case)
+        score_text = "-" if case_score is None else f"{case_score:.3f}"
+        metric_label = "pass@k" if case.reliability_metric == "pass_at_k" else "pass^k"
+        gate_label = _case_hard_gate_label(case)
+        unknown_label = (
+            f"{case.unknown_grader_count} ({case.unknown_rate:.0%})"
+            if case.unknown_grader_count > 0
+            else "0"
+        )
+        review_label = "YES" if _case_needs_review(case) else "-"
+        dims_label = (
+            ", ".join(
+                f"{dim}={val:.2f}" for dim, val in sorted(case.dimension_scores.items())
+            )
+            if case.dimension_scores
+            else "-"
+        )
         lines.append(
             f"| {md_cell(case.case_id)} "
             f"| {md_cell(case.suite)} "
             f"| {md_cell(case.status)} "
+            f"| {md_cell(metric_label)} "
             f"| {case.pass_rate:.1%} ({case.passed_count}/{case.repeats}) "
+            f"| {md_cell(score_text)} "
+            f"| {md_cell(gate_label)} "
+            f"| {md_cell(unknown_label)} "
+            f"| {md_cell(review_label)} "
+            f"| {md_cell(dims_label)} "
             f"| {p_at_1:.3f} "
             f"| {p_at_k:.3f} "
             f"| {p_pow_1:.3f} "
@@ -353,9 +495,51 @@ def _render_html_shell(title: str, payload: dict[str, object]) -> str:
     )
 
 
+def _load_optional_task_specs(input_dir: Path) -> dict[str, dict[str, object]]:
+    """从可选 task_specs.json 提取只读规格摘要（供离线报告盲评抽屉展示 Rubric）。"""
+    spec_path = input_dir / "task_specs.json"
+    if not spec_path.is_file():
+        return {}
+    try:
+        raw = json.loads(spec_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, list):
+        return {}
+    specs: dict[str, dict[str, object]] = {}
+    for item in raw:
+        try:
+            task = TaskSpec.model_validate_json(json.dumps(item))
+        except ValueError:
+            continue
+        specs[task.id] = {
+            "id": task.id,
+            "title": task.title,
+            "description": task.description,
+            "domain": task.domain,
+            "polarity": task.polarity,
+            "reference_answer": task.reference_answer,
+            "rubric_dimensions": [
+                {
+                    "name": dim.name,
+                    "description": dim.description,
+                    "role": dim.role,
+                    "scale": dim.scale,
+                    "criteria_pass": dim.criteria_pass,
+                    "criteria_partial": dim.criteria_partial,
+                    "criteria_fail": dim.criteria_fail,
+                }
+                for dim in task.rubric_dimensions
+            ],
+        }
+    return specs
+
+
 def render_report_html(
     report: EvalReport,
     traces: Sequence[EvalTraceRecord],
+    *,
+    task_specs: dict[str, dict[str, object]] | None = None,
 ) -> str:
     """渲染单次评估的零外部依赖单文件交互 HTML 报告。"""
     payload: dict[str, object] = {
@@ -364,6 +548,7 @@ def render_report_html(
         "traces": _traces_payload(traces),
         "checklist": _extract_case_prompts_from_report(report),
         "trace_digests": [_trace_digest(rec.trace) for rec in traces],
+        "task_specs": task_specs or {},
     }
     title = f"Eval Report - {report.meta.suite} ({report.meta.mode})"
     return _render_html_shell(title, payload)
@@ -402,18 +587,21 @@ def render_diff_html(
 
 
 def render_directory(input_dir: Path) -> tuple[Path, Path]:
-    """读取目录内的 report.json 与 eval_traces.jsonl 并生成 summary.md 与 report.html。"""
+    """读取目录内的 report.json、eval_traces.jsonl 及可选 task_specs.json 并生成 summary.md 与 report.html。"""
     resolved = input_dir.resolve()
     report, traces = load_report_directory(resolved)
+    task_specs = _load_optional_task_specs(resolved)
     summary_path = resolved / "summary.md"
     html_path = resolved / "report.html"
     atomic_write_text(summary_path, render_summary_markdown(report, traces))
-    atomic_write_text(html_path, render_report_html(report, traces))
+    atomic_write_text(
+        html_path, render_report_html(report, traces, task_specs=task_specs)
+    )
     return summary_path, html_path
 
 
 def promote_directory(source: Path, destination: Path) -> tuple[Path, ...]:
-    """将评估目录中的便携报告文件归档到空目标目录，并强制校验零 .sqlite3 文件。"""
+    """将评估目录中的便携报告与可选校准产物归档到空目标目录，并强制校验零 .sqlite3 文件。"""
     src_dir = source.resolve()
     dst_dir = destination.resolve()
     if not src_dir.is_dir():
@@ -444,6 +632,12 @@ def promote_directory(source: Path, destination: Path) -> tuple[Path, ...]:
         dst_file = dst_dir / filename
         shutil.copy2(src_file, dst_file)
         copied.append(dst_file)
+    for filename in OPTIONAL_PORTABLE_FILES:
+        src_file = src_dir / filename
+        if src_file.is_file():
+            dst_file = dst_dir / filename
+            shutil.copy2(src_file, dst_file)
+            copied.append(dst_file)
 
     sqlite_files = list(dst_dir.rglob("*.sqlite3*"))
     if sqlite_files:

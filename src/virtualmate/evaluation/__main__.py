@@ -1,4 +1,4 @@
-"""提供统一评估子系统的 CLI 入口（prepare、run、grade/regrade、verify-specs、compare、render、promote）。"""
+"""提供统一评估子系统的 CLI 入口（prepare、run、grade/regrade、verify-specs、compare、render、calibrate、export-draft、promote）。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from .calibration import calibrate_reviews
 from .compare import compare_reports
+from .draft_export import export_trace_draft
 from .grader import grade_directory
 from .graders import JudgeConfig
 from .prepare import load_tasks_from_path, prepare_suite
@@ -358,6 +360,83 @@ def _build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional note for decision.tsv.",
     )
+    compare_parser.add_argument(
+        "--pairwise-judge",
+        action="store_true",
+        help="Run blinded position-swapped A/B pairwise LLM judging on shared cases.",
+    )
+    compare_parser.add_argument(
+        "--judge-model",
+        type=str,
+        default=None,
+        help="Override LLM judge model name for --pairwise-judge.",
+    )
+    compare_parser.add_argument(
+        "--judge-base-url",
+        type=str,
+        default=None,
+        help="Override LLM judge base URL for --pairwise-judge (requires EVAL_JUDGE_API_KEY).",
+    )
+
+    calibrate_parser = subparsers.add_parser(
+        "calibrate",
+        help="Align human review JSON against automated report.json and emit calibration.json/calibration.md.",
+    )
+    calibrate_parser.add_argument(
+        "--input",
+        "--report-dir",
+        dest="input",
+        type=Path,
+        required=True,
+        help="Evaluation directory containing report.json.",
+    )
+    calibrate_parser.add_argument(
+        "--reviews",
+        type=Path,
+        required=True,
+        help="Path to exported HumanReviewFile JSON.",
+    )
+    calibrate_parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional output directory for calibration.json and calibration.md (defaults to --input).",
+    )
+
+    export_draft_parser = subparsers.add_parser(
+        "export-draft",
+        help="Export redacted TOML TaskSpec draft(s) from a local traces.sqlite3 database.",
+    )
+    export_draft_parser.add_argument(
+        "--trace-db",
+        type=Path,
+        required=True,
+        help="Path to local traces.sqlite3 database (opened read-only).",
+    )
+    export_draft_parser.add_argument(
+        "--run-id",
+        type=str,
+        default=None,
+        help="Specific run_id to export.",
+    )
+    export_draft_parser.add_argument(
+        "--status",
+        choices=("ok", "error", "cancelled"),
+        default=None,
+        help="Filter runs by trace status when --run-id is omitted.",
+    )
+    export_draft_parser.add_argument(
+        "--latest",
+        type=int,
+        default=1,
+        help="Number of latest matching runs to export (default: 1).",
+    )
+    export_draft_parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Target .toml file path or output directory.",
+    )
 
     promote_parser = subparsers.add_parser(
         "promote",
@@ -527,8 +606,14 @@ def _handle_render(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
 
 
 def _handle_compare(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
-    """执行 compare 子命令，输出成对对比报告并可选追加 decision.tsv。"""
+    """执行 compare 子命令，输出成对对比报告并可选运行盲评成对裁判与追加 decision.tsv。"""
     try:
+        judge_cfg: JudgeConfig | None = None
+        if args.pairwise_judge:
+            judge_cfg = JudgeConfig.from_env(
+                judge_model=args.judge_model,
+                judge_base_url=args.judge_base_url,
+            )
         diff = compare_reports(
             args.before,
             args.after,
@@ -538,14 +623,63 @@ def _handle_compare(parser: argparse.ArgumentParser, args: argparse.Namespace) -
             change=args.change,
             verdict=args.verdict,
             note=args.note,
+            pairwise_judge=args.pairwise_judge,
+            judge_config=judge_cfg,
         )
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))
+    pairwise_note = (
+        f", pairwise={len(diff.pairwise_results)}" if diff.pairwise_results else ""
+    )
     print(
         f"Diff: improved={diff.improved_count}, regressed={diff.regressed_count}, "
-        f"unchanged={diff.unchanged_count}, added={diff.added_count}, removed={diff.removed_count}",
+        f"unchanged={diff.unchanged_count}, added={diff.added_count}, removed={diff.removed_count}"
+        f"{pairwise_note}",
         flush=True,
     )
+    return 0
+
+
+def _handle_calibrate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """执行 calibrate 子命令，计算人机校准指标并输出 cp1252 安全的 ASCII 摘要。"""
+    try:
+        report = calibrate_reviews(args.input, args.reviews, args.output)
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+    agree_str = (
+        "n/a" if report.overall_agreement is None else f"{report.overall_agreement:.1%}"
+    )
+    kappa_str = "n/a" if report.overall_kappa is None else f"{report.overall_kappa:.3f}"
+    wkappa_str = (
+        "n/a"
+        if report.linear_weighted_kappa is None
+        else f"{report.linear_weighted_kappa:.3f}"
+    )
+    print(
+        f"Calibrated {report.sample_count} sample(s): "
+        f"agreement={agree_str}, kappa={kappa_str}, weighted_kappa={wkappa_str}, "
+        f"dangerous_fp={report.dangerous_fp_count}",
+        flush=True,
+    )
+    return 0
+
+
+def _handle_export_draft(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> int:
+    """执行 export-draft 子命令，从只读轨迹库导出脱敏 TaskSpec 草稿。"""
+    try:
+        written = export_trace_draft(
+            args.trace_db,
+            run_id=args.run_id,
+            status=args.status,
+            latest=args.latest,
+            output_path=args.output,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+    names = ", ".join(path.name for path in written)
+    print(f"Exported {len(written)} draft(s): {names}", flush=True)
     return 0
 
 
@@ -576,6 +710,10 @@ def main(argv: list[str] | None = None) -> int:
         return _handle_render(parser, args)
     if args.command == "compare":
         return _handle_compare(parser, args)
+    if args.command == "calibrate":
+        return _handle_calibrate(parser, args)
+    if args.command == "export-draft":
+        return _handle_export_draft(parser, args)
     if args.command == "promote":
         return _handle_promote(parser, args)
     parser.error(f"Unknown command: {args.command}")
