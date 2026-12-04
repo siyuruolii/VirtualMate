@@ -93,10 +93,12 @@ class ControlledFixtureServer:
         turns: Sequence[ScriptedTurn] = (),
         *,
         on_request: Callable[[int, dict[str, Any]], ScriptedTurn] | None = None,
+        on_hold_cancel_ack: Callable[[], None] | None = None,
     ) -> None:
-        """初始化预设轮次脚本或动态请求回调，绑定未启动的本机服务器状态。"""
+        """初始化预设轮次脚本或动态请求/取消屏障回调，绑定未启动的本机服务器状态。"""
         self._turns: list[ScriptedTurn] = list(turns)
         self._on_request = on_request
+        self._on_hold_cancel_ack = on_hold_cancel_ack
         self._requests: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._ready = threading.Event()
@@ -182,6 +184,8 @@ class ControlledFixtureServer:
                     return
                 if json.loads(ack_line.decode("utf-8")) != {"hold_cancel_ack": True}:
                     raise RuntimeError(f"Unexpected hold_cancel ack: {ack_line!r}")
+                if self._on_hold_cancel_ack is not None:
+                    self._on_hold_cancel_ack()
                 cancelled_line = await reader.readline()
                 if cancelled_line:
                     for tail in turn.cancelled_tail:

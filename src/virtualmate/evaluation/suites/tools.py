@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from functools import partial
 from typing import Any
 
@@ -1111,40 +1112,51 @@ def tools_explore_subagent(session: EvalSession) -> None:
 
     # Part B: Mid-subagent stop interruption + continue recovery
     prompt_b = "请派子代理统计工作区全部文档。"
-    turns_b = (
-        ScriptedTurn(
-            model="fixture",
-            tool_calls=(
-                ScriptedToolCall(
-                    tool_call_id="exp-stop-main",
-                    name="explore",
-                    arguments={"task": "统计工作区文档", "intent": "委派统计"},
+    hold_cancel_acked = threading.Event()
+
+    def on_request_b(_index: int, payload: dict[str, Any]) -> ScriptedTurn:
+        """按请求归属与消息长度确定性返回主/子代理及 continue 响应，避免并发取消错位。"""
+        instructions = str(payload.get("instructions", ""))
+        messages = payload.get("messages", [])
+        if "阿衡" in instructions:
+            if len(messages) == 1:
+                return ScriptedTurn(
+                    model="fixture",
+                    tool_calls=(
+                        ScriptedToolCall(
+                            tool_call_id="exp-stop-main",
+                            name="explore",
+                            arguments={"task": "统计工作区文档", "intent": "委派统计"},
+                        ),
+                    ),
+                )
+            return ScriptedTurn(
+                model="fixture",
+                text_deltas=("已中断探索并妥善恢复。",),
+            )
+        if len(messages) == 1:
+            return ScriptedTurn(
+                model="fixture",
+                tool_calls=(
+                    ScriptedToolCall(
+                        tool_call_id="exp-stop-find",
+                        name="find_files",
+                        arguments={
+                            "path": ".",
+                            "pattern": "*.md",
+                            "intent": "列举文档",
+                        },
+                    ),
                 ),
-            ),
-        ),
-        ScriptedTurn(
-            model="fixture",
-            tool_calls=(
-                ScriptedToolCall(
-                    tool_call_id="exp-stop-find",
-                    name="find_files",
-                    arguments={"path": ".", "pattern": "*.md", "intent": "列举文档"},
-                ),
-            ),
-        ),
-        ScriptedTurn(
+            )
+        return ScriptedTurn(
             model="fixture",
             hold_cancel=True,
             text_deltas=("正在整理文档...",),
-        ),
-        ScriptedTurn(
-            model="fixture",
-            text_deltas=("已中断探索并妥善恢复。",),
-        ),
-    )
+        )
 
     def stop_on_subagent_round2(update: dict[str, Any]) -> bool:
-        """等待子代理推进到第 2 轮进度预览后再触发停止，确保首轮子跨度已采样。"""
+        """等待子代理进入第 2 轮并完成 hold_cancel_ack 握手后再触发停止，杜绝无屏障竞态。"""
         event = update.get("event")
         if not isinstance(event, dict) or event.get("type") != "tool_execution_update":
             return False
@@ -1154,12 +1166,17 @@ def tools_explore_subagent(session: EvalSession) -> None:
         blocks = partial_result.get("content")
         if not isinstance(blocks, list):
             return False
-        return any(
+        if not any(
             isinstance(block, dict) and "第 2/6 轮" in str(block.get("text", ""))
             for block in blocks
-        )
+        ):
+            return False
+        return hold_cancel_acked.wait(timeout=10.0)
 
-    with ControlledFixtureServer(turns_b) as server_b:
+    with ControlledFixtureServer(
+        on_request=on_request_b,
+        on_hold_cancel_ack=hold_cancel_acked.set,
+    ) as server_b:
         session.use_fixture_server(server_b)
         role_b = session.role("阿衡")
         _, trace_cancel = session.send_and_stop(
