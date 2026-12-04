@@ -90,6 +90,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Resume an interrupted prepare stage in an existing directory.",
     )
     prepare_parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of concurrent prepare worker threads (default: 1).",
+    )
+    prepare_parser.add_argument(
         "--cases",
         type=str,
         default=None,
@@ -477,6 +483,7 @@ def _handle_prepare(parser: argparse.ArgumentParser, args: argparse.Namespace) -
             output=args.output,
             repeats=args.repeat,
             resume=args.resume,
+            workers=args.workers,
             case_ids=case_ids,
             tasks_file=args.tasks_file,
             subset=args.subset,

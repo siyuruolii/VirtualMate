@@ -1048,10 +1048,14 @@ class LongMemEvalAdapter:
         chunk_trigger_tokens: int = _DEFAULT_CHUNK_TRIGGER_TOKENS,
         expected_sha256: str | None = None,
     ) -> None:
-        """初始化可选提取模型（供测试注入）、分块压缩阈值与可选 SHA-256 校验值。"""
+        """初始化可选提取模型（供测试注入）、分块压缩阈值、可选 SHA-256 校验值与线程安全数据集缓存。"""
         self._extraction_model = extraction_model
         self._chunk_trigger_tokens = max(1, chunk_trigger_tokens)
         self._expected_sha256 = expected_sha256
+        self._records_lock = threading.Lock()
+        self._records_cache: dict[
+            tuple[Path, int, int], tuple[LongMemEvalRecord, ...]
+        ] = {}
 
     @property
     def name(self) -> str:
@@ -1130,6 +1134,24 @@ class LongMemEvalAdapter:
             expected_sha256=expected_sha,
         )
 
+    def _load_all_records(self, dataset_path: Path) -> tuple[LongMemEvalRecord, ...]:
+        """按路径与文件指纹线程安全地缓存并返回全量 LongMemEvalRecord 元组。"""
+        resolved_path = dataset_path.resolve()
+        stat = resolved_path.stat()
+        cache_key = (resolved_path, stat.st_mtime_ns, stat.st_size)
+        with self._records_lock:
+            cached = self._records_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            raw_items = json.loads(resolved_path.read_text(encoding="utf-8"))
+            if not isinstance(raw_items, list):
+                raise ValueError(
+                    f"LongMemEval dataset must be a JSON array: {resolved_path}"
+                )
+            parsed = tuple(LongMemEvalRecord.model_validate(item) for item in raw_items)
+            self._records_cache[cache_key] = parsed
+            return parsed
+
     def load_records(
         self,
         *,
@@ -1149,14 +1171,7 @@ class LongMemEvalAdapter:
             dataset_dir=dataset_dir,
             allow_download=allow_download,
         )
-        raw_items = json.loads(dataset_path.read_text(encoding="utf-8"))
-        if not isinstance(raw_items, list):
-            raise ValueError(
-                f"LongMemEval dataset must be a JSON array: {dataset_path}"
-            )
-        all_records = tuple(
-            LongMemEvalRecord.model_validate(item) for item in raw_items
-        )
+        all_records = self._load_all_records(dataset_path)
 
         if resolved_subset == "dev":
             selected = select_longmemeval_dev_records(all_records)

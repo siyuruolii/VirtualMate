@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -498,15 +499,18 @@ def prepare_suite(
     output: Path,
     repeats: int = 1,
     resume: bool = False,
+    workers: int = 1,
     case_ids: Sequence[str] | None = None,
     tasks_file: Path | None = None,
     subset: str | None = None,
     ingest_strategy: str | None = None,
     dataset_dir: Path | None = None,
 ) -> PrepareManifest:
-    """执行 Stage-1 快照预构建：生成零 WAL SQLite 快照、计算 SHA-256 并写入原子检查点与 manifest.json。"""
+    """执行 Stage-1 快照预构建：支持并发工作线程、生成零 WAL SQLite 快照并单写者提交检查点与 manifest.json。"""
     if repeats < 1:
         raise ValueError("--repeat must be >= 1.")
+    if workers < 1:
+        raise ValueError("--workers must be >= 1.")
 
     resolved_output = output.resolve()
     manifest_path = resolved_output / "manifest.json"
@@ -594,6 +598,12 @@ def prepare_suite(
                     candidate, expected_case_id=item_id, expected_repeat=repeat_idx
                 ):
                     snapshots_by_key[(item_id, repeat_idx)] = candidate
+        for item_id, _, _ in ordered_items:
+            for repeat_idx in range(1, repeats + 1):
+                if (item_id, repeat_idx) not in snapshots_by_key:
+                    remove_tree(
+                        _snapshot_work_dir(resolved_output, item_id, repeat_idx)
+                    )
     else:
         if resolved_output.exists() and any(resolved_output.iterdir()):
             raise ValueError(
@@ -625,45 +635,97 @@ def prepare_suite(
             + "\n",
         )
 
-    for item_id, item_suite, maybe_task in ordered_items:
-        for repeat_idx in range(1, repeats + 1):
-            key = (item_id, repeat_idx)
-            if key in snapshots_by_key:
-                continue
-            if benchmark_adapter is not None and maybe_task is not None:
-                snap = benchmark_adapter.prepare_snapshot(
-                    maybe_task,
-                    repeat_idx,
-                    output=resolved_output,
-                    ingest_strategy=ingest_strategy,
-                    dataset_dir=dataset_dir,
-                )
-            elif maybe_task is not None:
-                snap = _prepare_single_task_snapshot(
-                    maybe_task, repeat_idx, output=resolved_output
-                )
-            else:
-                snap = _prepare_legacy_case_snapshot(
-                    item_id, item_suite, repeat_idx, output=resolved_output
-                )
-            snapshots_by_key[key] = snap
-            atomic_write_text(
-                _snapshot_checkpoint_path(resolved_output, item_id, repeat_idx),
-                snap.model_dump_json(indent=2) + "\n",
+    pending: list[tuple[str, str, TaskSpec | None, int]] = [
+        (item_id, item_suite, maybe_task, repeat_idx)
+        for item_id, item_suite, maybe_task in ordered_items
+        for repeat_idx in range(1, repeats + 1)
+        if (item_id, repeat_idx) not in snapshots_by_key
+    ]
+
+    def _prepare_one(
+        item_id: str,
+        item_suite: str,
+        maybe_task: TaskSpec | None,
+        repeat_idx: int,
+    ) -> PreparedSnapshot:
+        """在当前线程内构建单条 (case_id, repeat_index) 隔离环境快照。"""
+        if benchmark_adapter is not None and maybe_task is not None:
+            return benchmark_adapter.prepare_snapshot(
+                maybe_task,
+                repeat_idx,
+                output=resolved_output,
+                ingest_strategy=ingest_strategy,
+                dataset_dir=dataset_dir,
             )
-            current_manifest = _build_manifest(
-                suite=resolved_suite,
-                track=track,
-                prepared_at=prepared_at,
-                git_sha=git_sha,
-                git_dirty=git_dirty,
-                repeats=repeats,
-                snapshots_by_key=snapshots_by_key,
-                ordered_keys=ordered_keys,
+        if maybe_task is not None:
+            return _prepare_single_task_snapshot(
+                maybe_task, repeat_idx, output=resolved_output
             )
-            atomic_write_text(
-                manifest_path, current_manifest.model_dump_json(indent=2) + "\n"
-            )
+        return _prepare_legacy_case_snapshot(
+            item_id, item_suite, repeat_idx, output=resolved_output
+        )
+
+    def _commit_snapshot(item_id: str, repeat_idx: int, snap: PreparedSnapshot) -> None:
+        """在主协调线程单写者提交快照检查点、更新 manifest.json 并输出 ASCII 进度。"""
+        snapshots_by_key[(item_id, repeat_idx)] = snap
+        atomic_write_text(
+            _snapshot_checkpoint_path(resolved_output, item_id, repeat_idx),
+            snap.model_dump_json(indent=2) + "\n",
+        )
+        current_manifest = _build_manifest(
+            suite=resolved_suite,
+            track=track,
+            prepared_at=prepared_at,
+            git_sha=git_sha,
+            git_dirty=git_dirty,
+            repeats=repeats,
+            snapshots_by_key=snapshots_by_key,
+            ordered_keys=ordered_keys,
+        )
+        atomic_write_text(
+            manifest_path, current_manifest.model_dump_json(indent=2) + "\n"
+        )
+        print(
+            f"[prepare] {len(snapshots_by_key)}/{len(ordered_keys)} "
+            f"{item_id} trial-{repeat_idx}: done",
+            flush=True,
+        )
+
+    if pending:
+        if workers == 1:
+            for item_id, item_suite, maybe_task, repeat_idx in pending:
+                snap = _prepare_one(item_id, item_suite, maybe_task, repeat_idx)
+                _commit_snapshot(item_id, repeat_idx, snap)
+        else:
+            executor = ThreadPoolExecutor(max_workers=workers)
+            futures: dict[Future[PreparedSnapshot], tuple[str, int]] = {}
+            shutdown_done = False
+            try:
+                futures = {
+                    executor.submit(
+                        _prepare_one, item_id, item_suite, maybe_task, repeat_idx
+                    ): (item_id, repeat_idx)
+                    for item_id, item_suite, maybe_task, repeat_idx in pending
+                }
+                for future in as_completed(futures):
+                    item_id, repeat_idx = futures[future]
+                    snap = future.result()
+                    _commit_snapshot(item_id, repeat_idx, snap)
+            except KeyboardInterrupt:
+                for fut in futures:
+                    fut.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+                shutdown_done = True
+                raise
+            except Exception:
+                for fut in futures:
+                    fut.cancel()
+                executor.shutdown(wait=True, cancel_futures=True)
+                shutdown_done = True
+                raise
+            finally:
+                if not shutdown_done:
+                    executor.shutdown(wait=True)
 
     final_manifest = _build_manifest(
         suite=resolved_suite,

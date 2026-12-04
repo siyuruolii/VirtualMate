@@ -445,6 +445,66 @@ class TestEvalV2LongMemEval(unittest.TestCase):
             self.assertIn("multi-session", graded.domain_scores)
             self.assertIn("single-session-user", graded.domain_scores)
 
+    def test_concurrent_prepare_workers_and_dataset_cache_reuse(self) -> None:
+        from virtualmate.evaluation import prepare_suite
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset_dir = root / "dataset"
+            dataset_dir.mkdir()
+            raw_items = _make_synthetic_dataset(total_per_category=1)[:4]
+            dataset_file = dataset_dir / "longmemeval_s_cleaned.json"
+            dataset_file.write_text(
+                json.dumps(raw_items, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            adapter = LongMemEvalAdapter(expected_sha256="")
+            parse_calls = 0
+            real_json_loads = json.loads
+
+            def tracked_loads(payload: str) -> object:
+                nonlocal parse_calls
+                parse_calls += 1
+                return real_json_loads(payload)
+
+            prep_dir = root / "prep-concurrent"
+            with (
+                patch(
+                    "virtualmate.evaluation.prepare.get_benchmark_adapter",
+                    return_value=adapter,
+                ),
+                patch(
+                    "virtualmate.evaluation.benchmarks.longmemeval.json.loads",
+                    side_effect=tracked_loads,
+                ),
+            ):
+                manifest = prepare_suite(
+                    suite="longmemeval",
+                    subset="full",
+                    ingest_strategy="history_seed",
+                    dataset_dir=dataset_dir,
+                    workers=3,
+                    output=prep_dir,
+                )
+
+            self.assertEqual(parse_calls, 1)
+            self.assertEqual(len(manifest.snapshots), 4)
+            self.assertEqual(
+                [s.case_id for s in manifest.snapshots],
+                [item["question_id"] for item in raw_items],
+            )
+            self.assertEqual(list((prep_dir / "snapshots").rglob("*-wal")), [])
+            self.assertEqual(list((prep_dir / "snapshots").rglob("*-shm")), [])
+            for snap in manifest.snapshots:
+                assert snap.business_db_path is not None
+                cloned = clone_prepared_snapshot(
+                    manifest,
+                    (snap.case_id, snap.repeat_index),
+                    root / f"clone-{snap.case_id}",
+                )
+                self.assertIsNotNone(cloned.business_db_path)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,7 +87,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 
 ### 子命令与常用参数
 
-- **`prepare`**：预构造隔离的 Stage-1 `PrepareManifest` 与单文件 SQLite 快照（`backup_sqlite_snapshot` 保证零 `-wal`/`-shm` 并记录 SHA-256），支持 `--suite`、`--output`、`--repeat`、`--resume`、`--cases`、`--tasks-file`、`--subset`、`--ingest-strategy`、`--dataset-dir`。
+- **`prepare`**：预构造隔离的 Stage-1 `PrepareManifest` 与单文件 SQLite 快照（`backup_sqlite_snapshot` 保证零 `-wal`/`-shm` 并记录 SHA-256），支持 `--suite`、`--output`、`--repeat`、`--workers`、`--resume`、`--cases`、`--tasks-file`、`--subset`、`--ingest-strategy`、`--dataset-dir`。
 - **`run`**：
   - `--suite {memory|role|tool-loop|context|tools|all|capability|longmemeval}`（默认 `all`），也可用 `--cases id1,id2` 或 `--tasks-file <path>` 指定任务。
   - `--mode {fixture|real}`（必填）：`fixture` 运行离线受控/替代模型回归；`real` 调用真实模型（需设置 `OPENAI_API_KEY`，可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`）。

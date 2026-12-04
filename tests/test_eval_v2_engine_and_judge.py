@@ -755,6 +755,88 @@ class EvalV2EngineAndJudgeTest(unittest.TestCase):
                     )
         self.assertGreaterEqual(closed_count, 1)
 
+    def test_prepare_concurrent_workers_and_resume_residual_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tasks_dir = root / "tasks"
+            tasks_dir.mkdir()
+            self._write_sample_toml(tasks_dir, task_id="task_a")
+            self._write_sample_toml(tasks_dir, task_id="task_b")
+            prep_dir = root / "prep-concurrent"
+
+            with self.assertRaises(ValueError):
+                prepare_suite(
+                    suite="capability",
+                    output=prep_dir,
+                    workers=0,
+                    tasks_file=tasks_dir,
+                )
+
+            manifest = prepare_suite(
+                suite="capability",
+                output=prep_dir,
+                repeats=2,
+                workers=4,
+                tasks_file=tasks_dir,
+            )
+            self.assertEqual(
+                [(s.case_id, s.repeat_index) for s in manifest.snapshots],
+                [("task_a", 1), ("task_a", 2), ("task_b", 1), ("task_b", 2)],
+            )
+            self.assertEqual(list((prep_dir / "snapshots").rglob("*-wal")), [])
+            self.assertEqual(list((prep_dir / "snapshots").rglob("*-shm")), [])
+
+            kept_before = {
+                (s.case_id, s.repeat_index): (s.prepared_at, s.business_db_sha256)
+                for s in manifest.snapshots
+                if not (s.case_id == "task_b" and s.repeat_index == 2)
+            }
+
+            # Simulate interrupted run: missing checkpoint + leftover partial staging file
+            ckpt_b2 = prep_dir / "state" / "snapshots" / "task_b__trial-2.json"
+            ckpt_b2.unlink()
+            stale_file = (
+                prep_dir / "snapshots" / "task_b" / "trial-2" / ".staging-stale.sqlite3"
+            )
+            stale_file.write_bytes(b"incomplete")
+
+            rc = cli_main(
+                [
+                    "prepare",
+                    "--suite",
+                    "capability",
+                    "--tasks-file",
+                    str(tasks_dir),
+                    "--repeat",
+                    "2",
+                    "--workers",
+                    "4",
+                    "--resume",
+                    "--output",
+                    str(prep_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(ckpt_b2.is_file())
+            self.assertFalse(stale_file.exists())
+
+            reloaded = prepare_suite(
+                suite="capability",
+                output=prep_dir,
+                repeats=2,
+                workers=4,
+                resume=True,
+                tasks_file=tasks_dir,
+            )
+            self.assertEqual(len(reloaded.snapshots), 4)
+            for snap in reloaded.snapshots:
+                key = (snap.case_id, snap.repeat_index)
+                if key in kept_before:
+                    self.assertEqual(
+                        (snap.prepared_at, snap.business_db_sha256),
+                        kept_before[key],
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
