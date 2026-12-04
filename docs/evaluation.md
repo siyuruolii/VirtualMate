@@ -119,7 +119,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 | --- | --- | --- |
 | 便携产物（可 `promote` 至 `docs/evaluations/results/`） | `report.json`、`eval_traces.jsonl`、`summary.md`、`report.html`（及可选 `eval_outcomes.jsonl`、`task_specs.json`、`calibration.json`、`calibration.md`） | 汇总指标、去重后的结构化 `RunTrace` 索引、Markdown 摘要、零 CDN 单文件交互盲评 HTML、脱敏结果快照与人机校准报告；仅这些文件允许晋升入版本库。 |
 | 对比与实验台账（本地 `.scratch/eval/`） | `diff.json`、`diff.md`、`diff.html`、`.scratch/eval/decision.tsv`、`human_reviews.json`、`*.toml` 草稿 | 成对对比结果、零外部依赖对照 HTML、调优决策台账、人工盲评导出与缺陷草稿。 |
-| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`prepare_manifest.json`、`state/trials/*.json`、`state/grades/*.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v7.sqlite3`、可选 `workspace/`） | 仅用于三阶段断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
+| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`manifest.json`、`state/trials/*.json`、`state/grades/*.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v7.sqlite3`、可选 `workspace/`） | 仅用于三阶段断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
 
 ## 现行评估套件与案例
 

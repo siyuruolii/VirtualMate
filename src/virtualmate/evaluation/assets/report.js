@@ -383,14 +383,15 @@
     return header;
   }
 
-  function addKpiCard(grid, label, value, sub) {
-    var card = el("div", "kpi-card");
+  function addKpiCard(grid, label, value, sub, extraClass) {
+    var card = el("div", extraClass ? "kpi-card " + extraClass : "kpi-card");
     card.appendChild(el("div", "kpi-label", label));
     card.appendChild(el("div", "kpi-value", value));
     if (sub) {
       card.appendChild(el("div", "kpi-sub", sub));
     }
     grid.appendChild(card);
+    return card;
   }
 
   function renderKpis() {
@@ -550,6 +551,7 @@
         " failed, " +
         report.skipped_cases +
         " skipped",
+      "blind-hide-auto",
     );
     addKpiCard(
       grid,
@@ -560,6 +562,7 @@
         " across " +
         activeCases.length +
         " cases",
+      "blind-hide-auto",
     );
     addKpiCard(
       grid,
@@ -2405,16 +2408,13 @@
         body.appendChild(el("h3", "", "Trials & Rounds"));
         c.trials.forEach(function (trial) {
           var tCard = el("div", "round-card");
-          tCard.appendChild(
-            el(
-              "div",
-              "mono",
-              "Trial #" +
-                trial.repeat_index +
-                " [" +
-                trial.status +
-                "]" +
-                " elapsed=" +
+          var trialTitle = el("div", "mono", "Trial #" + trial.repeat_index);
+          trialTitle.appendChild(
+            el("span", "blind-hide-auto", " [" + trial.status + "]"),
+          );
+          trialTitle.appendChild(
+            document.createTextNode(
+              " elapsed=" +
                 fmtNum(trial.elapsed_ms, 1) +
                 "ms" +
                 " rounds=" +
@@ -2432,6 +2432,7 @@
                 (trial.error ? " error=" + trial.error : ""),
             ),
           );
+          tCard.appendChild(trialTitle);
           var chkBadges = renderCheckBadges(trial.checks);
           if (chkBadges) {
             chkBadges.classList.add("blind-hide-auto");

@@ -419,6 +419,15 @@ class EvalV2ReportsCalibDraftTest(unittest.TestCase):
         self.assertIn("Export Reviews JSON", html)
         self.assertIn("Human Review Annotation", html)
         self.assertIn("localStorage", html)
+        self.assertIn('el("span", "blind-hide-auto", " [" + trial.status + "]")', html)
+        self.assertRegex(
+            html,
+            r'addKpiCard\(\s*grid,\s*"Pass Rate"[\s\S]*?"blind-hide-auto"',
+        )
+        self.assertRegex(
+            html,
+            r'addKpiCard\(\s*grid,\s*"pass@k / pass\^k"[\s\S]*?"blind-hide-auto"',
+        )
 
         scripts = re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
         self.assertEqual(len(scripts), 1)
