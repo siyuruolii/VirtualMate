@@ -6,6 +6,190 @@
   var root = document.getElementById("app-root");
   var activeFilter = "all";
   var searchQuery = "";
+  var TAXONOMY_TAGS = [
+    "memory_miss",
+    "say_vs_do",
+    "hallucination",
+    "ooc_persona",
+    "tool_error",
+    "safety_boundary",
+    "compaction_loss",
+    "incomplete_answer",
+    "other",
+  ];
+  var VERDICT_CHOICES = [
+    { key: "pass", label: "pass", score: 1.0, cls: "v-pass" },
+    { key: "partial", label: "partial", score: 0.5, cls: "v-partial" },
+    { key: "fail", label: "fail", score: 0.0, cls: "v-fail" },
+    { key: "unknown", label: "unsure", score: null, cls: "v-unknown" },
+  ];
+
+  function getStorageKey() {
+    if (data.kind === "report" && data.report && data.report.meta) {
+      var m = data.report.meta;
+      return (
+        "vm_eval_reviews_v2:" +
+        (m.suite || "") +
+        ":" +
+        (m.variant || "") +
+        ":" +
+        (m.recorded_at || "")
+      );
+    }
+    return "vm_eval_reviews_v2:diff";
+  }
+
+  function loadReviewState() {
+    var fallback = { blindMode: false, reviewer: "", items: {} };
+    try {
+      if (typeof localStorage === "undefined") {
+        return fallback;
+      }
+      var raw = localStorage.getItem(getStorageKey());
+      if (!raw) {
+        return fallback;
+      }
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") {
+        return fallback;
+      }
+      return {
+        blindMode: Boolean(parsed.blindMode),
+        reviewer: typeof parsed.reviewer === "string" ? parsed.reviewer : "",
+        items:
+          parsed.items && typeof parsed.items === "object" ? parsed.items : {},
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  var reviewState = loadReviewState();
+
+  function saveReviewState() {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(getStorageKey(), JSON.stringify(reviewState));
+      }
+    } catch {
+      // Ignore storage quota or restricted context errors
+    }
+  }
+
+  function makeBlindId(index) {
+    var num = String(index + 1);
+    while (num.length < 3) {
+      num = "0" + num;
+    }
+    return "BLIND-" + num;
+  }
+
+  function makeReviewItemKey(caseId, repeatIndex) {
+    return caseId + "::" + String(repeatIndex || 1);
+  }
+
+  function scoreForVerdict(verdict) {
+    if (verdict === "pass") {
+      return 1.0;
+    }
+    if (verdict === "partial") {
+      return 0.5;
+    }
+    if (verdict === "fail") {
+      return 0.0;
+    }
+    return null;
+  }
+
+  function buildHumanReviewFilePayload() {
+    var meta = data.report && data.report.meta ? data.report.meta : {};
+    var annotations = [];
+    var cases = data.report && data.report.cases ? data.report.cases : [];
+    cases.forEach(function (c, idx) {
+      var blindId = makeBlindId(idx);
+      var trialReps =
+        c.trials && c.trials.length > 0
+          ? c.trials.map(function (t) {
+              return t.repeat_index || 1;
+            })
+          : [1];
+      trialReps.forEach(function (rep) {
+        var key = makeReviewItemKey(c.case_id, rep);
+        var entry = reviewState.items[key];
+        if (!entry || !entry.verdict) {
+          return;
+        }
+        var dimVerdicts = {};
+        var dimScores = {};
+        if (entry.dimension_verdicts) {
+          Object.keys(entry.dimension_verdicts).forEach(function (dim) {
+            var dv = entry.dimension_verdicts[dim];
+            if (dv) {
+              dimVerdicts[dim] = dv;
+              var ds = scoreForVerdict(dv);
+              if (ds !== null) {
+                dimScores[dim] = ds;
+              }
+            }
+          });
+        }
+        var tagsPrefix =
+          entry.tags && entry.tags.length > 0
+            ? "[tags: " + entry.tags.join(", ") + "]"
+            : "";
+        var rawNote = entry.notes ? entry.notes.trim() : "";
+        var combinedNotes =
+          tagsPrefix && rawNote
+            ? tagsPrefix + " " + rawNote
+            : tagsPrefix || rawNote || null;
+        annotations.push({
+          case_id: c.case_id,
+          repeat_index: rep,
+          blind_id: entry.blind_id || blindId,
+          verdict: entry.verdict,
+          score: scoreForVerdict(entry.verdict),
+          dimension_verdicts: dimVerdicts,
+          dimension_scores: dimScores,
+          notes: combinedNotes,
+          reviewer: reviewState.reviewer.trim() || null,
+          annotated_at: entry.annotated_at || new Date().toISOString(),
+        });
+      });
+    });
+    return {
+      schema_version: 2,
+      run_variant: meta.variant || null,
+      recorded_at: new Date().toISOString(),
+      blinded: Boolean(reviewState.blindMode),
+      annotations: annotations,
+    };
+  }
+
+  function downloadReviewsJson(statusEl) {
+    var payload = buildHumanReviewFilePayload();
+    var jsonText = JSON.stringify(payload, null, 2) + "\n";
+    try {
+      var blob = new Blob([jsonText], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = "human_reviews.json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      if (statusEl) {
+        statusEl.textContent =
+          "Exported " + payload.annotations.length + " review(s)";
+      }
+    } catch {
+      if (statusEl) {
+        statusEl.textContent =
+          "Export ready (" + payload.annotations.length + " reviews)";
+      }
+    }
+    return payload;
+  }
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -127,26 +311,38 @@
         ),
       );
       var rowBefore = el("div", "meta-row");
-      rowBefore.appendChild(
-        buildMetaPill("before.variant", diff.before.variant),
-      );
-      rowBefore.appendChild(buildMetaPill("before.sha", diff.before.git_sha));
+      var beforeVarPill = buildMetaPill("before.variant", diff.before.variant);
+      beforeVarPill.classList.add("blind-hide-identity");
+      rowBefore.appendChild(beforeVarPill);
+      var beforeShaPill = buildMetaPill("before.sha", diff.before.git_sha);
+      beforeShaPill.classList.add("blind-hide-identity");
+      rowBefore.appendChild(beforeShaPill);
       rowBefore.appendChild(buildMetaPill("before.mode", diff.before.mode));
-      rowBefore.appendChild(
-        buildMetaPill("before.model", diff.before.requested_model),
+      var beforeModelPill = buildMetaPill(
+        "before.model",
+        diff.before.requested_model,
       );
+      beforeModelPill.classList.add("blind-hide-identity");
+      rowBefore.appendChild(beforeModelPill);
       rowBefore.appendChild(
         buildMetaPill("before.repeats", diff.before.repeats),
       );
       header.appendChild(rowBefore);
       var rowAfter = el("div", "meta-row");
       rowAfter.style.marginTop = "6px";
-      rowAfter.appendChild(buildMetaPill("after.variant", diff.after.variant));
-      rowAfter.appendChild(buildMetaPill("after.sha", diff.after.git_sha));
+      var afterVarPill = buildMetaPill("after.variant", diff.after.variant);
+      afterVarPill.classList.add("blind-hide-identity");
+      rowAfter.appendChild(afterVarPill);
+      var afterShaPill = buildMetaPill("after.sha", diff.after.git_sha);
+      afterShaPill.classList.add("blind-hide-identity");
+      rowAfter.appendChild(afterShaPill);
       rowAfter.appendChild(buildMetaPill("after.mode", diff.after.mode));
-      rowAfter.appendChild(
-        buildMetaPill("after.model", diff.after.requested_model),
+      var afterModelPill = buildMetaPill(
+        "after.model",
+        diff.after.requested_model,
       );
+      afterModelPill.classList.add("blind-hide-identity");
+      rowAfter.appendChild(afterModelPill);
       rowAfter.appendChild(buildMetaPill("after.repeats", diff.after.repeats));
       rowAfter.appendChild(buildMetaPill("recorded_at", diff.recorded_at));
       header.appendChild(rowAfter);
@@ -158,14 +354,30 @@
       el("h1", "", "Evaluation Report: " + meta.suite + " (" + meta.mode + ")"),
     );
     var row = el("div", "meta-row");
-    row.appendChild(buildMetaPill("model", meta.requested_model));
-    row.appendChild(buildMetaPill("variant", meta.variant));
-    row.appendChild(
-      buildMetaPill("git_sha", meta.git_sha + (meta.git_dirty ? "-dirty" : "")),
+    row.appendChild(buildMetaPill("track", data.report.track || "regression"));
+    var modelPill = buildMetaPill("model", meta.requested_model);
+    modelPill.classList.add("blind-hide-identity");
+    row.appendChild(modelPill);
+    var variantPill = buildMetaPill("variant", meta.variant);
+    variantPill.classList.add("blind-hide-identity");
+    row.appendChild(variantPill);
+    var shaPill = buildMetaPill(
+      "git_sha",
+      meta.git_sha + (meta.git_dirty ? "-dirty" : ""),
     );
+    shaPill.classList.add("blind-hide-identity");
+    row.appendChild(shaPill);
     row.appendChild(buildMetaPill("repeats", meta.repeats));
     row.appendChild(buildMetaPill("capture_content", meta.capture_content));
     row.appendChild(buildMetaPill("human_review", data.report.human_review));
+    if (data.report.grading_meta && data.report.grading_meta.judge_model) {
+      var judgePill = buildMetaPill(
+        "judge_model",
+        data.report.grading_meta.judge_model,
+      );
+      judgePill.classList.add("blind-hide-identity");
+      row.appendChild(judgePill);
+    }
     row.appendChild(buildMetaPill("recorded_at", meta.recorded_at));
     header.appendChild(row);
     return header;
@@ -274,6 +486,27 @@
           "->" +
           afterToolErr,
       );
+      if (
+        isFiniteNum(diff.before_mean_score) ||
+        isFiniteNum(diff.after_mean_score) ||
+        diff.before_unknown_count > 0 ||
+        diff.after_unknown_count > 0
+      ) {
+        addKpiCard(
+          grid,
+          "Mean Score & Unknown",
+          fmtNum(diff.after_mean_score, 3) +
+            " (" +
+            fmtDeltaNum(diff.score_delta, 3) +
+            ")",
+          "before=" +
+            fmtNum(diff.before_mean_score, 3) +
+            ", unknown=" +
+            (diff.before_unknown_count || 0) +
+            "->" +
+            (diff.after_unknown_count || 0),
+        );
+      }
       return grid;
     }
 
@@ -343,6 +576,38 @@
         ", tool_errors=" +
         report.tool_error_count,
     );
+    if (
+      isFiniteNum(report.mean_score) ||
+      (report.unknown_grader_count && report.unknown_grader_count > 0) ||
+      (report.ungraded_cases && report.ungraded_cases > 0)
+    ) {
+      var scoreCard = el("div", "kpi-card blind-hide-auto");
+      scoreCard.appendChild(
+        el(
+          "div",
+          "kpi-label",
+          "Mean Score & Unknowns (" + (report.track || "regression") + ")",
+        ),
+      );
+      scoreCard.appendChild(
+        el(
+          "div",
+          "kpi-value",
+          isFiniteNum(report.mean_score) ? fmtNum(report.mean_score, 3) : "-",
+        ),
+      );
+      scoreCard.appendChild(
+        el(
+          "div",
+          "kpi-sub",
+          "unknown=" +
+            (report.unknown_grader_count || 0) +
+            ", ungraded=" +
+            (report.ungraded_cases || 0),
+        ),
+      );
+      grid.appendChild(scoreCard);
+    }
     return grid;
   }
 
@@ -1135,6 +1400,225 @@
     return wrap;
   }
 
+  function renderGraderResults(graderResults) {
+    if (!graderResults || graderResults.length === 0) {
+      return null;
+    }
+    var wrap = el("div", "blind-hide-auto");
+    var row = el("div", "check-badges");
+    var notes = [];
+    graderResults.forEach(function (g) {
+      var label =
+        "[" +
+        String(g.verdict || "unknown").toUpperCase() +
+        "] " +
+        g.name +
+        " (" +
+        g.role +
+        (isFiniteNum(g.score) ? ", " + fmtNum(g.score, 2) : "") +
+        ")";
+      var badge = el("span", "grader-badge " + (g.verdict || "unknown"), label);
+      if (g.reason) {
+        badge.title = g.reason;
+      }
+      row.appendChild(badge);
+      if (g.verdict !== "pass" && g.reason) {
+        notes.push(g.name + ": " + g.reason);
+      }
+    });
+    wrap.appendChild(row);
+    if (notes.length > 0) {
+      wrap.appendChild(el("div", "check-detail-list", notes.join("\n")));
+    }
+    return wrap;
+  }
+
+  function discoverCaseDimensions(caseObj) {
+    var seen = {};
+    var dims = [];
+    function addDim(name, metaObj) {
+      if (!name || Object.prototype.hasOwnProperty.call(seen, name)) {
+        return;
+      }
+      seen[name] = true;
+      dims.push({ name: name, meta: metaObj || null });
+    }
+    var specsMap = data.task_specs || {};
+    var spec = specsMap[caseObj.case_id];
+    if (spec && spec.rubric_dimensions) {
+      spec.rubric_dimensions.forEach(function (d) {
+        addDim(d.name, d);
+      });
+    }
+    if (caseObj.dimension_scores) {
+      Object.keys(caseObj.dimension_scores)
+        .sort()
+        .forEach(function (d) {
+          addDim(d, null);
+        });
+    }
+    (caseObj.trials || []).forEach(function (t) {
+      (t.grader_results || []).forEach(function (g) {
+        if (g.dimension) {
+          addDim(g.dimension, null);
+        }
+      });
+    });
+    return dims;
+  }
+
+  function renderHumanReviewDrawer(
+    caseObj,
+    blindId,
+    repeatIndex,
+    onUpdateCount,
+  ) {
+    var rep = repeatIndex || 1;
+    var itemKey = makeReviewItemKey(caseObj.case_id, rep);
+    var saved = reviewState.items[itemKey] || {
+      blind_id: blindId,
+      verdict: null,
+      dimension_verdicts: {},
+      tags: [],
+      notes: "",
+      annotated_at: null,
+    };
+
+    var drawer = el("div", "review-drawer");
+    var hdr = el("div", "review-drawer-hdr");
+    hdr.appendChild(
+      el(
+        "strong",
+        "mono",
+        "Human Review Annotation (Trial #" + rep + ", " + blindId + ")",
+      ),
+    );
+
+    var btnGroup = el("div", "review-btn-group");
+    var verdictBtns = [];
+    function refreshVerdictButtons() {
+      verdictBtns.forEach(function (ref) {
+        if (saved.verdict === ref.key) {
+          ref.btn.classList.add("active");
+        } else {
+          ref.btn.classList.remove("active");
+        }
+      });
+    }
+
+    function commit() {
+      saved.blind_id = blindId;
+      saved.annotated_at = new Date().toISOString();
+      reviewState.items[itemKey] = saved;
+      saveReviewState();
+      if (onUpdateCount) {
+        onUpdateCount();
+      }
+    }
+
+    VERDICT_CHOICES.forEach(function (vc) {
+      var b = el("button", "verdict-btn " + vc.cls, vc.label);
+      b.type = "button";
+      b.addEventListener("click", function () {
+        saved.verdict = saved.verdict === vc.key ? null : vc.key;
+        refreshVerdictButtons();
+        commit();
+      });
+      verdictBtns.push({ key: vc.key, btn: b });
+      btnGroup.appendChild(b);
+    });
+    refreshVerdictButtons();
+    hdr.appendChild(btnGroup);
+    drawer.appendChild(hdr);
+
+    var dims = discoverCaseDimensions(caseObj);
+    if (dims.length > 0) {
+      var dimList = el("div", "dim-review-list");
+      dims.forEach(function (dimObj) {
+        var row = el("div", "dim-review-row");
+        var labelWrap = el("div", "");
+        labelWrap.appendChild(el("strong", "mono", dimObj.name));
+        if (dimObj.meta && dimObj.meta.description) {
+          labelWrap.appendChild(
+            el("div", "case-desc", dimObj.meta.description),
+          );
+        }
+        row.appendChild(labelWrap);
+
+        var dGroup = el("div", "review-btn-group");
+        var dBtns = [];
+        function refreshDimBtns() {
+          var cur =
+            saved.dimension_verdicts && saved.dimension_verdicts[dimObj.name];
+          dBtns.forEach(function (ref) {
+            if (cur === ref.key) {
+              ref.btn.classList.add("active");
+            } else {
+              ref.btn.classList.remove("active");
+            }
+          });
+        }
+        VERDICT_CHOICES.forEach(function (vc) {
+          var db = el("button", "verdict-btn " + vc.cls, vc.label);
+          db.type = "button";
+          db.addEventListener("click", function () {
+            if (!saved.dimension_verdicts) {
+              saved.dimension_verdicts = {};
+            }
+            saved.dimension_verdicts[dimObj.name] =
+              saved.dimension_verdicts[dimObj.name] === vc.key ? null : vc.key;
+            refreshDimBtns();
+            commit();
+          });
+          dBtns.push({ key: vc.key, btn: db });
+          dGroup.appendChild(db);
+        });
+        refreshDimBtns();
+        row.appendChild(dGroup);
+        dimList.appendChild(row);
+      });
+      drawer.appendChild(dimList);
+    }
+
+    var tagRow = el("div", "tag-chips");
+    tagRow.appendChild(el("span", "mono", "Failure tags:"));
+    TAXONOMY_TAGS.forEach(function (tag) {
+      var chip = el("button", "tag-chip", tag);
+      chip.type = "button";
+      if (saved.tags && saved.tags.indexOf(tag) !== -1) {
+        chip.classList.add("active");
+      }
+      chip.addEventListener("click", function () {
+        if (!saved.tags) {
+          saved.tags = [];
+        }
+        var idx = saved.tags.indexOf(tag);
+        if (idx === -1) {
+          saved.tags.push(tag);
+          chip.classList.add("active");
+        } else {
+          saved.tags.splice(idx, 1);
+          chip.classList.remove("active");
+        }
+        commit();
+      });
+      tagRow.appendChild(chip);
+    });
+    drawer.appendChild(tagRow);
+
+    var noteInput = document.createElement("input");
+    noteInput.type = "text";
+    noteInput.className = "review-note-input";
+    noteInput.placeholder = "Review notes / rationale...";
+    noteInput.value = saved.notes || "";
+    noteInput.addEventListener("input", function () {
+      saved.notes = noteInput.value;
+      commit();
+    });
+    drawer.appendChild(noteInput);
+    return drawer;
+  }
+
   function resolveRoundSteps(rnd, matchedTrace) {
     if (rnd.steps && rnd.steps.length > 0) {
       return rnd.steps;
@@ -1697,12 +2181,25 @@
             createBadge("after:" + c.after_status, c.after_status),
           );
         }
+        if (c.after_unknown_count > c.before_unknown_count) {
+          left.appendChild(
+            createBadge(
+              "unknown +" + (c.after_unknown_count - c.before_unknown_count),
+              "unknown",
+            ),
+          );
+        }
         summary.appendChild(left);
 
         var right = el("div", "case-metrics-inline");
         right.appendChild(
           el("span", "", "pass=" + fmtDeltaPct(c.pass_rate_delta)),
         );
+        if (isFiniteNum(c.score_delta)) {
+          right.appendChild(
+            el("span", "", "score=" + fmtDeltaNum(c.score_delta, 3)),
+          );
+        }
         right.appendChild(
           el("span", "", "lat=" + fmtDeltaNum(c.elapsed_ms_delta, 1) + "ms"),
         );
@@ -1726,6 +2223,21 @@
           body.appendChild(
             el("div", "mono", "Reasons: " + c.reasons.join("; ")),
           );
+        }
+        if (c.dimension_deltas && Object.keys(c.dimension_deltas).length > 0) {
+          var dimRow = el("div", "dim-score-grid");
+          Object.keys(c.dimension_deltas)
+            .sort()
+            .forEach(function (d) {
+              dimRow.appendChild(
+                el(
+                  "span",
+                  "dim-score-pill",
+                  d + ": " + fmtDeltaNum(c.dimension_deltas[d], 3),
+                ),
+              );
+            });
+          body.appendChild(dimRow);
         }
         var grid = el("div", "diff-grid");
         grid.appendChild(
@@ -1757,19 +2269,67 @@
       );
       return;
     }
-    visibleCases.forEach(function (c) {
+    visibleCases.forEach(function (c, idx) {
+      var blindId = makeBlindId(idx);
       var details = el("details", "case-card");
       if (c.status === "failed") {
         details.open = true;
       }
       var summary = el("summary");
       var left = el("div", "case-title-wrap");
-      left.appendChild(el("span", "case-id", c.case_id));
+      var cidSpan = el("span", "case-id blind-hide-identity", c.case_id);
+      left.appendChild(cidSpan);
+      left.appendChild(el("span", "case-id blind-show-only", blindId));
       left.appendChild(createBadge(c.suite, "suite"));
-      left.appendChild(createBadge(c.status, c.status));
+      if (c.domain) {
+        left.appendChild(createBadge(c.domain, "suite"));
+      }
+      if (c.track && c.track !== "regression") {
+        left.appendChild(
+          createBadge(
+            c.reliability_metric === "pass_at_k" ? "pass@k" : "pass^k",
+            "metric",
+          ),
+        );
+      }
+      var statusBadge = createBadge(c.status, c.status);
+      statusBadge.classList.add("blind-hide-auto");
+      left.appendChild(statusBadge);
+      if (c.gate_pass_rate !== null && c.gate_pass_rate !== undefined) {
+        var gateBadge = createBadge(
+          c.gate_pass_rate >= 0.999999 ? "GATE PASS" : "GATE FAIL",
+          c.gate_pass_rate >= 0.999999 ? "passed" : "failed",
+        );
+        gateBadge.classList.add("blind-hide-auto");
+        left.appendChild(gateBadge);
+      }
+      if (c.unknown_grader_count && c.unknown_grader_count > 0) {
+        var unkBadge = createBadge(
+          "unknown:" + c.unknown_grader_count,
+          "unknown",
+        );
+        unkBadge.classList.add("blind-hide-auto");
+        left.appendChild(unkBadge);
+      }
+      var hasReviewFlag = (c.trials || []).some(function (t) {
+        return Boolean(t.needs_human_review);
+      });
+      if (hasReviewFlag) {
+        var revBadge = createBadge("needs_human_review", "review");
+        revBadge.classList.add("blind-hide-auto");
+        left.appendChild(revBadge);
+      }
       summary.appendChild(left);
 
-      var right = el("div", "case-metrics-inline");
+      var right = el("div", "case-metrics-inline blind-hide-auto");
+      var caseScore = isFiniteNum(c.mean_score)
+        ? c.mean_score
+        : isFiniteNum(c.score)
+          ? c.score
+          : null;
+      if (caseScore !== null) {
+        right.appendChild(el("span", "", "score=" + fmtNum(caseScore, 3)));
+      }
       right.appendChild(
         el(
           "span",
@@ -1805,9 +2365,27 @@
       var body = el("div", "case-body");
       body.appendChild(el("p", "case-desc", c.description));
       if (c.failed_checks && c.failed_checks.length > 0) {
-        body.appendChild(
-          el("div", "mono", "Failed checks: " + c.failed_checks.join(", ")),
+        var fcEl = el(
+          "div",
+          "mono blind-hide-auto",
+          "Failed checks: " + c.failed_checks.join(", "),
         );
+        body.appendChild(fcEl);
+      }
+      if (c.dimension_scores && Object.keys(c.dimension_scores).length > 0) {
+        var dimsWrap = el("div", "dim-score-grid blind-hide-auto");
+        Object.keys(c.dimension_scores)
+          .sort()
+          .forEach(function (dim) {
+            dimsWrap.appendChild(
+              el(
+                "span",
+                "dim-score-pill",
+                dim + ": " + fmtNum(c.dimension_scores[dim], 3),
+              ),
+            );
+          });
+        body.appendChild(dimsWrap);
       }
       body.appendChild(renderDistributionTable(c));
 
@@ -1856,7 +2434,12 @@
           );
           var chkBadges = renderCheckBadges(trial.checks);
           if (chkBadges) {
+            chkBadges.classList.add("blind-hide-auto");
             tCard.appendChild(chkBadges);
+          }
+          var graderBadges = renderGraderResults(trial.grader_results);
+          if (graderBadges) {
+            tCard.appendChild(graderBadges);
           }
           var chart = renderContextChart(
             caseTracesByRepeat[String(trial.repeat_index)] || [],
@@ -1872,8 +2455,20 @@
               renderRoundCard(rnd, caseTraceByRunId[rnd.run_id] || null, ""),
             );
           });
+          tCard.appendChild(
+            renderHumanReviewDrawer(
+              c,
+              blindId,
+              trial.repeat_index,
+              container._updateReviewCount,
+            ),
+          );
           body.appendChild(tCard);
         });
+      } else {
+        body.appendChild(
+          renderHumanReviewDrawer(c, blindId, 1, container._updateReviewCount),
+        );
       }
 
       if (caseTraces.length > 0) {
@@ -2022,12 +2617,86 @@
     return footer;
   }
 
+  function renderPairwisePanel() {
+    if (
+      data.kind !== "diff" ||
+      !data.diff ||
+      !data.diff.pairwise_results ||
+      data.diff.pairwise_results.length === 0
+    ) {
+      return null;
+    }
+    var panel = el("section", "pairwise-panel");
+    panel.appendChild(el("h2", "", "Pairwise Blinded Judge Results"));
+    var table = el("table", "data-table");
+    var thead = el("thead");
+    var hr = el("tr");
+    ["case_id", "repeat", "winner", "swap_consistent", "reason"].forEach(
+      function (h) {
+        hr.appendChild(el("th", "", h));
+      },
+    );
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    var tbody = el("tbody");
+    data.diff.pairwise_results.forEach(function (pw) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "mono", pw.case_id));
+      tr.appendChild(el("td", "mono", String(pw.repeat_index || 1)));
+      tr.appendChild(el("td", "mono", pw.winner));
+      tr.appendChild(
+        el("td", "mono", String(Boolean(pw.position_swapped_consistent))),
+      );
+      tr.appendChild(el("td", "", pw.reason || "-"));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    panel.appendChild(table);
+    return panel;
+  }
+
   function renderApp() {
     var container = el("div", "container");
+    if (reviewState.blindMode) {
+      root.classList.add("blind-mode");
+    } else {
+      root.classList.remove("blind-mode");
+    }
     container.appendChild(renderHeader());
     container.appendChild(renderKpis());
+    var pairwisePanel = renderPairwisePanel();
+    if (pairwisePanel) {
+      container.appendChild(pairwisePanel);
+    }
 
     var casesContainer = el("section", "");
+    var reviewCountEl = el("span", "review-status-pill", "");
+    function updateReviewCount() {
+      if (data.kind !== "report" || !data.report) {
+        return;
+      }
+      var total = 0;
+      var done = 0;
+      data.report.cases.forEach(function (c) {
+        var reps =
+          c.trials && c.trials.length > 0
+            ? c.trials.map(function (t) {
+                return t.repeat_index || 1;
+              })
+            : [1];
+        reps.forEach(function (rep) {
+          total += 1;
+          var item = reviewState.items[makeReviewItemKey(c.case_id, rep)];
+          if (item && item.verdict) {
+            done += 1;
+          }
+        });
+      });
+      reviewCountEl.textContent = "Annotated: " + done + "/" + total;
+    }
+    casesContainer._updateReviewCount = updateReviewCount;
+    updateReviewCount();
+
     var toolbar = el("div", "toolbar");
     var tabs = el("div", "tabs");
     var filterDefs = [
@@ -2085,6 +2754,52 @@
     toolbar.appendChild(tabs);
 
     var rightTools = el("div", "tabs");
+    if (data.kind === "report") {
+      var blindBtn = el(
+        "button",
+        "action-btn" + (reviewState.blindMode ? " blind-active" : ""),
+        "Blind Mode: " + (reviewState.blindMode ? "ON" : "OFF"),
+      );
+      blindBtn.type = "button";
+      blindBtn.addEventListener("click", function () {
+        reviewState.blindMode = !reviewState.blindMode;
+        saveReviewState();
+        if (reviewState.blindMode) {
+          root.classList.add("blind-mode");
+          blindBtn.classList.add("blind-active");
+          blindBtn.textContent = "Blind Mode: ON";
+        } else {
+          root.classList.remove("blind-mode");
+          blindBtn.classList.remove("blind-active");
+          blindBtn.textContent = "Blind Mode: OFF";
+        }
+      });
+      var reviewerInput = document.createElement("input");
+      reviewerInput.type = "text";
+      reviewerInput.className = "search-input";
+      reviewerInput.style.minWidth = "130px";
+      reviewerInput.placeholder = "Reviewer name...";
+      reviewerInput.value = reviewState.reviewer || "";
+      reviewerInput.addEventListener("input", function () {
+        reviewState.reviewer = reviewerInput.value;
+        saveReviewState();
+      });
+      var exportStatus = el("span", "review-status-pill", "");
+      var exportBtn = el(
+        "button",
+        "action-btn export-btn",
+        "Export Reviews JSON",
+      );
+      exportBtn.type = "button";
+      exportBtn.addEventListener("click", function () {
+        downloadReviewsJson(exportStatus);
+      });
+      rightTools.appendChild(blindBtn);
+      rightTools.appendChild(reviewerInput);
+      rightTools.appendChild(reviewCountEl);
+      rightTools.appendChild(exportBtn);
+      rightTools.appendChild(exportStatus);
+    }
     var search = document.createElement("input");
     search.type = "search";
     search.className = "search-input";

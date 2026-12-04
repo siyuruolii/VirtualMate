@@ -30,6 +30,24 @@ from .assertions import (
 from .assertions import (
     assert_tool_sequence as assert_tool_sequence,
 )
+from .calibration import (
+    calibrate_reviews as calibrate_reviews,
+)
+from .calibration import (
+    render_calibration_markdown as render_calibration_markdown,
+)
+from .compare import (
+    build_diff_report as build_diff_report,
+)
+from .compare import (
+    compare_reports as compare_reports,
+)
+from .compare import (
+    judge_pairwise_blinded as judge_pairwise_blinded,
+)
+from .draft_export import (
+    export_trace_draft as export_trace_draft,
+)
 from .grader import (
     grade_directory as grade_directory,
 )
@@ -64,6 +82,12 @@ from .graders import (
     run_deterministic_grader as run_deterministic_grader,
 )
 from .models import (
+    CalibrationDisagreement as CalibrationDisagreement,
+)
+from .models import (
+    CalibrationReport as CalibrationReport,
+)
+from .models import (
     CaseDiff as CaseDiff,
 )
 from .models import (
@@ -80,6 +104,9 @@ from .models import (
 )
 from .models import (
     DiffReport as DiffReport,
+)
+from .models import (
+    DimensionCalibration as DimensionCalibration,
 )
 from .models import (
     DistributionStats as DistributionStats,
@@ -106,10 +133,19 @@ from .models import (
     GradingMeta as GradingMeta,
 )
 from .models import (
+    HumanAnnotationItem as HumanAnnotationItem,
+)
+from .models import (
+    HumanReviewFile as HumanReviewFile,
+)
+from .models import (
     HumanReviewStatus as HumanReviewStatus,
 )
 from .models import (
     OutcomeSnapshot as OutcomeSnapshot,
+)
+from .models import (
+    PairwiseComparisonResult as PairwiseComparisonResult,
 )
 from .models import (
     PreparedSnapshot as PreparedSnapshot,
@@ -140,6 +176,27 @@ from .prepare import (
 )
 from .prepare import (
     prepare_suite as prepare_suite,
+)
+from .render import (
+    OPTIONAL_PORTABLE_FILES as OPTIONAL_PORTABLE_FILES,
+)
+from .render import (
+    PORTABLE_REPORT_FILES as PORTABLE_REPORT_FILES,
+)
+from .render import (
+    promote_directory as promote_directory,
+)
+from .render import (
+    render_diff_html as render_diff_html,
+)
+from .render import (
+    render_directory as render_directory,
+)
+from .render import (
+    render_report_html as render_report_html,
+)
+from .render import (
+    render_summary_markdown as render_summary_markdown,
 )
 from .runner import (
     collect_git_info as collect_git_info,
