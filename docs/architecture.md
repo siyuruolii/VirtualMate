@@ -13,14 +13,14 @@ src/virtualmate/
 ├── application/
 │   ├── chat.py           # 协调持续角色聊天门面、活动运行锁、纯内存 Tier 1 热窗冻结快照、历史读取、审批裁决、停止/关闭钩子与增量通知
 │   ├── _approval.py      # _RunApprovalCoordinator：实现 ApprovalGate 窄协议的同步 Future 注册、等待与停止中断唤醒
-│   ├── _tool_assembly.py # 融合全局设置 × 角色能力 × 工作区优先级投影 RunPermissionPolicy 与规范序内置工具，并在 continue 恢复初始污点
+│   ├── _tool_assembly.py # 融合全局设置与工作区优先级投影 RunPermissionPolicy 与规范序内置工具，并在 continue 恢复初始污点
 │   ├── _timeline.py      # 统一会话时间线的活跃窗口投影（含 PersonaUpdatedEntry/MemoryUpdatedEntry 锚定分组）与恢复动作判定
 │   ├── _memory_adapters.py # 角色记忆与历史 FTS5 检索的 Agent 侧窄协议适配器及工具合并
 │   ├── _observers.py     # 主轨迹观察者与额外运行订阅者的隔离扇出中心
 │   ├── _turn_runner.py   # 单次聊天运行的事件消费（即时转发审批事件）、批原子持久化与轨迹终态收口
 │   ├── memories.py       # RoleMemoryLifecycle：记忆 CRUD、软归档/恢复、可控异步整理调度与零正文轨迹记录
 │   ├── settings.py       # SettingsLifecycle：应用级全局能力开关与默认工作区配置的读写编排
-│   └── roles.py          # 角色生命周期编排、能力配置持久化校验、运行中编辑/删除保护与头像清理
+│   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像清理
 ├── agent/
 │   ├── instructions.py   # RoleProfile 五层模块化系统指令装配、<persona_update> 与 <memory_update> 渲染
 │   ├── context/          # 纯函数上下文策略子包（零持久化依赖）
@@ -35,34 +35,35 @@ src/virtualmate/
 │   ├── loop.py           # 唯一 AgentEvent 生成点（含 ModelRetryEvent），编排模型、工具轮次、双保险循环熔断与轮前/轮间/超限治理（零 trace 依赖）
 │   ├── events.py         # 对应用层发布的 AgentEvent（含 ModelRetryEvent）
 │   ├── provider_events.py # Provider 交给 Agent 的助手流事件（含 12 类 ProviderErrorKind 与 AssistantRetryEvent）
-│   ├── tool.py           # 工具接口、ToolMetadata（含三态 idempotency 幂等性）、TransientToolError 与调用结果构造（含 error_type 元数据）
-│   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 幂等门控 TransientToolError 外层重试、执行、流式/终态脱敏、数据围栏与单调污点更新）
-│   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含 D11 核心硬底线、连续相同签名与连续失败次数熔断阈值）
-│   ├── tools/            # 13 枚内置工具（core/memory/workspace_read/workspace_write/web/host_command）与 _file_io/_env/_ssrf 辅助模块
+│   ├── tool.py           # 工具接口、ToolMetadata（含三态 idempotency 幂等性）、max_content_trust、tool_execution_scope / run_subagent_trace_scope 上下文作用域、TransientToolError 与调用结果构造（含 error_type 元数据）
+│   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 幂等门控 TransientToolError 外层重试、执行、流式/终态脱敏、动态可信度提升与围栏、单调污点更新）
+│   ├── subagent.py       # V1 同步只读子代理（explore）运行时编排：7 枚只读叶工具子集、双向污点、第 6 轮强制收尾、StopSignal 级联与嵌套子轨迹（SubagentRecorded）发射
+│   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含 D11 核心硬底线、explore 纵深暴露门禁、连续相同签名与连续失败次数熔断阈值）
+│   ├── tools/            # 14 枚内置工具（core 含 get_local_time 与只读子代理叶工具 explore / memory / workspace_read / workspace_write / web / host_command）与 _file_io/_env/_ssrf 辅助模块
 │   ├── memory/
 │   │   ├── context.py    # Tier 1 预算裁剪/溢出目录与 Tier 2 recalled_memories 渲染纯函数
 │   │   ├── store.py      # Agent 侧 MemoryStore/HistoryReader 窄协议与交互值模型
 │   │   ├── flush.py      # Pre-Compaction Flush 计划模型、执行器与 make_pre_compaction_memory_hook
 │   │   └── consolidation.py # 可取消、按分类分批的记忆整理执行器
 │   ├── trace/            # 运行轨迹与边界事实子包（零 sqlite3 依赖）
-│   │   ├── models.py     # RunTrace/TraceSpan/ContextBudget/SpanPayload、边界事实与 RunObserver/TraceSink 协议
-│   │   ├── _inference.py # 错误归因、停止原因推导与脱敏载荷构造纯函数
-│   │   └── observer.py   # TraceObserver 增量状态机
+│   │   ├── models.py     # RunTrace/TraceSpan/ContextBudget/SpanPayload、边界事实（含 SubagentRecorded）与 RunObserver/TraceSink 协议
+│   │   ├── _inference.py # 错误归因、停止原因推导（过滤 subagent_* 跨度）与脱敏载荷构造纯函数
+│   │   └── observer.py   # TraceObserver 增量状态机（含嵌套 subagent_chat/subagent_execute_tool 挂载、边界夹紧与 Token 一次汇总）
 │   └── _redaction.py     # 先脱敏后截断的纯函数（仅受控开启正文捕获时使用）
 ├── adapters/
 │   ├── provider.py       # 供应商无关的模型请求与流式接口
 │   ├── openai_chat.py    # OpenAI 请求、分段 httpx.Timeout、SDK 单层重试收口（max_retries=0）、12 类模型错误分类与 Retry-After 解析、user 层级摘要/Tier 2 召回注入
 │   ├── _provider_events.py # 适配器内部的解析事件
 │   └── provider_stream.py # 归并解析事件，执行首字输出前可取消等幅抖动指数退避重试，管理流交接和停止
-├── roles/                # 角色、角色卡与 RoleCapabilities 能力配置
-│   ├── role.py           # 角色字段模型、能力预设/分域权限校验与单对象文本/头像文件名校验
-│   ├── repository.py     # 角色 SQLite CRUD（含 capabilities JSON 列）与 RETURNING 级联删除
+├── roles/                # 角色与纯粹角色卡模型及持久化
+│   ├── role.py           # 角色字段模型与单对象文本/头像文件名校验
+│   ├── repository.py     # 角色 SQLite CRUD 与 RETURNING 级联删除
 │   └── avatars.py        # 本机头像 Base64 校验、原子写入、删除与孤儿清理
 ├── settings/             # 应用全局能力总开关与默认工作区配置（GlobalCapabilitySettings / AppSettings）
 ├── conversations/        # 对话、统一只增 ConversationEntry 判别联合（含 PersonaUpdatedEntry 与 MemoryUpdatedEntry）与双视图/FTS5 检索仓储
 ├── messages/             # 统一消息与内容块
 ├── role_memory/          # 记忆模型（category/keywords/pinned/expires_at/source_entry_id/superseded_by）、准入与整理护栏及仓储（含 _helpers/_search/_writes 内部拆分）
-├── storage/              # 业务库 virtualmate-v6.sqlite3（SCHEMA_VERSION = 6，含 app_settings 与 roles.capabilities）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
+├── storage/              # 业务库 virtualmate-v7.sqlite3（SCHEMA_VERSION = 7，含 app_settings 全局配置表与纯人设 roles 表）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
 ├── traces/               # 独立轨迹库 traces.sqlite3（WAL）建表、TraceStore、淘汰与导出 CLI
 └── evaluation/           # 统一评估引擎、会话驱动、确定性断言、assets/ 报告静态资源与 suites/{memory,role,tool-loop,context,tools} 评估套件
 ```
@@ -101,7 +102,7 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
    - 完成轮前 L1 历史工具结果裁剪后通过 `on_context` 发出 `ContextPrepared`（含 `message_ids`、`memory_ids`、双级记忆计数与 `newly_pruned_tool_result_ids`）；若产生新增裁剪，`Chat` 在模型请求发出前追加持久化 `ToolResultPrunedEntry`（详见 [ADR 0010](adr/0010-unified-conversation-entries.md)），并由 `Chat` 注入基于 `role_memory/` 与 `conversations/`（FTS5）的 `MemoryStore` / `HistoryReader` 适配器，经 `_turn_runner.py` 传入 `on_refresh_memories` 至 `run_turn`（由 `harness.py` 适配为 `ContextGovernor(on_refresh_instructions=...)`）进入 `run_agent_loop`。
 
 3. **Loop 多轮编排、三处治理检查点与弹性熔断（[loop.py](../src/virtualmate/agent/loop.py)）**：
-   - `run_agent_loop`（唯一 `AgentEvent` 生成点，零 `trace` 依赖）在发出 `AgentStartEvent` 后进入最多 8 轮的模型与工具循环。内置工具除工作区文件/命令工具外还提供 `save_memory`、`archive_memory`、`search_memories` 与 `search_history`（各自独立文件位于 `agent/tools/`），通过注入的 `MemoryStore` / `HistoryReader` 适配器调用 `role_memory/`、`storage/_fts.py` 与 `conversations/` 完成准入红线（拦截凭据/密钥并避免原样回显）、`ttl_days` 本地日期换算、`source_entry_id` 校验、语义近重去重更新与 `pinned` 保护，以及按 FTS5 召回已被摘要压缩折叠的 `conversation_entries` 原始消息。
+   - `run_agent_loop`（唯一 `AgentEvent` 生成点，零 `trace` 依赖）在发出 `AgentStartEvent` 后进入最多 8 轮的模型与工具循环。内置工具除工作区文件/命令工具外还提供 `save_memory`、`archive_memory`、`search_memories`、`search_history` 以及专职上下文隔离的同步只读子代理工具 `explore`（各自独立文件位于 `agent/tools/`）：当且仅当全局有效域开启了有效工作区只读或联网能力时，应用层与 `permission/evaluator.py` 自动向主对话暴露置于内置域末尾槽位的 `explore`，内部经 `agent/subagent.py` 派生剥离人设与记忆、仅限 7 枚内置只读叶工具与 `approval_gate=None` 的内存隔离循环（最多 6 轮、第 6 轮剥离工具强制收敛、输出 `<= 6000` 字符、支持 `StopSignal` 级联中断），绝不写入主 `conversation_entries`，并单调继承/回传污点（`trusted < workspace < external`、`external` 输出包裹 `<untrusted_content source="explore">`）；记忆工具通过注入的 `MemoryStore` / `HistoryReader` 适配器调用 `role_memory/`、`storage/_fts.py` 与 `conversations/` 完成准入红线（拦截凭据/密钥并避免原样回显）、`ttl_days` 本地日期换算、`source_entry_id` 校验、语义近重去重更新与 `pinned` 保护，以及按 FTS5 召回已被摘要压缩折叠的 `conversation_entries` 原始消息。
    - **模型侧错误分类与首字前重试**：[OpenAIChatModel](../src/virtualmate/adapters/openai_chat.py) 强制 `max_retries=0` 并将异常统一归类为 12 类 `ProviderErrorKind`（区分 `config_error`、`auth_error`、`content_safety`、`not_found`、`bad_request`、`context_overflow`、`rate_limit`、`server_error`、`timeout`、`network_error`、`empty_response` 与 `provider_error`），配置分段 `httpx.Timeout`（`connect<=15s`、`read` 默认 `90s`、`write=30s`、`pool=15s`）；[StreamingProvider](../src/virtualmate/adapters/provider_stream.py) 仅在**首字输出前**对可重试错误执行可受 `stop` 信号立即中断的等幅抖动指数退避重试（尊重钳位至 `30s` 的 `Retry-After`），并经 `AssistantRetryEvent` 由 `loop.py` 转发为 `ModelRetryEvent`，终态按受控 `(error_kind, status_code, retry_attempts)` 生成零正文泄露的中文可操作提示（详见[弹性架构设计](design/resilience.md)与[弹性设计决策](decisions-resilience.md)）。
    - **工具三态幂等重试与双保险循环熔断**：[tool.py](../src/virtualmate/agent/tool.py) 为工具定义三态 `ToolMetadata.idempotency`（`read_only` / `idempotent_write` / `non_idempotent`，默认 `non_idempotent`）与 `TransientToolError(side_effect_state=...)`；[tool_execution.py](../src/virtualmate/agent/tool_execution.py) 严格在 Stage 1 策略与 Stage 2 人工审批之后、Stage 3 执行外层按幂等性及副作用提交状态执行有界可取消退避重试（`read_only` 最多 2 次、`idempotent_write` 仅限 `"not_committed"`、`"non_idempotent"` 或 `"uncertain"` 永不自动重试）。每次工具调用终态后，`loop.py` 均通过 `RunSecurityState.record_tool_outcome` 更新连续失败计数（成功清零、`"interrupted"` 忽略），与既有**连续相同参数签名熔断**（[evaluator.py](../src/virtualmate/agent/permission/evaluator.py)：忽略 `intent`，第 3 次软警告、第 4 次熔断）形成双保险——当连续工具失败达到 `MAX_CONSECUTIVE_TOOL_FAILURES`（`4` 次）且未取消时，同样跳过同批剩余调用（填充 `veto_code="loop_guard"`、`loop_guard_triggered=True`），设置 `wrap_up_only=True` 并在下一轮剥离 `tools=()` 促使模型直接向用户总结说明。
    - `ContextGovernor` 在三处检查点协同治理：
@@ -111,8 +112,8 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
    - 摘要调用复用会话 `Model`（`tools=()`、`max_output_tokens=1500`），明确历史对话称呼与约定若冲突则以最新 `system` 角色设定为准，校验净收益门控并在落盘前二次拦截 `stop.is_set()` 取消。当发生压缩切分或非超限尾部截断降级时，`ContextGovernor` 仅保留锚定在 `kept[1:]` 内的 `inline_notices` 并通过 `on_refresh_instructions` 在当轮重建最新 `system`（取消或超限失败时保持原样不动）。协议发送时，`OpenAIChatModel` 保持 `system` 纯净，在命中 `UserMessage` 上严格按 `summary -> inline_notices（persona_update -> memory_update） -> recalled -> user_text` 注入；[适配器的流处理](../src/virtualmate/adapters/provider_stream.py)按[模型适配层的 Provider 接口](../src/virtualmate/adapters/provider.py)交付助手流。
 
 4. **外层观察者与轨迹持久化（`TraceObserver`）**：
-   - `Chat` 在运行外层创建 `TraceObserver`（实现 `RunObserver` 协议）及可选 `observer_factories` 额外订阅者，按实际发生顺序扇出 `ContextPrepared`、`MemoryFlushRecorded`、`CompactionRecorded`、每个 `AgentEvent`（含 `ModelRetryEvent`）以及带 `PersistenceKind`（`user_message`、`messages`、`tool_result_pruned`、`compaction`）的 `PersistenceRecorded` 边界事实。
-   - `TraceObserver` 在 `chat` 跨度 `attributes` 中记录模型重试与错误归因（`retry_count`、`last_retry_error_kind`、`provider_error_kind`、`http_status`），在 `execute_tool` 跨度 `attributes` 中记录正整数工具重试次数（`retry_count`），并记录 `memory_flush` 跨度（`saved_count`/`archived_count`/`deduplicated_count`/`rejected_count`/`skipped_count` 等受控整数，零记忆正文与零 `keywords`）与 `compaction` 跨度；对于桌面端或溢出触发的可控记忆整理，`RoleMemoryLifecycle` 与 `Chat.record_consolidation_trace` 写入 `trigger="consolidate"` 的 `RunTrace` 与 `memory_consolidation` 跨度，并通过 `ChatUpdate`（`memories_changed`、`consolidation`）通知界面。
+   - `Chat` 在运行外层创建 `TraceObserver`（实现 `RunObserver` 协议）及可选 `observer_factories` 额外订阅者，按实际发生顺序扇出 `ContextPrepared`、`MemoryFlushRecorded`、`CompactionRecorded`、`SubagentRecorded`、每个 `AgentEvent`（含 `ModelRetryEvent`）以及带 `PersistenceKind`（`user_message`、`messages`、`tool_result_pruned`、`compaction`）的 `PersistenceRecorded` 边界事实。
+   - `TraceObserver` 在 `chat` 跨度 `attributes` 中记录模型重试与错误归因（`retry_count`、`last_retry_error_kind`、`provider_error_kind`、`http_status`），在 `execute_tool` 跨度 `attributes` 中记录正整数工具重试次数（`retry_count`），在 `execute_tool:explore` 下挂载由 `SubagentRecorded` 递交的嵌套 `subagent_chat`（`context_budget=None`，不污染主对话 TTFT 与峰值上下文统计）与 `subagent_execute_tool` 跨度（子代理 Token 仅一次性计入父 `RunTrace` 总用量，局部异常不劫持父运行 `stop_reason`），并记录 `memory_flush` 跨度（`saved_count`/`archived_count`/`deduplicated_count`/`rejected_count`/`skipped_count` 等受控整数，零记忆正文与零 `keywords`）与 `compaction` 跨度；对于桌面端或溢出触发的可控记忆整理，`RoleMemoryLifecycle` 与 `Chat.record_consolidation_trace` 写入 `trigger="consolidate"` 的 `RunTrace` 与 `memory_consolidation` 跨度，并通过 `ChatUpdate`（`memories_changed`、`consolidation`）通知界面。
    - 默认 `capture_content=False` 下 `SpanPayload` 恒为 `None`，`attributes` 严守零记忆正文、零 `keywords` 原文、零检索词原文、零摘要正文与零路径原文契约。
 
 流式复现入口见[流式运行验收](evaluations/streaming-v1.md)。`evaluation/` 通过桌面协议子进程运行合成与真实模型用例，详见[评估指南](evaluation.md)。
@@ -125,11 +126,11 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 
 ### 独立 SQLite 轨迹库与生命周期（`virtualmate.traces`）
 
-- **独立 WAL 数据库**：运行轨迹落盘到 `<data_dir>/traces.sqlite3`（`TRACE_SCHEMA_VERSION = 1`，开启 `PRAGMA journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`、`busy_timeout = 5000`），与业务库 `virtualmate-v6.sqlite3` 物理隔离。`runs` 表支持 `'send'`、`'continue'`、`'retry'`、`'direct'` 与 `'consolidate'` 触发类型，`spans` 表保留通用 `parent_span_id` 与开放 `operation` 列，承接 `memory_flush`、`memory_consolidation`、`compaction`、`tool_approval` 等嵌套跨度。
+- **独立 WAL 数据库**：运行轨迹落盘到 `<data_dir>/traces.sqlite3`（`TRACE_SCHEMA_VERSION = 1`，开启 `PRAGMA journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`、`busy_timeout = 5000`），与业务库 `virtualmate-v7.sqlite3` 物理隔离。`runs` 表支持 `'send'`、`'continue'`、`'retry'`、`'direct'` 与 `'consolidate'` 触发类型，`spans` 表保留通用 `parent_span_id` 与开放 `operation` 列，承接 `memory_flush`、`memory_consolidation`、`compaction`、`tool_approval`、`subagent_chat` 与 `subagent_execute_tool` 等嵌套跨度。
 - **保留与淘汰策略**：`TraceStore.prune_expired(retention_days=90)` 仅清理超过 90 天的 `status = 'ok'` 运行记录（通过外键 `ON DELETE CASCADE` 级联删除对应 `spans`），`error` 与 `cancelled` 运行永久保留。桌面后端启动时尽力执行一次清理，之后由 `TraceStore.record()` 按单调时钟至多每 24 小时节流触发一次，不引入后台定时线程。
-- **角色删除隔离**：`roles.delete` 仅删除 `virtualmate-v6.sqlite3` 中的角色、会话记录（含 `conversation_entries` 全部消息、FTS5 索引与上下文事实）、记忆、维护统计与托管头像；`traces.sqlite3` 中的 `runs.role_id` 无跨库外键，不会被级联删除。
+- **角色删除隔离**：`roles.delete` 仅删除 `virtualmate-v7.sqlite3` 中的角色、会话记录（含 `conversation_entries` 全部消息、FTS5 索引与上下文事实）、记忆、维护统计与托管头像；`traces.sqlite3` 中的 `runs.role_id` 无跨库外键，不会被级联删除。
 - **故障降级**：`open_traces_best_effort` 在打开或校验 `traces.sqlite3` 失败（`sqlite3.Error`、`OSError`、`ValueError`）时降级返回 `(None, FailingTraceSink(...))`；`FailingTraceSink.record()` 抛出 `OSError`，`Chat.record()` 捕获 `(sqlite3.Error, OSError, ValueError)` 后通过 `ChatOutcome.warning` 向桌面端提示非致命警告，不阻断对话与业务数据提交。
-- **Windows WAL 关闭顺序**：[桌面后端入口](../src/virtualmate/desktop/__main__.py)严格按 `await chat.close()`（内部依次 `await` 已注册的 `memory_lifecycle.close` 等关闭钩子）→ `close_traces(trace_conn)`（在 `try` 块中尽力执行 `PRAGMA wal_checkpoint(TRUNCATE)`，再在 `finally` 中 `connection.close()`）→ 关闭业务库 `virtualmate-v6.sqlite3` 的顺序退出，避免 Windows 文件句柄残留。
+- **Windows WAL 关闭顺序**：[桌面后端入口](../src/virtualmate/desktop/__main__.py)严格按 `await chat.close()`（内部依次 `await` 已注册的 `memory_lifecycle.close` 等关闭钩子）→ `close_traces(trace_conn)`（在 `try` 块中尽力执行 `PRAGMA wal_checkpoint(TRUNCATE)`，再在 `finally` 中 `connection.close()`）→ 关闭业务库 `virtualmate-v7.sqlite3` 的顺序退出，避免 Windows 文件句柄残留。
 - **本机排查与导出**：`python -m virtualmate.traces` 提供 `inspect` 与 `export` 子命令（标准输出使用 `ensure_ascii=True`），`export.py` 提供 UTF-8 JSONL 流式导出与导入（`export_runs_jsonl`、`iter_runs_jsonl`、`import_runs_jsonl`）。
 
 ### 隐私契约与先脱敏后截断
@@ -142,11 +143,11 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 应用层通过公开接口调用 Agent、业务模块与 `TraceSink`。Agent 通过上下文接收业务数据，通过注入的模型接口执行。共用验证检查模型与数据库分离、包公开入口、依赖方向、`AgentEvent` 仅由 `agent/loop.py` 生成、内置工具每文件最多直接构造一次 `Tool(...)`、`src/virtualmate/` 全模块与函数 docstring 覆盖、Windows/Linux 双平台 `mypy --strict`、文档相对链接完整性以及前端 E2E/报告资产规范。规则位于 [pyproject.toml](../pyproject.toml)、[eslint.config.mjs](../eslint.config.mjs) 与 [scripts/verify.py](../scripts/verify.py)。
 
 `import-linter` 在既有架构契约基础上明确了以下轨迹与评估边界：
-- `virtualmate.agent` 禁止依赖 `virtualmate.traces`、`virtualmate.evaluation`、`sqlite3`、`openai`、各业务包与 `application`/`desktop`（仅通过 `ignore_imports` 为 `virtualmate.agent`、`compaction.*`、`harness`、`loop`、`memory.*`（含 `memory.consolidation`）、`tool` 与 `tools.*` 保留 `adapters.provider` 接口）。
+- `virtualmate.agent` 禁止依赖 `virtualmate.traces`、`virtualmate.evaluation`、`sqlite3`、`openai`、各业务包与 `application`/`desktop`（仅通过 `ignore_imports` 为 `virtualmate.agent`、`compaction.*`、`harness`、`loop`、`memory.*`（含 `memory.consolidation`）、`subagent`、`tool` 与 `tools.*` 保留 `adapters.provider` 接口）。
 - `virtualmate.agent.compaction` 禁止依赖 `virtualmate.agent.memory`（二者通过领域无关的 `BeforeCompactionHook` 解耦，由 `agent/harness.py` 装配）。
-- `virtualmate.agent.compaction`、`virtualmate.agent.context`、`virtualmate.agent.memory`、`virtualmate.agent.permission`、`virtualmate.agent.trace` 与 `virtualmate.agent._redaction` 均受 `virtualmate.agent` 保护边界约束（外部通过 `virtualmate.agent` 公开接口访问），禁止被 `adapters.provider` 与 `agent/provider_events.py` 导入，并纳入“领域模型独立于持久化”契约（禁止依赖 `virtualmate.traces*`、`settings.repository`、`roles.repository`、`conversations.repository`、`role_memory._*` 与 `sqlite3`）。
+- `virtualmate.agent.compaction`、`virtualmate.agent.context`、`virtualmate.agent.memory`、`virtualmate.agent.permission`、`virtualmate.agent.subagent`、`virtualmate.agent.trace` 与 `virtualmate.agent._redaction` 均受 `virtualmate.agent` 保护边界约束（外部通过 `virtualmate.agent` 公开接口访问），禁止被 `adapters.provider` 与 `agent/provider_events.py` 导入，并纳入“领域模型独立于持久化”契约（禁止依赖 `virtualmate.traces*`、`settings.repository`、`roles.repository`、`conversations.repository`、`role_memory._*` 与 `sqlite3`）。
 - 业务模块（`settings`、`roles`、`conversations`、`role_memory`、`messages`、`storage`）禁止依赖 `virtualmate.agent`、`virtualmate.traces` 与 `virtualmate.evaluation`；其中 `virtualmate.settings` 内部模块（`settings`、`repository`）仅允许由 `virtualmate.settings` 公开入口导出。
-- `virtualmate.traces` 内部模块（`schema`、`repository`、`export`）仅允许由 `virtualmate.traces` 导入；`virtualmate.traces` 禁止依赖 `application`、`desktop`、`adapters`（经 `virtualmate.agent`、`compaction.*`、`harness`、`loop`、`memory.*`、`tool` 与 `tools.*` 传递引用的 `adapters.provider` 除外）、各业务包、`evaluation`、`smoke` 与 `openai`。
+- `virtualmate.traces` 内部模块（`schema`、`repository`、`export`）仅允许由 `virtualmate.traces` 导入；`virtualmate.traces` 禁止依赖 `application`、`desktop`、`adapters`（经 `virtualmate.agent`、`compaction.*`、`harness`、`loop`、`memory.*`、`subagent`、`tool` 与 `tools.*` 传递引用的 `adapters.provider` 除外）、各业务包、`evaluation`、`smoke` 与 `openai`。
 
 Provider 接口、私有解析事件和流处理归 `adapters/`。Agent 依赖模型适配层的 Provider 契约，模型适配层交付 `agent/provider_events.py` 定义的助手流。桌面入口创建适配器并注入运行链路。
 

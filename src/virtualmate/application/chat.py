@@ -139,6 +139,7 @@ class Chat:
         trace_sink: TraceSink,
         emit: Callable[[ChatUpdate], None],
         *,
+        subagent_model: Model | None = None,
         tools: tuple[Tool, ...] = (),
         settings: AppSettings | None = None,
         project_root: Path | None = None,
@@ -149,7 +150,7 @@ class Chat:
         memory_snapshot_ttl_seconds: float = 300.0,
         clock: Callable[[], float] = monotonic,
     ) -> None:
-        """接收仓储、模型、可选全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
+        """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
             isinstance(memory_snapshot_ttl_seconds, bool)
             or not isinstance(memory_snapshot_ttl_seconds, (int, float))
@@ -161,6 +162,7 @@ class Chat:
         self.conversations = conversations
         self.memories = memories
         self.model = model
+        self._subagent_model = subagent_model
         self.tools = tools
         self.settings = settings
         self.project_root = project_root
@@ -178,6 +180,16 @@ class Chat:
         self._close_hooks: list[Callable[[], Awaitable[None]]] = []
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
+
+    @property
+    def subagent_model(self) -> Model:
+        """返回只读子代理使用的模型实例，未单独指定时默认复用当前主模型。"""
+        return self._subagent_model if self._subagent_model is not None else self.model
+
+    @subagent_model.setter
+    def subagent_model(self, value: Model | None) -> None:
+        """设置或清除独立只读子代理模型覆盖，传 None 时恢复复用主模型。"""
+        self._subagent_model = value
 
     def _build_extra_observers(
         self, run_id: str, role_id: str, trigger: RunTrigger
@@ -539,13 +551,15 @@ class Chat:
         if self.settings is not None:
             assembled = assemble_turn_tools(
                 global_settings=self.settings.get(),
-                role_capabilities=role.capabilities,
                 project_root=self.project_root,
                 memory_store=memory_store,
                 history_reader=history_reader,
                 history=history,
                 latest_user_text=latest_user_prompt,
                 extra_tools=self.tools,
+                subagent_model=self.subagent_model,
+                on_subagent=hub.on_subagent,
+                trace_capture=self.capture,
             )
             turn_tools = assembled.tools
             policy = assembled.policy

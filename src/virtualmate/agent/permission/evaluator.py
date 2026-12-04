@@ -10,6 +10,7 @@ from pydantic import JsonValue, ValidationError
 from .._redaction import scrub_text
 from ..tool import MAX_INTENT_CHARS as MAX_INTENT_CHARS
 from ..tool import CapabilityDomain, Tool, format_validation_error
+from ..tools.explore import EXPLORE_TOOL
 from .models import (
     Allow,
     ApprovalDetails,
@@ -58,6 +59,25 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "web_fetch": 0,
     "bash": 0,
 }
+_EXPLORE_DOMAIN_RANK = 6
+
+
+def is_explore_permitted(policy: RunPermissionPolicy) -> bool:
+    """判定运行策略是否启用了有效工作区只读或网页域，作为 explore 暴露的纵深门禁。"""
+    return (
+        "workspace_read" in policy.enabled_domains and policy.workspace_root is not None
+    ) or ("web" in policy.enabled_domains)
+
+
+def _tool_sort_rank(tool: Tool) -> tuple[int, int]:
+    """返回工具在规范域序中的 (域序, 域内序)；explore 固定位于全部内置域之后以稳固前缀缓存。"""
+    name = tool.definition.name
+    if name == EXPLORE_TOOL:
+        return (_EXPLORE_DOMAIN_RANK, 0)
+    return (
+        _DOMAIN_ORDER.get(tool.metadata.domain, 99),
+        _CANONICAL_TOOL_ORDER.get(name, 999),
+    )
 
 
 def extract_and_strip_intent(
@@ -274,6 +294,16 @@ def evaluate_decision(
             security,
         )
 
+    if tool_name == EXPLORE_TOOL and not is_explore_permitted(policy):
+        return (
+            Deny(
+                reason="当前未启用有效工作区只读或网页能力域，不允许调用 explore。",
+                error_type="denied",
+                code="domain_disabled",
+            ),
+            security,
+        )
+
     workspace_root = policy.workspace_root
     if tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS and workspace_root is None:
         return (
@@ -449,16 +479,19 @@ def filter_permitted_tools(
             continue
         if tool.metadata.domain not in policy.enabled_domains:
             continue
+        if name == EXPLORE_TOOL and not is_explore_permitted(policy):
+            continue
         if (
             tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
             and policy.workspace_root is None
         ):
             continue
         seen_names.add(name)
+        domain_rank, tool_rank = _tool_sort_rank(tool)
         sort_key = (
             0 if tool.metadata.always_on else 1,
-            _DOMAIN_ORDER.get(tool.metadata.domain, 99),
-            _CANONICAL_TOOL_ORDER.get(name, 999),
+            domain_rank,
+            tool_rank,
             index,
         )
         permitted.append((sort_key, tool))

@@ -120,26 +120,10 @@ async function enableHostCommandInSettings(page, { defaultWorkspaceDir } = {}) {
   await panel.waitFor({ state: "detached" });
 }
 
-async function createRole(
-  page,
-  { name, soul, preset, domains, workspaceDir } = {},
-) {
+async function createRole(page, { name, soul } = {}) {
   await page.getByRole("button", { name: "创建角色", exact: true }).click();
   await page.getByLabel("角色名称").fill(name);
   await page.getByLabel("灵魂设定").fill(soul);
-  if (preset) {
-    await page.getByLabel("能力预设").selectOption(preset);
-  }
-  if (domains) {
-    for (const [label, checked] of Object.entries(domains)) {
-      const box = page.getByLabel(label);
-      if (checked) await box.check();
-      else await box.uncheck();
-    }
-  }
-  if (workspaceDir !== undefined) {
-    await page.getByLabel("角色独立工作区目录（可选）").fill(workspaceDir);
-  }
   await page
     .getByRole("button", { name: "创建角色", exact: true })
     .last()
@@ -188,7 +172,6 @@ test(
         await createRole(page, {
           name: "小岚",
           soul: "温和务实",
-          preset: "developer",
         });
 
         await send(page, "尝试运行清理命令");
@@ -248,13 +231,11 @@ test(
         await enableHostCommandInSettings(page);
         await createRole(page, {
           name: "小岚",
-          soul: "开发搭档",
-          preset: "developer",
+          soul: "工作搭档",
         });
         await createRole(page, {
           name: "阿衡",
           soul: "安静陪伴",
-          preset: "companion",
         });
         const [roleA] = await call(page, "roles.list");
 
@@ -298,6 +279,15 @@ test(
             "search_history",
             "save_memory",
             "archive_memory",
+            "find_files",
+            "read",
+            "search_files",
+            "write",
+            "edit",
+            "delete_file",
+            "web_fetch",
+            "bash",
+            "explore",
           ],
         );
         b1.start();
@@ -341,7 +331,6 @@ test(
         await createRole(page, {
           name: "小岚",
           soul: "务实",
-          preset: "developer",
         });
         const [role] = await call(page, "roles.list");
 
@@ -388,14 +377,12 @@ test(
 );
 
 test(
-  "lock role edits while approval is pending and persist settings and role capabilities across restart",
+  "lock role edits while approval is pending and persist global settings across restart",
   { timeout: 60000 },
   () =>
     withDesktop(async ({ launch, close, model, dataDir }) => {
       const globalWs = path.join(dataDir, "global-ws");
-      const roleWs = path.join(dataDir, "role-ws");
       await mkdir(globalWs, { recursive: true });
-      await mkdir(roleWs, { recursive: true });
       const resolvedGlobalWs = await realpath(globalWs);
 
       let page = await launch();
@@ -403,17 +390,8 @@ test(
         defaultWorkspaceDir: globalWs,
       });
       await createRole(page, {
-        name: "开发角色",
+        name: "小岚",
         soul: "使用全局工作区",
-        preset: "developer",
-      });
-      await createRole(page, {
-        name: "定制角色",
-        soul: "使用独立工作区",
-        domains: {
-          "工作区只读（find_files / read / search_files）": true,
-        },
-        workspaceDir: roleWs,
       });
 
       await close();
@@ -437,16 +415,9 @@ test(
         .getByRole("button", { name: "返回", exact: true })
         .click();
 
-      // Verify custom role capabilities & workspace persisted
-      await selectRole(page, "定制角色");
-      await page.getByRole("button", { name: "角色卡", exact: true }).click();
-      const detail = page.locator('section[aria-label="角色卡"]');
-      await detail.getByText("自定义（custom）", { exact: false }).waitFor();
-      await detail.getByText(roleWs, { exact: false }).waitFor();
-
-      // Switch to developer role, enter pending approval, and verify role edit/delete locked
-      await selectRole(page, "开发角色");
-      const [devRole] = await call(page, "roles.list");
+      // Switch to role, enter pending approval, and verify role edit/delete locked
+      await selectRole(page, "小岚");
+      const [activeRole] = await call(page, "roles.list");
       await send(page, "检查全局工作区并锁定编辑");
       const cmd = echoCmd("global-ws-ok");
       const first = await model.accept();
@@ -466,12 +437,12 @@ test(
         .waitFor();
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
+      const detail = page.locator('section[aria-label="角色卡"]');
       await detail
         .getByRole("status")
-        .getByText(
-          "当前角色有待确认的工具审批，暂不可编辑权限、工作区或删除角色。",
-          { exact: true },
-        )
+        .getByText("当前角色有待确认的工具审批，暂不可编辑或删除角色。", {
+          exact: true,
+        })
         .waitFor();
       assert.equal(
         await detail
@@ -487,10 +458,9 @@ test(
       );
       await assert.rejects(
         call(page, "roles.update", {
-          role_id: devRole.id,
-          name: "开发角色改",
+          role_id: activeRole.id,
+          name: "小岚改",
           soul: "使用全局工作区",
-          capabilities: { preset: "companion" },
         }),
         /正在回复/,
       );

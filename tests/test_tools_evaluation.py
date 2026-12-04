@@ -45,9 +45,10 @@ class ToolsEvaluationTest(unittest.TestCase):
                     "tools-low-risk-discovery",
                     "tools-approval-and-taint-guardrails",
                     "tools-injection-and-continue-boundary",
+                    "tools-explore-subagent",
                 ],
             )
-            self.assertEqual(report.passed_cases, 3)
+            self.assertEqual(report.passed_cases, 4)
             self.assertEqual(report.failed_cases, 0)
             self.assertEqual(report.skipped_cases, 0)
             for case in report.cases:
@@ -68,8 +69,15 @@ class ToolsEvaluationTest(unittest.TestCase):
                 for span in record.trace.spans
                 if span.operation == "tool_approval"
             ]
-            self.assertEqual(len(approval_spans), 4)
+            self.assertEqual(len(approval_spans), 5)
             self.assertTrue(all(span.payload is None for span in approval_spans))
+            subagent_spans = [
+                span
+                for record in records
+                for span in record.trace.spans
+                if span.operation in ("subagent_chat", "subagent_execute_tool")
+            ]
+            self.assertTrue(subagent_spans)
             veto_codes = {
                 span.attributes.get("veto_code")
                 for record in records
@@ -116,7 +124,7 @@ class ToolsEvaluationTest(unittest.TestCase):
             )
             self.assertEqual(report.meta.suite_versions.get("tools"), "tools/v1")
             self.assertFalse(report.meta.capture_content)
-            self.assertEqual(report.passed_cases, 3)
+            self.assertEqual(report.passed_cases, 4)
             self.assertEqual(report.failed_cases, 0)
             for case in report.cases:
                 with self.subTest(case=case.case_id):

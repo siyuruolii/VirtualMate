@@ -111,6 +111,17 @@ from .permission import filter_permitted_tools as filter_permitted_tools
 from .permission import normalize_url as normalize_url
 from .provider_events import AssistantRetryEvent as AssistantRetryEvent
 from .provider_events import ProviderErrorKind as ProviderErrorKind
+from .subagent import SUBAGENT_ALLOWED_DOMAINS as SUBAGENT_ALLOWED_DOMAINS
+from .subagent import SUBAGENT_MAX_MODEL_REQUESTS as SUBAGENT_MAX_MODEL_REQUESTS
+from .subagent import SUBAGENT_MAX_OUTPUT_CHARS as SUBAGENT_MAX_OUTPUT_CHARS
+from .subagent import SUBAGENT_MAX_OUTPUT_TOKENS as SUBAGENT_MAX_OUTPUT_TOKENS
+from .subagent import SUBAGENT_READ_ONLY_TOOLS as SUBAGENT_READ_ONLY_TOOLS
+from .subagent import build_subagent_instructions as build_subagent_instructions
+from .subagent import build_subagent_policy as build_subagent_policy
+from .subagent import create_explore_tool as create_explore_tool
+from .subagent import filter_subagent_tools as filter_subagent_tools
+from .subagent import run_subagent as run_subagent
+from .subagent import should_expose_explore as should_expose_explore
 from .tool import CapabilityDomain as CapabilityDomain
 from .tool import ContentTrust as ContentTrust
 from .tool import RiskLevel as RiskLevel
@@ -122,9 +133,11 @@ from .tool import ToolIdempotency as ToolIdempotency
 from .tool import ToolMetadata as ToolMetadata
 from .tool import ToolSource as ToolSource
 from .tool import TransientToolError as TransientToolError
+from .tool import max_content_trust as max_content_trust
 from .tools import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
 from .tools import COMMAND_TOOL_NAME as COMMAND_TOOL_NAME
 from .tools import DELETE_FILE_TOOL as DELETE_FILE_TOOL
+from .tools import EXPLORE_TOOL as EXPLORE_TOOL
 from .tools import FIND_FILES_TOOL as FIND_FILES_TOOL
 from .tools import LOCAL_TIME_TOOL as LOCAL_TIME_TOOL
 from .tools import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
@@ -135,6 +148,7 @@ from .tools import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .tools import bash_tool as bash_tool
 from .tools import delete_file_tool as delete_file_tool
 from .tools import edit_tool as edit_tool
+from .tools import explore_tool as explore_tool
 from .tools import find_files_tool as find_files_tool
 from .tools import local_time_tool as local_time_tool
 from .tools import memory_tools as memory_tools
@@ -164,6 +178,7 @@ from .trace import RunTrigger as RunTrigger
 from .trace import SpanOperation as SpanOperation
 from .trace import SpanPayload as SpanPayload
 from .trace import StopReason as StopReason
+from .trace import SubagentRecorded as SubagentRecorded
 from .trace import TraceCaptureConfig as TraceCaptureConfig
 from .trace import TraceObserver as TraceObserver
 from .trace import TraceSink as TraceSink

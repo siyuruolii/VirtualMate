@@ -684,6 +684,9 @@ class MemoryToolsAndChatRuntimeTest(unittest.IsolatedAsyncioTestCase):
             def on_memory_consolidation(self, fact: object) -> None:
                 pass
 
+            def on_subagent(self, fact: object) -> None:
+                pass
+
             def on_event(self, event: object) -> None:
                 pass
 

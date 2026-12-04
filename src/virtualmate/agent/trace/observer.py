@@ -56,6 +56,7 @@ from .models import (
     RunTrigger,
     SpanFinishReason,
     StopReason,
+    SubagentRecorded,
     TraceCaptureConfig,
     TraceSpan,
     TraceStatus,
@@ -102,7 +103,7 @@ class _PendingApprovalSpan:
 
 @dataclass
 class _PendingToolSpan:
-    """跟踪进行中单次工具调用跨度的输入参数、进度计数与耗时。"""
+    """跟踪进行中单次工具调用跨度的输入参数、进度计数、子跨度边界与耗时。"""
 
     span_id: str
     sequence: int
@@ -113,6 +114,9 @@ class _PendingToolSpan:
     started_at: str
     started_perf: float
     progress_count: int = 0
+    min_child_started_at: str | None = None
+    max_child_ended_at: str | None = None
+    subagent_attributes: dict[str, JsonValue] | None = None
 
 
 class TraceObserver:
@@ -377,8 +381,27 @@ class TraceObserver:
             return
         self._pending_tool = None
 
+        started_at = pending.started_at
+        if (
+            pending.min_child_started_at is not None
+            and pending.min_child_started_at < started_at
+        ):
+            started_at = pending.min_child_started_at
+        self._expand_root_start(started_at)
+
         elapsed_ms = max(0.0, (perf_counter() - pending.started_perf) * 1000.0)
         ended_at = advance_utc_iso(pending.started_at, elapsed_ms)
+        if (
+            pending.max_child_ended_at is not None
+            and pending.max_child_ended_at > ended_at
+        ):
+            ended_at = pending.max_child_ended_at
+        if ended_at < started_at:
+            ended_at = started_at
+        span_delta = (
+            parse_utc_timestamp(ended_at) - parse_utc_timestamp(started_at)
+        ).total_seconds() * 1000.0
+        elapsed_ms = max(elapsed_ms, span_delta)
 
         self._tool_call_count += 1
         if is_error:
@@ -389,6 +412,8 @@ class TraceObserver:
             "progress_count": pending.progress_count,
             "result_chars": result_chars,
         }
+        if pending.subagent_attributes is not None:
+            tool_attributes.update(pending.subagent_attributes)
         if isinstance(details, Mapping):
             content_trust = details.get("content_trust")
             if content_trust in ("trusted", "workspace", "external"):
@@ -431,7 +456,7 @@ class TraceObserver:
                 status=status,
                 error_type=error_type,
                 round_number=pending.round_number,
-                started_at=pending.started_at,
+                started_at=started_at,
                 ended_at=ended_at,
                 elapsed_ms=elapsed_ms,
                 tool_name=pending.tool_name,
@@ -746,6 +771,113 @@ class TraceObserver:
                 payload=None,
             )
         )
+
+    def on_subagent(self, fact: SubagentRecorded) -> None:
+        """挂载只读子代理嵌套跨度、累加总 token 用量并维护父子跨度时间边界。"""
+        if fact.input_tokens is not None or fact.output_tokens is not None:
+            self._total_input_tokens += fact.input_tokens or 0
+            self._total_output_tokens += fact.output_tokens or 0
+            self._has_usage = True
+        if fact.cached_tokens is not None:
+            self._total_cached_tokens += fact.cached_tokens
+            self._has_cached_usage = True
+
+        pending = self._pending_tool
+        attached_to_tool = pending is not None and (
+            fact.parent_tool_call_id is None
+            or pending.tool_call_id == fact.parent_tool_call_id
+        )
+        parent_span_id = (
+            pending.span_id
+            if attached_to_tool and pending is not None
+            else self._root_span_id
+        )
+
+        if attached_to_tool and pending is not None:
+            subagent_attrs: dict[str, JsonValue] = {
+                "subagent_run_id": fact.run_id,
+                "subagent_status": fact.status,
+                "subagent_stop_reason": fact.stop_reason,
+                "subagent_round_count": fact.round_count,
+                "subagent_tool_call_count": fact.tool_call_count,
+                "subagent_tool_error_count": fact.tool_error_count,
+                "subagent_elapsed_ms": round(max(0.0, fact.elapsed_ms), 3),
+            }
+            if fact.model is not None:
+                subagent_attrs["subagent_model"] = fact.model
+            if fact.error_type is not None:
+                subagent_attrs["subagent_error_type"] = fact.error_type
+            if fact.input_tokens is not None:
+                subagent_attrs["subagent_input_tokens"] = fact.input_tokens
+            if fact.output_tokens is not None:
+                subagent_attrs["subagent_output_tokens"] = fact.output_tokens
+            if fact.cached_tokens is not None:
+                subagent_attrs["subagent_cached_tokens"] = fact.cached_tokens
+            pending.subagent_attributes = subagent_attrs
+        else:
+            self._expand_root_start(fact.started_at)
+
+        used_span_ids = {span.span_id for span in self._spans} | {self._root_span_id}
+        if pending is not None:
+            used_span_ids.add(pending.span_id)
+
+        anchor_started_at = (
+            pending.started_at
+            if attached_to_tool and pending is not None
+            else self._run_started_at
+        )
+        for child in sorted(fact.spans, key=lambda span: span.sequence):
+            if not attached_to_tool:
+                self._expand_root_start(child.started_at)
+                anchor_started_at = self._run_started_at
+            child_started_at = max(child.started_at, anchor_started_at)
+            child_ended_at = max(child.ended_at, child_started_at)
+            if child_started_at != child.started_at or child_ended_at != child.ended_at:
+                child_elapsed_ms = max(
+                    0.0,
+                    (
+                        parse_utc_timestamp(child_ended_at)
+                        - parse_utc_timestamp(child_started_at)
+                    ).total_seconds()
+                    * 1000.0,
+                )
+            else:
+                child_elapsed_ms = child.elapsed_ms
+
+            if attached_to_tool and pending is not None:
+                if (
+                    pending.min_child_started_at is None
+                    or child_started_at < pending.min_child_started_at
+                ):
+                    pending.min_child_started_at = child_started_at
+                if (
+                    pending.max_child_ended_at is None
+                    or child_ended_at > pending.max_child_ended_at
+                ):
+                    pending.max_child_ended_at = child_ended_at
+
+            child_span_id = (
+                child.span_id if child.span_id not in used_span_ids else _new_span_id()
+            )
+            used_span_ids.add(child_span_id)
+            child_payload = None if not self._capture.capture_content else child.payload
+            child_budget = (
+                None if child.operation == "subagent_chat" else child.context_budget
+            )
+            self._spans.append(
+                child.model_copy(
+                    update={
+                        "span_id": child_span_id,
+                        "parent_span_id": parent_span_id,
+                        "sequence": self._take_sequence(),
+                        "started_at": child_started_at,
+                        "ended_at": child_ended_at,
+                        "elapsed_ms": child_elapsed_ms,
+                        "context_budget": child_budget,
+                        "payload": child_payload,
+                    }
+                )
+            )
 
     def on_event(self, event: AgentEvent) -> None:
         """将标准 AgentEvent 流增量映射为有序跨度。"""

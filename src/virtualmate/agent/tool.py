@@ -1,5 +1,7 @@
 """定义 Agent 的工具接口、Schema 净化编译器、校验错误格式化与结果构造，不执行工具。"""
 
+from __future__ import annotations
+
 import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -7,7 +9,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -22,6 +24,9 @@ from virtualmate.messages import (
 
 from ._redaction import scrub_text
 
+if TYPE_CHECKING:
+    from .trace.models import SubagentRecorded, TraceCaptureConfig
+
 INTERRUPTED = "工具调用已中断。"
 MAX_INTENT_CHARS = 60
 _MAX_VALIDATION_ERRORS = 3
@@ -31,11 +36,25 @@ _CONTROL_CHAR_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]+")
 _RUN_TAINTED_VAR: ContextVar[bool] = ContextVar(
     "virtualmate_run_tainted", default=False
 )
+_CURRENT_TOOL_CALL_ID_VAR: ContextVar[str | None] = ContextVar(
+    "virtualmate_current_tool_call_id", default=None
+)
+_SUBAGENT_TRACE_CALLBACK_VAR: ContextVar[Callable[[SubagentRecorded], None] | None] = (
+    ContextVar("virtualmate_subagent_trace_callback", default=None)
+)
+_SUBAGENT_TRACE_CAPTURE_VAR: ContextVar[TraceCaptureConfig | None] = ContextVar(
+    "virtualmate_subagent_trace_capture", default=None
+)
 
 
 def is_run_tainted() -> bool:
     """返回当前工具执行上下文是否已处于单轮污点状态。"""
     return _RUN_TAINTED_VAR.get()
+
+
+def current_tool_call_id() -> str | None:
+    """返回当前工具执行上下文关联的 tool_call_id，不在工具执行期内则返回 None。"""
+    return _CURRENT_TOOL_CALL_ID_VAR.get()
 
 
 @contextmanager
@@ -48,6 +67,46 @@ def run_tainted_scope(tainted: bool) -> Iterator[None]:
         _RUN_TAINTED_VAR.reset(token)
 
 
+@contextmanager
+def tool_execution_scope(
+    tainted: bool, tool_call_id: str | None = None
+) -> Iterator[None]:
+    """在单次工具执行上下文内设置运行污点标记与当前 tool_call_id，并在退出时精准恢复。"""
+    taint_token = _RUN_TAINTED_VAR.set(tainted)
+    call_token = _CURRENT_TOOL_CALL_ID_VAR.set(tool_call_id)
+    try:
+        yield
+    finally:
+        _CURRENT_TOOL_CALL_ID_VAR.reset(call_token)
+        _RUN_TAINTED_VAR.reset(taint_token)
+
+
+def current_subagent_trace_callback() -> Callable[[SubagentRecorded], None] | None:
+    """返回当前运行作用域绑定的只读子代理轨迹回调。"""
+    return _SUBAGENT_TRACE_CALLBACK_VAR.get()
+
+
+def current_subagent_trace_capture() -> TraceCaptureConfig | None:
+    """返回当前运行作用域绑定的轨迹内容捕获配置。"""
+    return _SUBAGENT_TRACE_CAPTURE_VAR.get()
+
+
+@contextmanager
+def run_subagent_trace_scope(
+    callback: Callable[[SubagentRecorded], None] | None,
+    *,
+    capture: TraceCaptureConfig | None = None,
+) -> Iterator[None]:
+    """为当前运行作用域绑定子代理嵌套轨迹回调与可选内容捕获配置，退出时恢复原值。"""
+    cb_token = _SUBAGENT_TRACE_CALLBACK_VAR.set(callback)
+    cap_token = _SUBAGENT_TRACE_CAPTURE_VAR.set(capture)
+    try:
+        yield
+    finally:
+        _SUBAGENT_TRACE_CAPTURE_VAR.reset(cap_token)
+        _SUBAGENT_TRACE_CALLBACK_VAR.reset(cb_token)
+
+
 type ToolProgress = Callable[[tuple[TextContent, ...]], None]
 type CapabilityDomain = Literal[
     "core", "memory", "workspace_read", "workspace_write", "web", "host_command"
@@ -57,6 +116,17 @@ type ToolSource = Literal["builtin", "external"]
 type ContentTrust = Literal["trusted", "workspace", "external"]
 type ToolIdempotency = Literal["read_only", "idempotent_write", "non_idempotent"]
 type SideEffectState = Literal["not_committed", "uncertain"]
+
+_CONTENT_TRUST_RANK: dict[ContentTrust, int] = {
+    "trusted": 0,
+    "workspace": 1,
+    "external": 2,
+}
+
+
+def max_content_trust(a: ContentTrust, b: ContentTrust) -> ContentTrust:
+    """按 trusted < workspace < external 单调返回两者中更不可信的等级。"""
+    return a if _CONTENT_TRUST_RANK[a] >= _CONTENT_TRUST_RANK[b] else b
 
 
 @dataclass(frozen=True)

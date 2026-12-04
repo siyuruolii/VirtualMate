@@ -110,13 +110,10 @@ async function withDesktop(exercise, { workspace = false } = {}) {
   }
 }
 
-async function createRole(page, name, soul, { preset } = {}) {
+async function createRole(page, name, soul) {
   await page.getByRole("button", { name: "创建角色", exact: true }).click();
   await page.getByLabel("角色名称").fill(name);
   await page.getByLabel("灵魂设定").fill(soul);
-  if (preset) {
-    await page.getByLabel("能力预设").selectOption(preset);
-  }
   await page
     .getByRole("button", { name: "创建角色", exact: true })
     .last()
@@ -180,6 +177,8 @@ test(
           "search_history",
           "save_memory",
           "archive_memory",
+          "web_fetch",
+          "explore",
         ],
       );
       first.start();
@@ -245,7 +244,7 @@ test(
           .click();
         await settingsSection.waitFor({ state: "detached" });
 
-        await createRole(page, "小岚", "简短回答", { preset: "developer" });
+        await createRole(page, "小岚", "简短回答");
         await send(page, "运行工作区命令");
         const first = await model.accept();
         const bash = first.request.tools.find((tool) => tool.name === "bash");
@@ -455,7 +454,7 @@ test(
       failedSave.text("会保存失败");
       await page.locator("[data-streaming]").getByText("会保存失败").waitFor();
       const database = new DatabaseSync(
-        path.join(dataDir, "virtualmate-v6.sqlite3"),
+        path.join(dataDir, "virtualmate-v7.sqlite3"),
       );
       try {
         database.exec("BEGIN IMMEDIATE");

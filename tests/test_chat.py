@@ -780,6 +780,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             def on_memory_consolidation(self, fact: object) -> None:
                 recorded.append(("memory_consolidation", fact))
 
+            def on_subagent(self, fact: object) -> None:
+                recorded.append(("subagent", fact))
+
             def on_event(self, event: AgentEvent) -> None:
                 recorded.append(("event", event.type))
 
@@ -798,6 +801,9 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
             def on_memory_consolidation(self, fact: object) -> None:
                 raise RuntimeError("memory consolidation observer crash")
+
+            def on_subagent(self, fact: object) -> None:
+                raise RuntimeError("subagent observer crash")
 
             def on_event(self, event: AgentEvent) -> None:
                 raise RuntimeError("event observer crash")

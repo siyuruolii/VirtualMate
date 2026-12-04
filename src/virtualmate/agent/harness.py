@@ -47,7 +47,13 @@ from .permission import (
     extract_user_urls,
     filter_permitted_tools,
 )
-from .tool import INTERRUPTED, Tool, failed_tool_result, with_intent_schema
+from .tool import (
+    INTERRUPTED,
+    Tool,
+    failed_tool_result,
+    run_subagent_trace_scope,
+    with_intent_schema,
+)
 from .trace import (
     CompactionRecorded,
     ContextBudget,
@@ -585,45 +591,46 @@ async def run_observed_turn(
         capture=capture,
     )
     terminal: AgentEndEvent | None = None
-    async with aclosing(
-        run_turn(
-            role,
-            messages,
-            model=model,
-            memories=memories,
-            overflow_memories=overflow_memories,
-            recalled_memories=recalled_memories,
-            inline_notices=inline_notices,
-            active_memory_total=active_memory_total,
-            expired_note_count=expired_note_count,
-            memory_store=memory_store,
-            today_local=today_local,
-            consolidate_overflow_threshold=consolidate_overflow_threshold,
-            entry_ids_by_message_id=entry_ids_by_message_id,
-            stop=stop,
-            run_id=resolved_run_id,
-            tools=tools,
-            policy=policy,
-            approval_gate=approval_gate,
-            initial_tainted=initial_tainted,
-            already_pruned_ids=already_pruned_ids,
-            pruning_policy=pruning_policy,
-            compaction_policy=compaction_policy,
-            allow_usage_anchor=allow_usage_anchor,
-            initial_compaction=initial_compaction,
-            on_context=observer.on_context,
-            on_compaction=observer.on_compaction,
-            on_memory_flush=observer.on_memory_flush,
-            on_context_budget_updated=observer.rebase_context_budget,
-            on_refresh_memories=on_refresh_memories,
-        )
-    ) as events:
-        async for event in events:
-            observer.on_event(event)
-            if on_event is not None:
-                on_event(event)
-            if isinstance(event, AgentEndEvent):
-                terminal = event
+    with run_subagent_trace_scope(observer.on_subagent, capture=capture):
+        async with aclosing(
+            run_turn(
+                role,
+                messages,
+                model=model,
+                memories=memories,
+                overflow_memories=overflow_memories,
+                recalled_memories=recalled_memories,
+                inline_notices=inline_notices,
+                active_memory_total=active_memory_total,
+                expired_note_count=expired_note_count,
+                memory_store=memory_store,
+                today_local=today_local,
+                consolidate_overflow_threshold=consolidate_overflow_threshold,
+                entry_ids_by_message_id=entry_ids_by_message_id,
+                stop=stop,
+                run_id=resolved_run_id,
+                tools=tools,
+                policy=policy,
+                approval_gate=approval_gate,
+                initial_tainted=initial_tainted,
+                already_pruned_ids=already_pruned_ids,
+                pruning_policy=pruning_policy,
+                compaction_policy=compaction_policy,
+                allow_usage_anchor=allow_usage_anchor,
+                initial_compaction=initial_compaction,
+                on_context=observer.on_context,
+                on_compaction=observer.on_compaction,
+                on_memory_flush=observer.on_memory_flush,
+                on_context_budget_updated=observer.rebase_context_budget,
+                on_refresh_memories=on_refresh_memories,
+            )
+        ) as events:
+            async for event in events:
+                observer.on_event(event)
+                if on_event is not None:
+                    on_event(event)
+                if isinstance(event, AgentEndEvent):
+                    terminal = event
 
     status: RunStatus = terminal.status if terminal is not None else "error"
     return observer.finalize(status)

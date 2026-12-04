@@ -9,6 +9,8 @@ from .bash import bash_tool as bash_tool
 from .delete_file import DELETE_FILE_TOOL as DELETE_FILE_TOOL
 from .delete_file import delete_file_tool as delete_file_tool
 from .edit import edit_tool as edit_tool
+from .explore import EXPLORE_TOOL as EXPLORE_TOOL
+from .explore import explore_tool as explore_tool
 from .find_files import FIND_FILES_TOOL as FIND_FILES_TOOL
 from .find_files import find_files_tool as find_files_tool
 from .history_search import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL

@@ -199,7 +199,7 @@ async def serve(
         model_name, context_window_tokens=context_window_tokens
     )
     project_override = _project_root_override(project_root)
-    with closing(connect(data_dir / "virtualmate-v6.sqlite3")) as connection:
+    with closing(connect(data_dir / "virtualmate-v7.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):
@@ -277,11 +277,6 @@ async def serve(
                             relationship=role.relationship,
                             example_dialogue=role.example_dialogue,
                             avatar_base64=role.avatar_base64,
-                            capabilities=(
-                                role.capabilities.to_domain()
-                                if role.capabilities is not None
-                                else None
-                            ),
                         )
                     case "roles.update":
                         role_update = UpdateRole.model_validate(request.params)
@@ -308,11 +303,6 @@ async def serve(
                             example_dialogue=role_update.example_dialogue,
                             avatar_action=avatar_action,
                             avatar_base64=avatar_base64,
-                            capabilities=(
-                                role_update.capabilities.to_domain()
-                                if role_update.capabilities is not None
-                                else None
-                            ),
                         )
                     case "roles.delete":
                         role_lifecycle.delete(

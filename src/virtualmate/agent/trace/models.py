@@ -40,6 +40,8 @@ type SpanOperation = Literal[
     "chat",
     "tool_approval",
     "execute_tool",
+    "subagent_chat",
+    "subagent_execute_tool",
     "persistence",
 ]
 type RunTrigger = Literal["send", "continue", "retry", "direct", "consolidate"]
@@ -459,8 +461,31 @@ class MemoryConsolidationRecorded:
     cached_tokens: int | None = None
 
 
+@dataclass(frozen=True)
+class SubagentRecorded:
+    """由只读子代理在隔离运行结束后发出的嵌套轨迹与用量边界事实。"""
+
+    run_id: str
+    parent_tool_call_id: str | None
+    tool_name: str
+    status: TraceStatus
+    stop_reason: StopReason
+    started_at: str
+    ended_at: str
+    elapsed_ms: float
+    round_count: int = 0
+    tool_call_count: int = 0
+    tool_error_count: int = 0
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_tokens: int | None = None
+    error_type: ErrorType | None = None
+    spans: tuple[TraceSpan, ...] = ()
+
+
 class RunObserver(Protocol):
-    """外部事件流订阅者契约，接收上下文、压缩、记忆治理、持久化与标准运行事件。"""
+    """外部事件流订阅者契约，接收上下文、压缩、记忆治理、子代理、持久化与标准运行事件。"""
 
     def on_context(self, fact: ContextPrepared) -> None:
         """接收一次上下文组装完成事实。"""
@@ -476,6 +501,10 @@ class RunObserver(Protocol):
 
     def on_memory_consolidation(self, fact: MemoryConsolidationRecorded) -> None:
         """接收一次记忆整理执行边界事实。"""
+        return None
+
+    def on_subagent(self, fact: SubagentRecorded) -> None:
+        """接收一次只读子代理嵌套执行边界事实。"""
         return None
 
     def on_event(self, event: AgentEvent) -> None:

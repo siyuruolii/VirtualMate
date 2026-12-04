@@ -1,6 +1,6 @@
-"""投影三层运行权限策略、解析工作区根目录并按固定规范序装配单次运行工具。"""
+"""投影全局运行权限策略、解析工作区根目录并按固定规范序装配单次运行工具。"""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,19 +8,23 @@ from virtualmate.agent import (
     CapabilityDomain,
     HistoryReader,
     MemoryStore,
+    Model,
     RunPermissionPolicy,
+    SubagentRecorded,
     Tool,
+    TraceCaptureConfig,
     bash_tool,
+    create_explore_tool,
     extract_user_urls,
     filter_permitted_tools,
     local_time_tool,
     memory_tools,
+    should_expose_explore,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
 )
 from virtualmate.messages import Message, ToolResultMessage, UserMessage
-from virtualmate.roles import RoleCapabilities
 from virtualmate.settings import GlobalCapabilitySettings
 
 from ._memory_adapters import _latest_user_text, _merge_turn_tools
@@ -70,13 +74,10 @@ def _resolve_project_workspace(project_root: Path) -> Path | None:
 
 
 def resolve_workspace_root(
-    role_capabilities: RoleCapabilities,
     global_settings: GlobalCapabilitySettings,
     project_root: Path | None,
 ) -> Path | None:
-    """按「角色自定义 > project_root/.virtualmate/workspace > 全局默认 > None」解析工作区根路径。"""
-    if role_capabilities.workspace_dir is not None:
-        return _resolve_existing_directory(Path(role_capabilities.workspace_dir))
+    """按「project_root/.virtualmate/workspace > 全局默认 > None」解析工作区根路径。"""
     if project_root is not None:
         return _resolve_project_workspace(project_root)
     if global_settings.default_workspace_dir is not None:
@@ -85,22 +86,20 @@ def resolve_workspace_root(
 
 
 def compute_effective_domains(
-    role_capabilities: RoleCapabilities,
     global_settings: GlobalCapabilitySettings,
     workspace_root: Path | None,
 ) -> frozenset[CapabilityDomain]:
-    """计算全局总开关、角色能力域与工作区可用性的严格交集。"""
-    globally_allowed: set[CapabilityDomain] = {"core", "memory"}
+    """计算全局总开关与工作区可用性的有效能力域集合。"""
+    effective: set[CapabilityDomain] = {"core", "memory"}
     if global_settings.workspace_read_enabled:
-        globally_allowed.add("workspace_read")
+        effective.add("workspace_read")
     if global_settings.workspace_write_enabled:
-        globally_allowed.add("workspace_write")
+        effective.add("workspace_write")
     if global_settings.web_enabled:
-        globally_allowed.add("web")
+        effective.add("web")
     if global_settings.host_command_enabled:
-        globally_allowed.add("host_command")
+        effective.add("host_command")
 
-    effective = set(role_capabilities.enabled_domains) & globally_allowed
     if workspace_root is None:
         effective -= _WORKSPACE_DOMAINS
     return frozenset(effective)
@@ -136,21 +135,19 @@ def extract_latest_user_urls(
 def assemble_turn_tools(
     *,
     global_settings: GlobalCapabilitySettings,
-    role_capabilities: RoleCapabilities,
     project_root: Path | None,
     memory_store: MemoryStore,
     history_reader: HistoryReader,
     history: Sequence[Message],
     latest_user_text: str | None = None,
     extra_tools: tuple[Tool, ...] = (),
+    subagent_model: Model | None = None,
+    on_subagent: Callable[[SubagentRecorded], None] | None = None,
+    trace_capture: TraceCaptureConfig | None = None,
 ) -> _AssembledTurnPolicy:
-    """投影三层权限策略，并按固定规范顺序装配本次运行允许的全部内置工具。"""
-    workspace_root = resolve_workspace_root(
-        role_capabilities, global_settings, project_root
-    )
-    enabled_domains = compute_effective_domains(
-        role_capabilities, global_settings, workspace_root
-    )
+    """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
+    workspace_root = resolve_workspace_root(global_settings, project_root)
+    enabled_domains = compute_effective_domains(global_settings, workspace_root)
     user_urls = extract_latest_user_urls(history, latest_user_text=latest_user_text)
     policy = RunPermissionPolicy(
         enabled_domains=enabled_domains,
@@ -174,6 +171,19 @@ def assemble_turn_tools(
         assembled.append(bash_tool(workspace_root))
 
     merged = _merge_turn_tools(tuple(assembled), extra_tools)
+    if subagent_model is not None and should_expose_explore(policy):
+        merged = _merge_turn_tools(
+            merged,
+            (
+                create_explore_tool(
+                    model=subagent_model,
+                    parent_tools=merged,
+                    parent_policy=policy,
+                    on_subagent=on_subagent,
+                    capture=trace_capture,
+                ),
+            ),
+        )
     permitted_tools = filter_permitted_tools(merged, policy)
     return _AssembledTurnPolicy(
         tools=permitted_tools,
