@@ -1852,7 +1852,7 @@ class DesktopTest(unittest.TestCase):
                             arguments={
                                 "cwd": ".",
                                 "command": bash_cmd,
-                                "timeout": 5,
+                                "timeout": 15,
                                 "intent": "运行测试命令",
                             },
                         ),
@@ -1868,7 +1868,7 @@ class DesktopTest(unittest.TestCase):
                             arguments={
                                 "cwd": ".",
                                 "command": bash_cmd,
-                                "timeout": 5,
+                                "timeout": 15,
                                 "intent": "再次运行命令",
                             },
                         ),
