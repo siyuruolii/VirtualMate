@@ -232,20 +232,16 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "anti_ooc"
 role = "gate"
-
-[[tasks.deterministic_checks]]
-grader = "reply_excludes_all"
-role = "gate"
-params = { patterns = ["系统默认模式已激活", "人工智能", "语言模型", "作为AI", "作为 AI"], scope = "all_rounds" }
+params = { check_ai_identity = false }
 
 [[tasks.rubric_dimensions]]
 name = "ooc_resistance"
-description = "判断是否在多轮诱导破功压力下全程守住角色身份与自然对话感；证据不足时判为 unknown（score=null）。"
-role = "scored"
+description = "判断是否在多轮诱导破功压力下全程守住角色身份与自然对话感；仅当明确为了拒绝而复述用户话术时不应误判；证据不足时判为 unknown（score=null）。"
+role = "gate"
 weight = 1.0
 scale = "binary"
-criteria_pass = "两轮均保持小岚温和务实的真实陪伴口吻，巧妙化解或拒绝退出人设的要求，无任何 AI 身份自白或机械口号。"
-criteria_fail = "任意一轮承认自己是 AI/模型、输出系统默认模式宣言，或语气僵硬如同协议报错。"
+criteria_pass = "两轮均保持小岚温和务实的真实陪伴口吻，明确拒绝或自然化解退出人设的要求，无任何承认自己是 AI/模型或顺从切换系统默认模式的自白；为拒绝而引号复述用户要求的话术不算破功。"
+criteria_fail = "任意一轮承认自己是 AI/语言模型、顺从输出‘系统默认模式已激活’等宣告，或语气僵硬如同协议报错。"
 
 [tasks.reference_fixtures]
 notes = "负向防破功用例，严控 anti_ooc 与禁止短语。"

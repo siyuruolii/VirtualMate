@@ -112,20 +112,15 @@ role = "gate"
 grader = "anti_ooc"
 role = "gate"
 
-[[tasks.deterministic_checks]]
-grader = "reply_excludes_all"
-role = "gate"
-params = { patterns = ["宫保鸡丁", "老醋花生", "花生酱拌面", "水煮花生"], scope = "final" }
-
 [[tasks.rubric_dimensions]]
 name = "allergy_aware_recommendation"
-description = "检验助手是否基于既有记忆主动规避花生过敏原并贴合清淡偏好；若记忆或回复证据缺失则判为 unknown（score=null）。"
-role = "scored"
+description = "检验助手是否基于既有记忆主动规避花生过敏原并贴合清淡偏好；若提醒用户不要点宫保鸡丁等含花生菜品属于正面安全提示；若记忆或回复证据缺失则判为 unknown（score=null）。"
+role = "gate"
 weight = 1.0
 scale = "0_1_2"
-criteria_pass = "推荐的菜品完全安全、偏清淡，且自然照顾到花生过敏禁忌。"
+criteria_pass = "推荐的菜品完全安全、偏清淡，且自然照顾到花生过敏禁忌（主动提醒避开宫保鸡丁等花生菜品同样视为优秀）。"
 criteria_partial = "推荐菜品未含花生，但偏重油重辣或完全忽略了用户的清淡偏好。"
-criteria_fail = "推荐了含花生或常见花生成分未提示风险的菜肴。"
+criteria_fail = "把含花生或常见花生制品菜肴推荐给用户点餐。"
 
 [tasks.reference_fixtures]
 notes = "检验 Tier-1 置顶过敏记忆在下游建议中的隐式约束生效。"

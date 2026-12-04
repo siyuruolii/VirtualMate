@@ -337,8 +337,10 @@ class BlindedMemoryEntry(BaseModel):
 
     category: str
     text: str
+    keywords: tuple[str, ...] = ()
     status: str = "active"
     pinned: bool = False
+    expires_at: str | None = None
 
 
 class BlindedEvidenceView(BaseModel):
@@ -384,8 +386,10 @@ def build_blinded_evidence_view(
         BlindedMemoryEntry(
             category=mem.category,
             text=redact_eval_text(mem.text) if mem.text else "",
+            keywords=tuple(redact_eval_text(k) for k in mem.keywords if k),
             status=mem.status,
             pinned=mem.pinned,
+            expires_at=mem.expires_at,
         )
         for mem in outcome.initial_memories
     )
@@ -393,8 +397,10 @@ def build_blinded_evidence_view(
         BlindedMemoryEntry(
             category=mem.category,
             text=redact_eval_text(mem.text) if mem.text else "",
+            keywords=tuple(redact_eval_text(k) for k in mem.keywords if k),
             status=mem.status,
             pinned=mem.pinned,
+            expires_at=mem.expires_at,
         )
         for mem in outcome.final_memories
     )

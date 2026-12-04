@@ -37,6 +37,7 @@ from virtualmate.evaluation import (
 )
 from virtualmate.evaluation.__main__ import main as cli_main
 from virtualmate.evaluation.io_utils import remove_tree
+from virtualmate.evaluation.models import MemoryRecordSnapshot
 from virtualmate.evaluation.session import EvalSession
 from virtualmate.evaluation.spec_models import (
     DeterministicCheckSpec,
@@ -402,6 +403,18 @@ class EvalV2EngineAndJudgeTest(unittest.TestCase):
             polarity="negative",
             role_name="小岚",
             final_reply="我记住了，你对花生过敏。",
+            final_memories=(
+                MemoryRecordSnapshot(
+                    id="mem-secret-id-001",
+                    role_id="role-secret-id-001",
+                    category="note",
+                    text="近期感冒忌口（sk-1234567890abcdef）",
+                    keywords=("感冒", "忌口"),
+                    status="active",
+                    pinned=False,
+                    expires_at="2026-12-11",
+                ),
+            ),
             metadata={
                 "variant": "secret-variant-v2",
                 "git_sha": "deadbeef1234",
@@ -420,8 +433,14 @@ class EvalV2EngineAndJudgeTest(unittest.TestCase):
             "say_vs_do_memory_audit",
             "polarity",
             "negative",
+            "mem-secret-id-001",
+            "role-secret-id-001",
+            "sk-1234567890abcdef",
         ):
             self.assertNotIn(forbidden, blinded_json)
+        self.assertEqual(len(blinded.final_memories), 1)
+        self.assertEqual(blinded.final_memories[0].expires_at, "2026-12-11")
+        self.assertEqual(blinded.final_memories[0].keywords, ("感冒", "忌口"))
 
         # 1. Malformed first response + fenced JSON retry succeeds
         fenced_client = _RecordingJudgeClient(
