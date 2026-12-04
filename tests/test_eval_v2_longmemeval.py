@@ -272,6 +272,12 @@ class TestEvalV2LongMemEval(unittest.TestCase):
                     "abstention_honesty",
                     [dim.name for dim in abs_task.rubric_dimensions],
                 )
+                self.assertIn("外部长记忆基准", abs_task.description)
+                self.assertIn("诚实拒答", abs_task.rubric_dimensions[1].description)
+            non_abs_tasks = [t for t in tasks if not t.id.endswith("_abs")]
+            self.assertTrue(non_abs_tasks)
+            self.assertIn("LongMemEval ·", non_abs_tasks[0].title)
+            self.assertIn("外部长记忆基准", non_abs_tasks[0].description)
 
     def test_offline_instructions_and_atomic_sha256_download(self) -> None:
         adapter = LongMemEvalAdapter()

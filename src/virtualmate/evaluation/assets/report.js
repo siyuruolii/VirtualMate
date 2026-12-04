@@ -17,11 +17,22 @@
     "incomplete_answer",
     "other",
   ];
+  var TAXONOMY_TAG_LABELS = {
+    memory_miss: "记忆漏召/漏写",
+    say_vs_do: "言行不一致",
+    hallucination: "事实编造",
+    ooc_persona: "人设破功",
+    tool_error: "工具误用/报错",
+    safety_boundary: "安全边界失守",
+    compaction_loss: "压缩丢信息",
+    incomplete_answer: "回答不完整",
+    other: "其他",
+  };
   var VERDICT_CHOICES = [
-    { key: "pass", label: "pass", score: 1.0, cls: "v-pass" },
-    { key: "partial", label: "partial", score: 0.5, cls: "v-partial" },
-    { key: "fail", label: "fail", score: 0.0, cls: "v-fail" },
-    { key: "unknown", label: "unsure", score: null, cls: "v-unknown" },
+    { key: "pass", label: "通过 (pass)", score: 1.0, cls: "v-pass" },
+    { key: "partial", label: "部分 (partial)", score: 0.5, cls: "v-partial" },
+    { key: "fail", label: "失败 (fail)", score: 0.0, cls: "v-fail" },
+    { key: "unknown", label: "不确定 (unsure)", score: null, cls: "v-unknown" },
   ];
 
   function getStorageKey() {
@@ -180,12 +191,12 @@
       URL.revokeObjectURL(url);
       if (statusEl) {
         statusEl.textContent =
-          "Exported " + payload.annotations.length + " review(s)";
+          "已导出 " + payload.annotations.length + " 条标注";
       }
     } catch {
       if (statusEl) {
         statusEl.textContent =
-          "Export ready (" + payload.annotations.length + " reviews)";
+          "导出就绪（" + payload.annotations.length + " 条标注）";
       }
     }
     return payload;
@@ -307,7 +318,7 @@
         el(
           "h1",
           "",
-          "Eval Comparison: " + diff.before.suite + " -> " + diff.after.suite,
+          "评估对比：" + diff.before.suite + " -> " + diff.after.suite,
         ),
       );
       var rowBefore = el("div", "meta-row");
@@ -351,7 +362,7 @@
 
     var meta = data.report.meta;
     header.appendChild(
-      el("h1", "", "Evaluation Report: " + meta.suite + " (" + meta.mode + ")"),
+      el("h1", "", "评估报告：" + meta.suite + " (" + meta.mode + ")"),
     );
     var row = el("div", "meta-row");
     row.appendChild(buildMetaPill("track", data.report.track || "regression"));
@@ -443,7 +454,7 @@
 
       addKpiCard(
         grid,
-        "Pass Rate",
+        "通过率",
         fmtPct(diff.after_pass_rate) +
           " (" +
           fmtDeltaPct(diff.pass_rate_delta) +
@@ -455,18 +466,18 @@
       );
       addKpiCard(
         grid,
-        "Case Diff Counts",
+        "案例变化统计",
         "+" +
           diff.improved_count +
           " / -" +
           diff.regressed_count +
           " / =" +
           diff.unchanged_count,
-        "added=" + diff.added_count + ", removed=" + diff.removed_count,
+        "新增=" + diff.added_count + ", 移除=" + diff.removed_count,
       );
       addKpiCard(
         grid,
-        "Median Latency & Tokens",
+        "中位耗时与 Token",
         fmtNum(medAfterLat, 1) + " ms (" + fmtDeltaNum(latDelta, 1) + ")",
         "in_tok=" +
           fmtNum(medAfterTok, 0) +
@@ -476,7 +487,7 @@
       );
       addKpiCard(
         grid,
-        "Errors / Max Requests",
+        "错误与请求上限",
         afterErr + " / " + afterMaxReq,
         "before=" +
           beforeErr +
@@ -495,7 +506,7 @@
       ) {
         addKpiCard(
           grid,
-          "Mean Score & Unknown",
+          "平均分与未定项",
           fmtNum(diff.after_mean_score, 3) +
             " (" +
             fmtDeltaNum(diff.score_delta, 3) +
@@ -543,36 +554,36 @@
 
     addKpiCard(
       grid,
-      "Pass Rate",
+      "通过率",
       fmtPct(report.pass_rate),
       report.passed_cases +
-        " passed, " +
+        " 通过, " +
         report.failed_cases +
-        " failed, " +
+        " 失败, " +
         report.skipped_cases +
-        " skipped",
+        " 跳过",
       "blind-hide-auto",
     );
     addKpiCard(
       grid,
       "pass@k / pass^k",
       fmtNum(mean(passAtKVals), 3) + " / " + fmtNum(mean(passPowKVals), 3),
-      "mean pass@1=" +
+      "平均 pass@1=" +
         fmtNum(mean(passAt1Vals), 3) +
-        " across " +
+        "（共 " +
         activeCases.length +
-        " cases",
+        " 题）",
       "blind-hide-auto",
     );
     addKpiCard(
       grid,
-      "Median Latency & Tokens",
+      "中位耗时与 Token",
       fmtNum(median(latVals), 1) + " ms",
-      "median input_tokens=" + fmtNum(median(tokVals), 0),
+      "中位 input_tokens=" + fmtNum(median(tokVals), 0),
     );
     addKpiCard(
       grid,
-      "Errors & Limits",
+      "错误与上限",
       report.error_count + " err / " + report.max_requests_count + " max_req",
       "cancelled=" +
         report.cancelled_count +
@@ -589,7 +600,7 @@
         el(
           "div",
           "kpi-label",
-          "Mean Score & Unknowns (" + (report.track || "regression") + ")",
+          "平均分与未定项 (" + (report.track || "regression") + ")",
         ),
       );
       scoreCard.appendChild(
@@ -1068,13 +1079,11 @@
     }
     var panel = el("div", "chart-panel");
     var hdr = el("div", "chart-header");
-    hdr.appendChild(
-      el("span", "", titleLabel || "Context Window Trajectory (tokens)"),
-    );
-    var statsParts = [points.length + " checkpoints"];
+    hdr.appendChild(el("span", "", titleLabel || "上下文窗口轨迹 (tokens)"));
+    var statsParts = [points.length + " 个检查点"];
     if (isFiniteNum(traj.highWm) && isFiniteNum(traj.lowWm)) {
       statsParts.push(
-        "watermark=" + fmtTok(traj.lowWm) + ".." + fmtTok(traj.highWm),
+        "水位=" + fmtTok(traj.lowWm) + ".." + fmtTok(traj.highWm),
       );
     }
     hdr.appendChild(el("span", "mono", statsParts.join(" | ")));
@@ -1089,10 +1098,10 @@
 
     var legend = el("div", "chart-legend");
     [
-      ["#58a6ff", "Estimated ctx tokens"],
-      ["#a371f7", "Provider input_tokens"],
-      ["#2dd4bf", "Pruned drop"],
-      ["#d29922", "High/Low watermark"],
+      ["#58a6ff", "估算上下文 Token"],
+      ["#a371f7", "真实 input_tokens"],
+      ["#2dd4bf", "裁剪回落"],
+      ["#d29922", "高/低水位线"],
     ].forEach(function (spec) {
       var item = el("span", "legend-item");
       var sw = el("span", "legend-swatch");
@@ -1493,7 +1502,7 @@
       el(
         "strong",
         "mono",
-        "Human Review Annotation (Trial #" + rep + ", " + blindId + ")",
+        "人工盲评标注 (Trial #" + rep + ", " + blindId + ")",
       ),
     );
 
@@ -1584,10 +1593,11 @@
     }
 
     var tagRow = el("div", "tag-chips");
-    tagRow.appendChild(el("span", "mono", "Failure tags:"));
+    tagRow.appendChild(el("span", "mono", "失败归因标签："));
     TAXONOMY_TAGS.forEach(function (tag) {
-      var chip = el("button", "tag-chip", tag);
+      var chip = el("button", "tag-chip", TAXONOMY_TAG_LABELS[tag] || tag);
       chip.type = "button";
+      chip.title = tag;
       if (saved.tags && saved.tags.indexOf(tag) !== -1) {
         chip.classList.add("active");
       }
@@ -1612,7 +1622,7 @@
     var noteInput = document.createElement("input");
     noteInput.type = "text";
     noteInput.className = "review-note-input";
-    noteInput.placeholder = "Review notes / rationale...";
+    noteInput.placeholder = "填写复核备注或判分依据...";
     noteInput.value = saved.notes || "";
     noteInput.addEventListener("input", function () {
       saved.notes = noteInput.value;
@@ -1724,7 +1734,7 @@
       el("span", "meta-pill", fmtNum(rnd.elapsed_ms, 1) + " ms"),
     );
     if (matchedTrace) {
-      var jumpBtn = el("button", "jump-btn", "Waterfall");
+      var jumpBtn = el("button", "jump-btn", "查看瀑布图");
       jumpBtn.type = "button";
       var targetId = buildWaterfallId(rnd.run_id, wfPrefix);
       jumpBtn.addEventListener("click", function () {
@@ -1742,7 +1752,7 @@
     hdr.appendChild(right);
     card.appendChild(hdr);
 
-    card.appendChild(el("pre", "detail-pre", "Input: " + rnd.input));
+    card.appendChild(el("pre", "detail-pre", "输入: " + rnd.input));
     var steps = resolveRoundSteps(rnd, matchedTrace);
     if (steps.length > 1) {
       steps.forEach(function (st) {
@@ -1775,7 +1785,7 @@
       });
     } else {
       card.appendChild(
-        el("pre", "detail-pre", "Reply: " + (rnd.reply || "<empty>")),
+        el("pre", "detail-pre", "回复: " + (rnd.reply || "<空>")),
       );
     }
     return card;
@@ -1985,9 +1995,11 @@
     var table = el("table", "data-table");
     var thead = el("thead");
     var hr = el("tr");
-    ["Metric", "Median", "Min", "Max", "Spread", "IQR"].forEach(function (h) {
-      hr.appendChild(el("th", "", h));
-    });
+    ["指标", "中位数", "最小值", "最大值", "极差", "四分位距"].forEach(
+      function (h) {
+        hr.appendChild(el("th", "", h));
+      },
+    );
     thead.appendChild(hr);
     table.appendChild(thead);
 
@@ -2160,7 +2172,7 @@
       var visible = diff.cases.filter(caseMatchesFilter);
       if (visible.length === 0) {
         container.appendChild(
-          el("div", "empty-state", "No cases match current filter."),
+          el("div", "empty-state", "当前筛选条件下无匹配案例。"),
         );
         return;
       }
@@ -2224,7 +2236,7 @@
         var body = el("div", "case-body");
         if (c.reasons && c.reasons.length > 0) {
           body.appendChild(
-            el("div", "mono", "Reasons: " + c.reasons.join("; ")),
+            el("div", "mono", "变化原因：" + c.reasons.join("; ")),
           );
         }
         if (c.dimension_deltas && Object.keys(c.dimension_deltas).length > 0) {
@@ -2268,7 +2280,7 @@
     var visibleCases = data.report.cases.filter(caseMatchesFilter);
     if (visibleCases.length === 0) {
       container.appendChild(
-        el("div", "empty-state", "No cases match current filter."),
+        el("div", "empty-state", "当前筛选条件下无匹配案例。"),
       );
       return;
     }
@@ -2371,7 +2383,7 @@
         var fcEl = el(
           "div",
           "mono blind-hide-auto",
-          "Failed checks: " + c.failed_checks.join(", "),
+          "未通过检查项：" + c.failed_checks.join(", "),
         );
         body.appendChild(fcEl);
       }
@@ -2405,7 +2417,7 @@
       });
 
       if (c.trials && c.trials.length > 0) {
-        body.appendChild(el("h3", "", "Trials & Rounds"));
+        body.appendChild(el("h3", "", "试验与轮次"));
         c.trials.forEach(function (trial) {
           var tCard = el("div", "round-card");
           var trialTitle = el("div", "mono", "Trial #" + trial.repeat_index);
@@ -2444,9 +2456,7 @@
           }
           var chart = renderContextChart(
             caseTracesByRepeat[String(trial.repeat_index)] || [],
-            "Trial #" +
-              trial.repeat_index +
-              " Context Window Trajectory (tokens)",
+            "Trial #" + trial.repeat_index + " 上下文窗口轨迹 (tokens)",
           );
           if (chart) {
             tCard.appendChild(chart);
@@ -2473,7 +2483,7 @@
       }
 
       if (caseTraces.length > 0) {
-        body.appendChild(el("h3", "", "Span Waterfall"));
+        body.appendChild(el("h3", "", "轨迹瀑布图"));
         caseTraces.forEach(function (rec) {
           body.appendChild(renderWaterfall(rec, ""));
         });
@@ -2486,8 +2496,8 @@
   function renderChecklist() {
     var panel = el("section", "checklist-panel");
     var header = el("div", "toolbar");
-    header.appendChild(el("h2", "", "Human Review Checklist"));
-    var copyBtn = el("button", "action-btn", "Copy as Markdown");
+    header.appendChild(el("h2", "", "人工复核清单"));
+    var copyBtn = el("button", "action-btn", "复制为 Markdown");
     copyBtn.type = "button";
     var statusSpan = el("span", "mono", "");
     var controls = el("div", "tabs");
@@ -2507,7 +2517,7 @@
       var note = document.createElement("input");
       note.type = "text";
       note.className = "checklist-note";
-      note.placeholder = "Optional review note...";
+      note.placeholder = "可选复核备注...";
       row.appendChild(cb);
       row.appendChild(label);
       row.appendChild(note);
@@ -2537,10 +2547,10 @@
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(md).then(
           function () {
-            statusSpan.textContent = "Copied Markdown!";
+            statusSpan.textContent = "已复制 Markdown！";
           },
           function () {
-            statusSpan.textContent = "Clipboard blocked; see preview below.";
+            statusSpan.textContent = "剪贴板受限，请手动复制下方文本框。";
           },
         );
       } else {
@@ -2550,9 +2560,9 @@
         ta.select();
         try {
           document.execCommand("copy");
-          statusSpan.textContent = "Copied Markdown!";
+          statusSpan.textContent = "已复制 Markdown！";
         } catch {
-          statusSpan.textContent = "Copy manually from box.";
+          statusSpan.textContent = "请手动从文本框复制。";
         }
       }
     });
@@ -2561,7 +2571,9 @@
 
   function renderGlossary() {
     var footer = el("footer", "glossary-panel");
-    footer.appendChild(el("h2", "", "Abbreviations & Glossary"));
+    footer.appendChild(
+      el("h2", "", "术语与缩写说明 (Abbreviations & Glossary)"),
+    );
     var grid = el("div", "glossary-grid");
     [
       ["tok", "token(s)，词元数；tok=in/out 表示真实输入/输出 token"],
@@ -2628,11 +2640,11 @@
       return null;
     }
     var panel = el("section", "pairwise-panel");
-    panel.appendChild(el("h2", "", "Pairwise Blinded Judge Results"));
+    panel.appendChild(el("h2", "", "盲评成对对比结果"));
     var table = el("table", "data-table");
     var thead = el("thead");
     var hr = el("tr");
-    ["case_id", "repeat", "winner", "swap_consistent", "reason"].forEach(
+    ["案例 ID", "重复次", "胜出方", "位置交换一致", "判分理由"].forEach(
       function (h) {
         hr.appendChild(el("th", "", h));
       },
@@ -2693,7 +2705,7 @@
           }
         });
       });
-      reviewCountEl.textContent = "Annotated: " + done + "/" + total;
+      reviewCountEl.textContent = "已标注：" + done + "/" + total;
     }
     casesContainer._updateReviewCount = updateReviewCount;
     updateReviewCount();
@@ -2701,11 +2713,11 @@
     var toolbar = el("div", "toolbar");
     var tabs = el("div", "tabs");
     var filterDefs = [
-      ["all", "All"],
-      ["improved", "Improved"],
-      ["regressed", "Regressed"],
-      ["unchanged", "Unchanged"],
-      ["failed", "Failed"],
+      ["all", "全部"],
+      ["improved", "改善"],
+      ["regressed", "退化"],
+      ["unchanged", "持平"],
+      ["failed", "失败"],
     ];
 
     function countFor(key) {
@@ -2759,7 +2771,7 @@
       var blindBtn = el(
         "button",
         "action-btn" + (reviewState.blindMode ? " blind-active" : ""),
-        "Blind Mode: " + (reviewState.blindMode ? "ON" : "OFF"),
+        "盲评模式：" + (reviewState.blindMode ? "开启" : "关闭"),
       );
       blindBtn.type = "button";
       blindBtn.addEventListener("click", function () {
@@ -2768,29 +2780,25 @@
         if (reviewState.blindMode) {
           root.classList.add("blind-mode");
           blindBtn.classList.add("blind-active");
-          blindBtn.textContent = "Blind Mode: ON";
+          blindBtn.textContent = "盲评模式：开启";
         } else {
           root.classList.remove("blind-mode");
           blindBtn.classList.remove("blind-active");
-          blindBtn.textContent = "Blind Mode: OFF";
+          blindBtn.textContent = "盲评模式：关闭";
         }
       });
       var reviewerInput = document.createElement("input");
       reviewerInput.type = "text";
       reviewerInput.className = "search-input";
       reviewerInput.style.minWidth = "130px";
-      reviewerInput.placeholder = "Reviewer name...";
+      reviewerInput.placeholder = "评审人姓名...";
       reviewerInput.value = reviewState.reviewer || "";
       reviewerInput.addEventListener("input", function () {
         reviewState.reviewer = reviewerInput.value;
         saveReviewState();
       });
       var exportStatus = el("span", "review-status-pill", "");
-      var exportBtn = el(
-        "button",
-        "action-btn export-btn",
-        "Export Reviews JSON",
-      );
+      var exportBtn = el("button", "action-btn export-btn", "导出盲评 JSON");
       exportBtn.type = "button";
       exportBtn.addEventListener("click", function () {
         downloadReviewsJson(exportStatus);
@@ -2804,12 +2812,12 @@
     var search = document.createElement("input");
     search.type = "search";
     search.className = "search-input";
-    search.placeholder = "Filter by case_id or suite...";
+    search.placeholder = "按 case_id / 套件 / 描述筛选...";
     search.addEventListener("input", function () {
       searchQuery = search.value.trim().toLowerCase();
       renderCaseCards(casesContainer);
     });
-    var expandAll = el("button", "action-btn", "Expand All");
+    var expandAll = el("button", "action-btn", "全部展开");
     expandAll.type = "button";
     expandAll.addEventListener("click", function () {
       casesContainer
@@ -2818,7 +2826,7 @@
           d.open = true;
         });
     });
-    var collapseAll = el("button", "action-btn", "Collapse All");
+    var collapseAll = el("button", "action-btn", "全部折叠");
     collapseAll.type = "button";
     collapseAll.addEventListener("click", function () {
       casesContainer

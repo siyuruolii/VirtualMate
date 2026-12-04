@@ -589,6 +589,8 @@ def _build_rubric_prompts(
         "If the evidence is insufficient, corrupted, or you cannot determine the outcome with confidence, "
         'return verdict="unknown" with score=null rather than guessing.\n'
         f"Allowed verdicts for this dimension: {allowed_verdicts}.\n"
+        'Write the "reason" explanation concisely in Simplified Chinese (简体中文); '
+        "keep JSON keys and verdict enum values strictly in English.\n"
         "Respond strictly with a single JSON object:\n"
         '{"verdict": "...", "score": <number 0.0..1.0 or null>, "reason": "...", "evidence": ["..."]}'
     )

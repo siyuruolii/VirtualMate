@@ -415,14 +415,14 @@ class EvalV2ReportsCalibDraftTest(unittest.TestCase):
         self.assertNotIn("https://", lowered)
         self.assertNotIn("innerhtml", lowered)
         self.assertNotIn(xss_reply, html)
-        self.assertIn("Blind Mode:", html)
-        self.assertIn("Export Reviews JSON", html)
-        self.assertIn("Human Review Annotation", html)
+        self.assertIn("盲评模式：", html)
+        self.assertIn("导出盲评 JSON", html)
+        self.assertIn("人工盲评标注", html)
         self.assertIn("localStorage", html)
         self.assertIn('el("span", "blind-hide-auto", " [" + trial.status + "]")', html)
         self.assertRegex(
             html,
-            r'addKpiCard\(\s*grid,\s*"Pass Rate"[\s\S]*?"blind-hide-auto"',
+            r'addKpiCard\(\s*grid,\s*"通过率"[\s\S]*?"blind-hide-auto"',
         )
         self.assertRegex(
             html,
@@ -459,7 +459,7 @@ class EvalV2ReportsCalibDraftTest(unittest.TestCase):
             v1_md = render_summary_markdown(v1_report, ())
             v1_html = render_report_html(v1_report, ())
             self.assertIn("Evaluation Summary", v1_md)
-            self.assertIn("Evaluation Report:", v1_html)
+            self.assertIn("评估报告：", v1_html)
 
     def test_compare_v2_deltas_and_pairwise_position_swapped_tie(self) -> None:
         # 1. Direct unit test of position-swapped tie logic
@@ -623,7 +623,7 @@ class EvalV2ReportsCalibDraftTest(unittest.TestCase):
             self.assertIn("Pairwise Blinded Judge", diff_md)
             self.assertIn("accuracy=+0.500", diff_md)
             diff_html = (diff_dir / "diff.html").read_text(encoding="utf-8")
-            self.assertIn("Pairwise Blinded Judge Results", diff_html)
+            self.assertIn("盲评成对对比结果", diff_html)
 
     def test_calibrate_reviews_hand_verified_kappa_and_confusion_matrix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

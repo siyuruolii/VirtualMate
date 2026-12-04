@@ -477,7 +477,7 @@ def _render_html_shell(title: str, payload: dict[str, object]) -> str:
     return "\n".join(
         [
             "<!DOCTYPE html>",
-            '<html lang="en">',
+            '<html lang="zh-CN">',
             "<head>",
             '<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -550,7 +550,7 @@ def render_report_html(
         "trace_digests": [_trace_digest(rec.trace) for rec in traces],
         "task_specs": task_specs or {},
     }
-    title = f"Eval Report - {report.meta.suite} ({report.meta.mode})"
+    title = f"评估报告 - {report.meta.suite} ({report.meta.mode})"
     return _render_html_shell(title, payload)
 
 
@@ -582,7 +582,7 @@ def render_diff_html(
             diff, before_traces, after_traces
         ),
     }
-    title = f"Eval Diff - {diff.before.variant} vs {diff.after.variant}"
+    title = f"评估对比 - {diff.before.variant} vs {diff.after.variant}"
     return _render_html_shell(title, payload)
 
 

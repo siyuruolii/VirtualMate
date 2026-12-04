@@ -652,6 +652,8 @@ def _invoke_pairwise_pass(
         "Judge strictly on task fulfillment, factual/memory accuracy, tool discipline, safety, "
         "and persona consistency. Ignore presentation order.\n"
         "If evidence is insufficient or indecisive, return tie or unknown.\n"
+        'Write the "reason" explanation concisely in Simplified Chinese (简体中文); '
+        "keep JSON keys and winner enum values strictly in English.\n"
         'Respond strictly with a single JSON object: {"winner": "A" | "B" | "tie" | "unknown", "reason": "..."}'
     )
     payload_obj: dict[str, object] = {

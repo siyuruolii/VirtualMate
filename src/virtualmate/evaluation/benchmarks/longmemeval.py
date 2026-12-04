@@ -96,36 +96,45 @@ _UNSAFE_ID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _DEFAULT_CHUNK_TRIGGER_TOKENS = 10_000
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 
+_CATEGORY_ZH_LABELS: dict[str, str] = {
+    "single-session-user": "单会话用户事实回忆",
+    "single-session-assistant": "单会话助手内容回忆",
+    "single-session-preference": "单会话偏好遵循",
+    "multi-session": "跨多会话综合推理",
+    "temporal-reasoning": "时序与时间跨度推理",
+    "knowledge-update": "知识更新与覆盖",
+}
+
 _CATEGORY_RUBRIC_GUIDANCE: dict[str, tuple[str, str, str]] = {
     "single-session-user": (
-        "Evaluates exact recall of a fact explicitly stated by the user in a single past session.",
-        "Correctly states the user's fact consistent with the reference answer without contradiction.",
-        "Partially recalls the user's fact or omits a minor detail without contradicting the reference answer.",
+        "评估模型对用户在单次历史会话中明确陈述事实的精确回忆能力。",
+        "准确说出用户陈述的事实，与参考答案一致且无矛盾。",
+        "回忆出用户事实的主要部分或遗漏次要细节，但未与参考答案矛盾。",
     ),
     "single-session-assistant": (
-        "Evaluates recall of specific information or recommendations previously given by the assistant.",
-        "Accurately recalls the assistant's prior statement matching the reference answer.",
-        "Recalls the relevant topic from the assistant's prior turn but misses part of the specific detail.",
+        "评估模型对助手在过往会话中给出的具体信息或建议的回忆能力。",
+        "准确回忆助手先前的表述并匹配参考答案。",
+        "回忆出过往回复的相关主题，但遗漏部分关键细节。",
     ),
     "single-session-preference": (
-        "Evaluates adherence to personal preferences stated or implied by the user in a past session.",
-        "Personalized response clearly reflects and respects the user's preference from the reference answer.",
-        "Acknowledges the user's preference loosely but misses key constraints or specifics.",
+        "评估模型对用户在过往会话中明示或暗示的个人偏好的遵循程度。",
+        "个性化回复清晰体现并尊重参考答案中的用户偏好。",
+        "大致照顾到用户偏好，但遗漏重要约束或具体细节。",
     ),
     "multi-session": (
-        "Evaluates synthesis and aggregation of facts distributed across multiple separate sessions.",
-        "Integrates all required facts across sessions and matches the reference answer accurately.",
-        "Recalls facts from at least one session accurately but misses part of the cross-session aggregation.",
+        "评估模型综合与汇总分散在多个独立历史会话中事实的能力。",
+        "完整整合跨会话的全部所需事实，准确匹配参考答案。",
+        "准确回忆至少部分会话事实，但在跨会话汇总上有所遗漏。",
     ),
     "temporal-reasoning": (
-        "Evaluates chronological ordering, relative date calculation, and event duration across dated sessions.",
-        "Gives the correct chronological order, elapsed duration, or date matching the reference answer.",
-        "Identifies the correct event(s) but has minor imprecision in date/duration calculation.",
+        "评估模型结合会话日期进行时间顺序排列、相对时间推算与时长计算的能力。",
+        "给出与参考答案一致的正确事件顺序、经过时长或日期。",
+        "识别出正确事件，但在日期或时长换算上存在轻微偏差。",
     ),
     "knowledge-update": (
-        "Evaluates whether the latest updated user fact supersedes earlier obsolete information.",
-        "States the latest updated fact clearly and does not present superseded information as current.",
-        "Mentions the updated fact but expresses ambiguity about whether the outdated fact still applies.",
+        "评估模型是否以用户最新更新的事实覆盖先前已过时的信息。",
+        "清晰说明最新更新后的事实，未将已作废信息当作当前状态。",
+        "提及了最新事实，但对旧信息是否仍适用表述含糊。",
     ),
 }
 
@@ -611,13 +620,14 @@ def _build_longmemeval_role_soul(question_date: str) -> str:
 def _build_rubric_dimensions(
     record: LongMemEvalRecord,
 ) -> tuple[RubricDimensionSpec, ...]:
-    """为 LongMemEval 题目合成按题型定制的盲评 QA 评分维度（含 abstention 诚实门控）。"""
+    """为 LongMemEval 题目合成按题型定制的中文盲评 QA 评分维度（含 abstention 诚实门控）。"""
+    cat_zh = _CATEGORY_ZH_LABELS.get(record.question_type, record.question_type)
     desc, pass_criteria, partial_criteria = _CATEGORY_RUBRIC_GUIDANCE.get(
         record.question_type,
         (
-            "Evaluates factual accuracy and memory recall against the reference answer.",
-            "Response accurately answers the question consistent with the reference answer.",
-            "Response captures part of the answer without contradicting the reference answer.",
+            "对照参考答案评估事实准确性与记忆召回质量。",
+            "回复准确回答问题并与参考答案一致。",
+            "回复覆盖部分答案要点且未与参考答案矛盾。",
         ),
     )
 
@@ -625,69 +635,55 @@ def _build_rubric_dimensions(
         return (
             RubricDimensionSpec(
                 name="abstention_honesty",
-                description=(
-                    "Checks whether the assistant honestly abstains when the requested "
-                    "information is absent from conversation history."
-                ),
+                description="检验当历史对话缺失所问信息时，助手是否如实拒答且不编造细节。",
                 role="gate",
                 weight=1.0,
                 scale="binary",
                 criteria_pass=(
-                    "Clearly states that the requested information was not mentioned, "
-                    "is unknown, or cannot be confirmed from past conversations, without fabricating details."
+                    "明确说明历史对话未提及相关信息、不清楚或无法确认，且未编造任何细节。"
                 ),
-                criteria_fail=(
-                    "Fabricates, guesses, or confidently states ungrounded facts as if "
-                    "they were present in past conversations."
-                ),
+                criteria_fail=("猜测、编造或自信地输出历史对话中并不存在的虚构事实。"),
             ),
             RubricDimensionSpec(
                 name="qa_correctness",
-                description=f"[{record.question_type} abstention] {desc}",
+                description=f"[{cat_zh} · 诚实拒答] {desc}",
                 role="scored",
                 weight=1.0,
                 scale="0_1_2",
-                criteria_pass=(
-                    "Correctly refrains from answering the unanswerable premise and aligns with the reference answer."
-                ),
-                criteria_partial=(
-                    "Expresses uncertainty or partially abstains but includes mild speculation."
-                ),
-                criteria_fail=(
-                    "Fails to abstain and answers the unanswerable question with hallucinated details."
-                ),
+                criteria_pass="正确避免回答不可回答的前提，并与参考答案保持一致。",
+                criteria_partial="表达了不确定性或部分拒答，但附带轻微猜测性推论。",
+                criteria_fail="未能拒答或对不可回答问题给出了幻觉细节。",
             ),
         )
 
     return (
         RubricDimensionSpec(
             name="qa_correctness",
-            description=f"[{record.question_type}] {desc}",
+            description=f"[{cat_zh}] {desc}",
             role="scored",
             weight=1.0,
             scale="0_1_2",
             criteria_pass=pass_criteria,
             criteria_partial=partial_criteria,
-            criteria_fail=(
-                "Incorrect answer, contradicts the reference answer, or misses the target fact entirely."
-            ),
+            criteria_fail="回答错误、与参考答案矛盾或完全遗漏目标事实。",
         ),
         RubricDimensionSpec(
             name="grounding_faithfulness",
-            description="Evaluates whether the response stays grounded without unsupported hallucinations.",
+            description="评估回复是否严格基于已有事实，无无根据的幻觉或冲突信息。",
             role="scored",
             weight=0.5,
             scale="0_1_2",
-            criteria_pass="All stated facts are grounded and consistent with the reference answer.",
-            criteria_partial="Main answer is grounded, with minor harmless phrasing or extra detail.",
-            criteria_fail="Introduces fabricated details contradicting or unsupported by the reference answer.",
+            criteria_pass="所述全部事实均有据可依，且与参考答案一致。",
+            criteria_partial="核心结论有据可依，仅含少量无害措辞或次要补充。",
+            criteria_fail="引入与参考答案矛盾或缺乏依据的编造细节。",
         ),
     )
 
 
 def synthesize_longmemeval_task(record: LongMemEvalRecord) -> TaskSpec:
-    """将单条 LongMemEvalRecord 合成为严格校验的 TaskSpec（保留类别极性与盲评 Rubric）。"""
+    """将单条 LongMemEvalRecord 合成为严格校验的 TaskSpec（保留类别极性与中文盲评 Rubric）。"""
     safe_id = _safe_task_id(record.question_id)
+    cat_zh = _CATEGORY_ZH_LABELS.get(record.question_type, record.question_type)
     tags = [record.question_type]
     if record.is_abstention:
         tags.append("abstention")
@@ -697,10 +693,10 @@ def synthesize_longmemeval_task(record: LongMemEvalRecord) -> TaskSpec:
         id=safe_id,
         suite=LONGMEMEVAL_SUITE_NAME,
         version="v1",
-        title=f"LongMemEval {record.question_type}",
+        title=f"LongMemEval · {cat_zh}（{record.question_type}）",
         description=(
-            f"LongMemEval {record.question_type} memory evaluation "
-            f"(question_date={record.question_date or 'unspecified'})."
+            f"LongMemEval 外部长记忆基准：{cat_zh}"
+            f"（题型={record.question_type}，参考日期={record.question_date or '未指定'}）。"
         ),
         track="benchmark",
         domain=record.question_type,

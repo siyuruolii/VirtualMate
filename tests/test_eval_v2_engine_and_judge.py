@@ -463,6 +463,7 @@ class EvalV2EngineAndJudgeTest(unittest.TestCase):
         self.assertEqual(res_pass.score, 1.0)
         assert res_pass.usage is not None
         self.assertEqual(res_pass.usage.input_tokens, 13)
+        self.assertIn("简体中文", fenced_client.calls[0][0])
 
         # 2. Reject 'partial' when rubric has no partial_anchor / scale='binary' -> degrades to unknown
         partial_rejected_client = _RecordingJudgeClient(
