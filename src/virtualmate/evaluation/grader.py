@@ -41,7 +41,7 @@ from .models import (
     TaskPolarity,
     TrialResult,
 )
-from .spec_models import TaskSpec, load_task_spec_toml
+from .spec_models import TaskSpec, load_task_specs_toml
 
 type JudgeMode = Literal["auto", "on", "off"]
 
@@ -523,8 +523,8 @@ def _load_task_specs_map(
         resolved = tasks_file.resolve()
         if resolved.is_dir():
             for path in sorted(resolved.glob("*.toml")):
-                task = load_task_spec_toml(path)
-                specs[task.id] = task
+                for task in load_task_specs_toml(path):
+                    specs[task.id] = task
         elif resolved.suffix.lower() == ".json":
             raw_list = json.loads(resolved.read_text(encoding="utf-8"))
             if isinstance(raw_list, list):
@@ -532,8 +532,8 @@ def _load_task_specs_map(
                     task = TaskSpec.model_validate_json(json.dumps(item))
                     specs[task.id] = task
         else:
-            task = load_task_spec_toml(resolved)
-            specs[task.id] = task
+            for task in load_task_specs_toml(resolved):
+                specs[task.id] = task
     return specs
 
 

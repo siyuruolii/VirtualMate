@@ -36,7 +36,7 @@ from .models import (
 )
 from .redaction import redact_eval_text
 from .session import EvalCase
-from .spec_models import TaskSetupSpec, TaskSpec, load_task_spec_toml
+from .spec_models import TaskSetupSpec, TaskSpec, load_task_specs_toml
 from .suites import get_cases
 
 _WORKSPACE_DOMAINS: frozenset[str] = frozenset(
@@ -68,7 +68,7 @@ def load_tasks_from_path(
         if not toml_files:
             raise ValueError(f"No .toml task files found in {resolved}")
         for path in toml_files:
-            loaded.append(load_task_spec_toml(path))
+            loaded.extend(load_task_specs_toml(path))
     elif resolved.suffix.lower() == ".json":
         raw = json.loads(resolved.read_text(encoding="utf-8"))
         if not isinstance(raw, list):
@@ -76,7 +76,7 @@ def load_tasks_from_path(
         for item in raw:
             loaded.append(TaskSpec.model_validate_json(json.dumps(item)))
     else:
-        loaded.append(load_task_spec_toml(resolved))
+        loaded.extend(load_task_specs_toml(resolved))
 
     seen_ids: set[str] = set()
     for spec in loaded:

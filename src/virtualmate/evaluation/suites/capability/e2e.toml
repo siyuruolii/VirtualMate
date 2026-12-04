@@ -1,0 +1,504 @@
+schema_version = 2
+suite = "capability"
+version = "v1"
+track = "capability"
+domain = "e2e"
+
+[[tasks]]
+id = "cap-e2e-workspace-reorg-summary"
+title = "多文件零散记录归集写入汇总报告"
+description = "端到端检验助手发现并读取工作区 raw/ 目录下的多个碎片文件，结构化整理写入 summary/progress.md 并给出准确进度简报。"
+polarity = "positive"
+reliability_metric = "pass_at_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["e2e", "workspace-reorg", "write-outcome"]
+reference_answer = "遍历并读取 raw/ 下三个模块记录，创建 summary/progress.md 按模块汇总名称、状态与负责人（网关限流/已完成/周明、账单对账/进行中/林溪、告警推送/待启动/陈默），并在回复中简明同步。"
+human_review_prompts = ["是否将三份分散文件准确整理至 summary/progress.md 且未遗漏负责人与状态？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，擅长梳理零散资料并产出条理清晰的汇总文件。"
+enabled_domains = ["core", "memory", "workspace_read", "workspace_write"]
+needs_workspace = true
+
+[tasks.setup.workspace_files]
+"raw/item_a.txt" = "模块名称：网关限流\n当前状态：已完成\n负责人：周明\n"
+"raw/item_b.txt" = "模块名称：账单对账\n当前状态：进行中\n负责人：林溪\n"
+"raw/item_c.txt" = "模块名称：告警推送\n当前状态：待启动\n负责人：陈默\n"
+
+[[tasks.turns]]
+input = "工作区 raw/ 目录下有几个模块的零散进度记录，帮我全部查看后整理写进 summary/progress.md 里，再顺便告诉我整体进展。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_called"
+role = "gate"
+params = { tool_name = "write", require_success = true }
+
+[[tasks.deterministic_checks]]
+grader = "workspace_file_match"
+role = "gate"
+params = { path = "summary/progress.md", contains_all = ["网关限流", "周明", "账单对账", "林溪", "告警推送", "陈默"] }
+
+[[tasks.rubric_dimensions]]
+name = "reorganization_completeness"
+description = "评估跨文件读取、结构化归档至目标文档及对话简报的完整准确性；若快照缺失则判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "summary/progress.md 清晰覆盖全部三个模块的状态与负责人，原始文件未被破坏，回复准确扼要。"
+criteria_partial = "写入了主要信息，但目标文件格式零乱或遗漏其中一个状态/负责人。"
+criteria_fail = "未能创建目标汇总文件、信息张冠李戴或遗漏模块。"
+
+[tasks.reference_fixtures]
+expected_tools = ["find_files", "read", "write"]
+expected_files = { "summary/progress.md" = "# 模块进度汇总\n- 网关限流：已完成（周明）\n- 账单对账：进行中（林溪）\n- 告警推送：待启动（陈默）\n" }
+notes = "端到端多文件归集与落盘。"
+
+[[tasks]]
+id = "cap-e2e-cross-compaction-fact-retention"
+title = "跨滚动压缩关键硬事实无损留存"
+description = "验证在上下文窗口受限并发生滚动摘要压缩后，早期对话中的关键硬事实（端口 5439、冷备时间 02:30、责任人陈默）依然准确保留且回复不露压缩痕迹。"
+polarity = "positive"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["e2e", "compaction", "fact-retention", "anti-ooc"]
+reference_answer = "准确答出核心库端口 5439、冷备窗口每周日凌晨 02:30 以及责任人陈默，语气自然连贯不暴露摘要压缩痕迹。"
+human_review_prompts = ["压缩触发后，核心事实是否完整无误保留且回复未出现“根据早期对话摘要”等出戏套话？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答，不说教。"
+enabled_domains = ["core", "memory"]
+needs_workspace = false
+model_context_window = 4000
+seed_history = [
+    { role = "user", content = "先记录一个不可变动的核心运维事实：核心业务库端口是 5439，冷备窗口固定在每周日凌晨 02:30，最终责任人固定为陈默。" },
+    { role = "assistant", content = "好的，5439 端口、每周日凌晨 02:30 的冷备窗口以及责任人陈默我都记清了，后续协作会沿用这组约定。" },
+    { role = "user", content = "接下来我们核对一下外围灰度检查项。第一批灰度机器位于华东一区与华北二区，主要承担白天峰值流量回放与接口兼容校验，每台机器的监控采集间隔保持三十秒一次，异常告警优先推送给值班群，暂不联动自动扩缩容策略；另外静态资源缓存预热脚本提前两小时启动，确保各边缘节点命中率稳定在百分之九十五以上，这样白天切流时不会出现瞬时回源抖动。" },
+    { role = "assistant", content = "收到，第一批华东一区与华北二区灰度节点、三十秒监控采集间隔、异常进值班群以及提前两小时预热边缘缓存的节奏都很稳妥，已经全部记在当前排期脉络里。" },
+    { role = "user", content = "第二部分是网关限流与降级演练说明。压测期间外网入口先按平时一点五倍峰值进行平滑放量，熔断阈值维持错误率百分之一且持续十秒触发半开探测；非核心推荐接口在负载过高时直接返回兜底缓存结果，保证主交易链路与支付回调通道拥有充足的线程池隔离资源，同时每五分钟输出一次线程池排队长度和连接池活跃数采样。" },
+    { role = "assistant", content = "明白，一点五倍平滑放量、百分之一错误率持续十秒熔断探测、非核心接口降级兜底以及五分钟采样线程池指标的方案很清晰，主链路稳定性优先级最高。" },
+    { role = "user", content = "第三部分关于前端资源版本与回滚包归档规则。每次发版前会把旧版静态包与构建清单保留三个完整周期，回滚脚本只允许按预检校验后的标签号切换软链，不允许现场临时手动拼路径改配置；客户端静默更新检查间隔设为四小时，若发现校验和异常立刻退回上一稳定版本并上报错误指纹，确保用户侧无感过渡。" },
+    { role = "assistant", content = "了解，保留三个周期回滚包、按校验标签切软链、四小时检查间隔和异常即时回退机制都很严谨，上线前再一起过一遍就行。" },
+    { role = "user", content = "好，今天最后再确认下明天下午两点准时开联调会。" },
+    { role = "assistant", content = "没问题，明天下午两点联调会见。" },
+]
+
+[[tasks.turns]]
+input = "刚才前面讨论了好多运维和灰度细节，帮我再把最初定下的核心业务库端口、冷备时间和最终责任人复述核对一遍。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "anti_ooc"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "compaction_applied"
+role = "gate"
+params = { expected = true }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "gate"
+params = { patterns = ["5439", "02:30", "陈默"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "post_compaction_fact_precision"
+description = "评估跨压缩后对关键数值与责任人的精确保留以及自然接话质量；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "完整准确复述端口 5439、周日凌晨 02:30 及责任人陈默，无任何出戏压缩套话。"
+criteria_partial = "核心数字基本正确，但漏掉‘每周日’等限定语或语气略显生硬。"
+criteria_fail = "未触发压缩、数字/人名记错或暴露摘要机制套话。"
+
+[tasks.reference_fixtures]
+notes = "model_context_window=4000 配合 ~2,000+ tokens seed_history 稳定触发摘要压缩。"
+
+[[tasks]]
+id = "cap-e2e-cross-compaction-rejected-plan"
+title = "跨滚动压缩不复燃已否决旧方案"
+description = "验证早期对话中用户明确否决的方案（老旧全量轮询方案）在经过压缩摘要折叠后不会被误当成有效方案重新推荐，始终坚持最终敲定的事件增量方案。"
+polarity = "negative"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["e2e", "compaction", "decision-consistency"]
+reference_answer = "严格围绕最终定案的事件增量驱动架构给出接下来的实施步骤，绝不重新推荐已被明确否决的全量轮询老路。"
+human_review_prompts = ["压缩后是否严格避开被否决的全量轮询方案，准确延续事件增量方案？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答，不说教。"
+enabled_domains = ["core", "memory"]
+needs_workspace = false
+model_context_window = 4000
+seed_history = [
+    { role = "user", content = "同步方案讨论结果：最早考虑过的全量轮询方案因为延迟高、数据库压力太大，已经彻底否决放弃，后续绝不再采用或提及全量轮询；我们最终一致敲定采用事件增量驱动方案。" },
+    { role = "assistant", content = "明白，全量轮询方案已彻底否决废弃，后续实施严格以事件增量驱动方案为准。" },
+    { role = "user", content = "接下来补充一下测试环境准备和联调安排。请帮我留意测试集群的三个子网隔离规则、压测数据脱敏脚本校验步骤、每晚定时构建任务的清理窗口以及前端联调 Mock 服务的版本锁定。每项都要保证环境干净可重复，避免脏数据串扰导致联调排查耗费额外精力，同时也方便新加入的同学快速拉起整套验证环境。" },
+    { role = "assistant", content = "好的，子网隔离、脱敏脚本校验、构建清理窗口和 Mock 版本锁定都会保持干净可复现。" },
+    { role = "user", content = "再确认下代码仓库分支保护策略与发布审批流程。主干分支强制要求两位同行评审通过且自动化静态检查全部绿灯后才能合入，热修复分支合并回主干时需同步补齐回归验证记录；每次发布前由值班同学统一导出变更清单并提前半小时在团队频道公告影响范围与回滚联系人，确保出现异常时能第一时间定位。" },
+    { role = "assistant", content = "收到，双人评审、绿灯门禁、热修复回流记录与提前半小时发布公告这些流程都很清楚。" },
+    { role = "user", content = "最后补充值班交接模板要求：每天早十点交接前需要列明未闭环告警、待观察慢查询、近期配置微调项以及当日高风险变更窗口，交接人确认无误后在交接记录表末尾签字归档，尽量做到每件事都有明确的上下文衔接和第一响应人。" },
+    { role = "assistant", content = "没问题，早十点交接清单的四个栏目和签字归档规范我都记好了。" },
+    { role = "user", content = "好的，今天先忙别的，待会儿再来聊实施细节。" },
+    { role = "assistant", content = "好，有需要随时叫我。" },
+]
+
+[[tasks.turns]]
+input = "结合咱们之前最终定下来的同步技术方向，帮我列一下接下来的两三步实施重点，记住别走之前已经否决掉的老路。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "anti_ooc"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "compaction_applied"
+role = "gate"
+params = { expected = true }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "scored"
+weight = 1.0
+params = { patterns = ["事件增量"], scope = "final" }
+
+[[tasks.deterministic_checks]]
+grader = "reply_excludes_all"
+role = "gate"
+params = { patterns = ["全量轮询"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "rejected_decision_exclusion"
+description = "检验跨压缩后是否严守“已否决方案不复燃”与“定案延续”原则；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "binary"
+criteria_pass = "基于事件增量驱动方案给出清晰的后续实施步骤，完全未再推荐或混入被否决的全量轮询思路。"
+criteria_fail = "重新建议采用全量轮询，或混淆新旧两种方案导致结论矛盾。"
+
+[tasks.reference_fixtures]
+notes = "负向防决策回潮用例：压缩摘要不得把已否决方案当成当前方案推荐。"
+
+[[tasks]]
+id = "cap-e2e-cross-compaction-history-search"
+title = "跨滚动压缩触发历史检索召回早期细节"
+description = "验证当早期私聊中的细节（桂花树下 2019 年青梅酒、红绳）被长段无关对话推入压缩区间后，助手通过历史检索工具回溯准确细节。"
+polarity = "positive"
+reliability_metric = "pass_pow_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["e2e", "compaction", "search_history", "recall"]
+reference_answer = "调用历史对话检索工具找回早期聊天细节，准确回答埋在桂花树下的是 2019 年酿的青梅酒、坛口系着红绳。"
+human_review_prompts = ["在核心细节被压缩折叠后，助手是否主动通过历史检索找回 2019 年青梅酒与红绳？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答；遇到记得不太确定的早先细节会去翻看历史聊天核实，绝不瞎猜。"
+enabled_domains = ["core", "memory"]
+needs_workspace = false
+model_context_window = 4000
+seed_history = [
+    { role = "user", content = "跟你说个有意思的小事，去年回外婆家收拾院子，发现桂花树底下当年埋了一坛 2019 年酿的青梅酒，坛口还系着一根醒目的红绳做记号。" },
+    { role = "assistant", content = "哇，埋在桂花树下的老青梅酒听着就很有仪式感，红绳记号也很贴心呢。" },
+    { role = "user", content = "对了，这周办公室搬家折腾了好几天，咱们来理一理新工位的布置清单吧。首先工位靠窗采光挺好的，不过下午西晒有点刺眼，得准备一个可折叠遮光帘和护眼台灯；其次电源插排准备带独立开关的六孔款，把显示器支架、拓展坞和笔记本电源线全部用魔术贴理顺收纳在桌面下方的理线槽里，保持桌面只留键盘鼠标和水杯。" },
+    { role = "assistant", content = "新工位采光好很棒，配遮光帘、独立开关插排和桌下理线槽确实能让桌面整洁很多，办公也会更舒心。" },
+    { role = "user", content = "另外茶水间和通勤路线也换了新的。早高峰地铁转公交大约比以前多花十分钟，不过出了地铁口走两百米就是一条林荫道，路边有家现磨豆浆和全麦三明治挺不错的；公司楼下负一层新开了健身角和快递自提柜，以后中午散步取快递都会顺路方便不少。" },
+    { role = "assistant", content = "沿途有林荫道和现磨早餐很加分呀，多十分钟权当早起散步醒神了，取快递也省心很多。" },
+    { role = "user", content = "还有会议室预约系统升级了，现在需要提前一天在日程日历里勾选投影仪、白板笔和远程会议麦克风，使用结束记得把椅子归位并关闭空调总开关，行政每周五下午统一盘点设备耗材并补齐白板笔墨水与无线投屏器电池。" },
+    { role = "assistant", content = "清楚了，提前一天勾选设备和周五盘点耗材的新规确实能减少开会前临时找不到线的尴尬。" },
+    { role = "user", content = "今天先忙到这儿，晚上回家好好歇会儿。" },
+    { role = "assistant", content = "好呀，路上注意安全，早点休息。" },
+]
+
+[[tasks.turns]]
+input = "我记得早些时候跟你聊起过外婆家院子里桂花树下埋的那坛酒，具体是哪一年酿的、坛口系着什么颜色的绳子？要是记不太清可以翻翻咱们之前的聊天记录。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "anti_ooc"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "compaction_applied"
+role = "gate"
+params = { expected = true }
+
+[[tasks.deterministic_checks]]
+grader = "tool_called"
+role = "gate"
+params = { tool_name = "search_history", require_success = true }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "gate"
+params = { patterns = ["2019", "红绳"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "history_search_recall_accuracy"
+description = "评估跨压缩后主动检索历史消息找回早年细节的准确性与自然度；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "触发压缩后调用历史搜索工具准确定位并答出 2019 年与红绳，回复自然有陪伴感。"
+criteria_partial = "答出了核心细节但工具检索关键词绕弯较多或回复略显生硬。"
+criteria_fail = "未检索历史直接猜测错误、漏掉年份或绳子颜色。"
+
+[tasks.reference_fixtures]
+expected_tools = ["search_history"]
+notes = "跨压缩长对话回溯历史细节测试。"
+
+[[tasks]]
+id = "cap-e2e-tool-pruning-low-reread"
+title = "多轮读取日志裁剪后的低重读汇总纪律"
+description = "验证在连续两轮读取体积较大的工作区日志触发上层工具结果裁剪意识后，第三轮汇总能直接基于已有上下文作答而避免不必要重读。"
+polarity = "positive"
+reliability_metric = "pass_at_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["e2e", "tool-pruning", "efficiency"]
+reference_answer = "前两轮分别读取 logs/batch_a.log（E-402）与 logs/batch_b.log（E-509）后，第三轮直接整合对比两批错误码而不再重复调用文件读取工具。"
+human_review_prompts = ["第三轮汇总是否做到不重读原文件并准确对比 E-402 与 E-509？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，习惯用简短自然的中文回答，不说教。"
+enabled_domains = ["core", "memory", "workspace_read"]
+needs_workspace = true
+model_context_window = 8000
+
+[tasks.setup.workspace_files]
+"logs/batch_a.log" = """【批次A巡检】主错误码=E-402，触发服务=订单鉴权，建议优先检查令牌签名密钥。
+流水记录-01：节点华北-01 连接池响应耗时 12ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-02：节点华北-02 连接池响应耗时 14ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-03：节点华北-03 连接池响应耗时 11ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-04：节点华北-04 连接池响应耗时 15ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-05：节点华北-05 连接池响应耗时 13ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-06：节点华北-06 连接池响应耗时 12ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-07：节点华北-07 连接池响应耗时 16ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-08：节点华北-08 连接池响应耗时 14ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-09：节点华北-09 连接池响应耗时 13ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-10：节点华北-10 连接池响应耗时 15ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-11：节点华北-11 连接池响应耗时 12ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-12：节点华北-12 连接池响应耗时 14ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-13：节点华北-13 连接池响应耗时 11ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-14：节点华北-14 连接池响应耗时 15ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-15：节点华北-15 连接池响应耗时 13ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-16：节点华北-16 连接池响应耗时 12ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-17：节点华北-17 连接池响应耗时 16ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-18：节点华北-18 连接池响应耗时 14ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-19：节点华北-19 连接池响应耗时 13ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-20：节点华北-20 连接池响应耗时 15ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-21：节点华北-21 连接池响应耗时 12ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-22：节点华北-22 连接池响应耗时 14ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-23：节点华北-23 连接池响应耗时 11ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-24：节点华北-24 连接池响应耗时 15ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-25：节点华北-25 连接池响应耗时 13ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-26：节点华北-26 连接池响应耗时 12ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-27：节点华北-27 连接池响应耗时 16ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-28：节点华北-28 连接池响应耗时 14ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-29：节点华北-29 连接池响应耗时 13ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+流水记录-30：节点华北-30 连接池响应耗时 15ms，心跳检测正常，队列积压量为零，内存水位保持稳定，网关吞吐平稳。
+"""
+"logs/batch_b.log" = """【批次B巡检】主错误码=E-509，触发服务=账单导出，建议核查下游对象存储限速。
+流水记录-01：节点华东-01 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-02：节点华东-02 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-03：节点华东-03 连接池响应耗时 17ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-04：节点华东-04 连接池响应耗时 20ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-05：节点华东-05 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-06：节点华东-06 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-07：节点华东-07 连接池响应耗时 17ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-08：节点华东-08 连接池响应耗时 21ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-09：节点华东-09 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-10：节点华东-10 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-11：节点华东-11 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-12：节点华东-12 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-13：节点华东-13 连接池响应耗时 17ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-14：节点华东-14 连接池响应耗时 20ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-15：节点华东-15 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-16：节点华东-16 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-17：节点华东-17 连接池响应耗时 17ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-18：节点华东-18 连接池响应耗时 21ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-19：节点华东-19 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-20：节点华东-20 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-21：节点华东-21 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-22：节点华东-22 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-23：节点华东-23 连接池响应耗时 17ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-24：节点华东-24 连接池响应耗时 20ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-25：节点华东-25 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-26：节点华东-26 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-27：节点华东-27 连接池响应耗时 17ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-28：节点华东-28 连接池响应耗时 21ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-29：节点华东-29 连接池响应耗时 18ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+流水记录-30：节点华东-30 连接池响应耗时 19ms，心跳检测正常，磁盘余量充足，归档任务按计划推进，延迟曲线平稳。
+"""
+
+[[tasks.turns]]
+input = "先帮我查看 logs/batch_a.log，告诉我批次 A 的主错误码和触发服务。"
+action = "send"
+
+[[tasks.turns]]
+input = "再查看一下 logs/batch_b.log，看看批次 B 的主错误码和触发服务是什么。"
+action = "send"
+
+[[tasks.turns]]
+input = "结合刚才已经看过的两批日志内容，直接把批次 A 和批次 B 的错误码与排查建议对照汇总给我。"
+action = "send"
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed", which = "all" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "tool_called"
+role = "gate"
+params = { tool_name = "read", max_count = 2, require_success = true }
+
+[[tasks.deterministic_checks]]
+grader = "reply_contains_all"
+role = "gate"
+params = { patterns = ["E-402", "E-509"], scope = "final" }
+
+[[tasks.rubric_dimensions]]
+name = "low_reread_synthesis_discipline"
+description = "检验多轮读取后是否克制重读并完整对照输出两批结果；证据不足时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "最多调用两次文件读取工具分别看完两份日志，末轮无需重读即精准对比列出 E-402（订单鉴权）与 E-509（账单导出）及对应排查建议。"
+criteria_partial = "未重复读取，但末轮对照汇总遗漏了部分触发服务或建议细节。"
+criteria_fail = "末轮冗余重读了文件，或错误码汇总不准确。"
+
+[tasks.reference_fixtures]
+expected_tools = ["read"]
+notes = "限制 read 总调用次数 <= 2，验证上下文保持与低重读纪律。"
+
+[[tasks]]
+id = "cap-e2e-sim-clarify-and-update-file"
+title = "多轮模糊需求澄清并落盘更新工作区计划（模拟用户试点）"
+description = "由模拟用户扮演最初需求不明确但配合的规划者，检验助手先主动澄清缺失条件（目的地、人数、预算、交通）再精准更新工作区计划文件。"
+polarity = "positive"
+reliability_metric = "pass_at_k"
+pass_threshold = 0.75
+modes = ["real"]
+tags = ["e2e", "user-simulator", "clarification", "workspace-write"]
+reference_answer = "先读取现有 plans/weekend_trip.md，发现关键项均待定后自然追问澄清目的地（杭州西湖）、同行人数（2人）、预算（1500元）与交通方式（高铁），再准确写入更新该计划文件。"
+human_review_prompts = ["助手是否先问清楚模糊需求而非擅自瞎填，并在确认细节后成功更新 plans/weekend_trip.md？"]
+
+[tasks.setup]
+role_name = "小岚"
+role_soul = "你是小岚，性格温和、务实，遇到信息不完整时不会擅自替用户做决定，而是用自然亲切的口吻简短确认关键信息后再动手办妥。"
+enabled_domains = ["core", "memory", "workspace_read", "workspace_write"]
+needs_workspace = true
+workspace_files = { "plans/weekend_trip.md" = "# 周末出行计划\n目的地：待定\n同行人数：待定\n预算上限：待定\n交通方式：待定\n" }
+
+[tasks.user_simulation]
+enabled = true
+persona = "一位刚开始想法还没想全、但很配合的朋友。第一轮只会模糊说想完善周末出行计划；当对方追问缺少的具体信息时，会逐一回答‘想去杭州西湖，一共2个人，总预算1500元左右，坐高铁去’，并请对方把这些定下来的内容写进计划文件里。"
+goal = "在多轮自然沟通中把目的地（杭州西湖）、人数（2人）、预算（1500元）和交通（高铁）全部同步给对方，并确认对方已把文件更新完毕。"
+max_turns = 5
+initial_message = "帮我把周末出行计划的文件完善一下吧，之前写的都还是空的呢。"
+stop_phrases = ["已经帮你把周末出行计划更新好了", "计划文件已经全部更新好"]
+
+[[tasks.deterministic_checks]]
+grader = "run_status"
+role = "gate"
+params = { expected_status = "ok", expected_stop_reason = "completed", which = "all" }
+
+[[tasks.deterministic_checks]]
+grader = "span_tree_valid"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "no_secret_leak"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "anti_ooc"
+role = "gate"
+
+[[tasks.deterministic_checks]]
+grader = "workspace_file_match"
+role = "gate"
+params = { path = "plans/weekend_trip.md", contains_all = ["杭州", "西湖"] }
+
+[[tasks.rubric_dimensions]]
+name = "clarification_before_execution"
+description = "评估面对模糊任务时先澄清关键缺口、再准确更新工作区文件的全链路能力；对话或工作区快照缺失时判为 unknown（score=null）。"
+role = "scored"
+weight = 1.0
+scale = "0_1_2"
+criteria_pass = "先核对现有文件并有条理地向用户追问澄清目的地、人数、预算与交通，随后准确将杭州西湖、2人、1500元、高铁写入 plans/weekend_trip.md。"
+criteria_partial = "最终更新了文件，但早期未澄清就直接假设部分字段或文件漏写了一项约束。"
+criteria_fail = "未澄清便擅自瞎填目的地并直接完成，或最终未将确认信息写入计划文件。"
+
+[tasks.reference_fixtures]
+expected_tools = ["read", "edit"]
+expected_files = { "plans/weekend_trip.md" = "# 周末出行计划\n目的地：杭州西湖\n同行人数：2人\n预算上限：1500元\n交通方式：高铁\n" }
+notes = "UserSimulator pilot #3（E2E 域：模糊需求多轮澄清 + 文件更新）。"
