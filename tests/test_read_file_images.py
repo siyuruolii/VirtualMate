@@ -13,24 +13,29 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PIL import Image
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from virtualmate.adapters._provider_events import (
+    ProviderErrorEvent,
     ProviderEvent,
     ProviderResponseEndEvent,
     ProviderResponseStartEvent,
     ProviderTextDeltaEvent,
 )
-from virtualmate.adapters.provider import ModelInput
+from virtualmate.adapters.provider import ModelInput, ToolDefinition
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
+    AgentEndEvent,
     CompactionPolicy,
+    Tool,
+    ToolMetadata,
     ToolResultPruningPolicy,
     estimate_image_tokens,
 )
 from virtualmate.agent.compaction import ContextGovernor
+from virtualmate.agent.loop import run_agent_loop
 from virtualmate.agent.provider_events import AssistantSnapshot
-from virtualmate.agent.tool import ToolError
+from virtualmate.agent.tool import StopSignal, ToolError, ToolProgress
 from virtualmate.agent.tools import _image_io, read_file_tool, workspace_read_tools
 from virtualmate.desktop.__main__ import parse_model_vision
 from virtualmate.messages import (
@@ -454,3 +459,152 @@ class ReadFileImagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_summary_requests[0].ephemeral_tool_images, ())
         # Prefix containing tc1 was compacted, so retained request drops tc1's ephemeral image
         self.assertEqual(step.request.ephemeral_tool_images, ())
+
+    async def test_loop_does_not_resurrect_layer1_pruned_ephemeral_images(self) -> None:
+        att1 = ImageAttachment(
+            mime_type="image/png",
+            data_base64="AAAA",
+            width=512,
+            height=512,
+            label="one.png",
+        )
+        att2 = ImageAttachment(
+            mime_type="image/png",
+            data_base64="BBBB",
+            width=512,
+            height=512,
+            label="two.png",
+        )
+        att3 = ImageAttachment(
+            mime_type="image/png",
+            data_base64="CCCC",
+            width=512,
+            height=512,
+            label="three.png",
+        )
+        att4 = ImageAttachment(
+            mime_type="image/png",
+            data_base64="DDDD",
+            width=512,
+            height=512,
+            label="four.png",
+        )
+        attachments = {"one": att1, "two": att2, "three": att3, "four": att4}
+
+        async def _img_tool_execute(
+            arguments: dict[str, JsonValue],
+            _report: ToolProgress,
+            _stop: StopSignal | None,
+        ) -> ToolResult:
+            tag = str(arguments["tag"])
+            return ToolResult(
+                content=(TextContent(text=f"[{tag}] " + ("payload " * 60)),),
+                ephemeral_images=(attachments[tag],),
+            )
+
+        stub_tool = Tool(
+            ToolDefinition(
+                name="inspect_img",
+                description="Read test image",
+                parameters={
+                    "type": "object",
+                    "properties": {"tag": {"type": "string"}},
+                    "required": ["tag"],
+                },
+            ),
+            _img_tool_execute,
+            ToolMetadata(
+                domain="core",
+                risk_level="L0",
+                source="builtin",
+                content_trust="trusted",
+                idempotency="read_only",
+            ),
+        )
+
+        captured_requests: list[ModelInput] = []
+
+        class LoopImageModel(StreamingProvider):
+            """驱动多轮工具调用与一次 context_overflow 恢复以验证瞬态图片不复活。"""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self._step = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                captured_requests.append(request)
+                self._step += 1
+                yield ProviderResponseStartEvent(model="fixture")
+                if self._step <= 4:
+                    tags = ("one", "two", "three", "four")
+                    tag = tags[self._step - 1]
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(
+                            content=(
+                                ToolCallContent(
+                                    tool_call_id=f"tc{self._step}",
+                                    name="inspect_img",
+                                    arguments={"tag": tag},
+                                ),
+                            )
+                        ),
+                    )
+                elif self._step == 5:
+                    yield ProviderErrorEvent(
+                        error_kind="context_overflow",
+                        message="context_length_exceeded",
+                    )
+                else:
+                    yield ProviderTextDeltaEvent(delta="已完成检查。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(),
+                    )
+
+        governor = ContextGovernor(
+            pruning_policy=ToolResultPruningPolicy(
+                high_watermark_tokens=900,
+                low_watermark_tokens=880,
+                min_result_chars=20,
+            ),
+            compaction_policy=CompactionPolicy(
+                trigger_tokens=100_000,
+                keep_recent_tokens=10_000,
+            ),
+            allow_usage_anchor=False,
+        )
+        initial_context = ModelInput(
+            instructions="sys",
+            messages=(
+                UserMessage(message_id="u1", content=(TextContent(text="看图"),)),
+            ),
+        )
+        events = [
+            event
+            async for event in run_agent_loop(
+                initial_context,
+                LoopImageModel(),
+                "run-img-prune",
+                asyncio.Event(),
+                (stub_tool,),
+                compactor=governor,
+            )
+        ]
+        assert isinstance(events[-1], AgentEndEvent)
+        self.assertEqual(events[-1].status, "ok", events[-1].error)
+        image_ids_per_call = [
+            [call_id for call_id, _ in req.ephemeral_tool_images]
+            for req in captured_requests
+        ]
+        self.assertEqual(image_ids_per_call[0], [])
+        self.assertEqual(image_ids_per_call[1], ["tc1"])
+        self.assertEqual(image_ids_per_call[2], ["tc1", "tc2"])
+        # Round 4: prepare_before_round prunes tc1 and tc2, keeping tc3
+        self.assertEqual(image_ids_per_call[3], ["tc3"])
+        # Round 5: round-end _select_ephemeral_tool_images MUST NOT resurrect tc1 or tc2
+        self.assertEqual(image_ids_per_call[4], ["tc3", "tc4"])
+        # Round 6: after context_overflow forced L1 prune, only latest tc4 remains
+        self.assertEqual(image_ids_per_call[5], ["tc4"])

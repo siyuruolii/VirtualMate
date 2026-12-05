@@ -285,6 +285,7 @@ async def run_agent_loop(
                 request, should_compact = compactor.prepare_before_round(
                     request, round_number=number
                 )
+                run_ephemeral_images = dict(request.ephemeral_tool_images)
                 if should_compact:
                     trigger: CompactionTrigger = (
                         "watermark" if number == 1 else "inter_round"
@@ -314,12 +315,8 @@ async def run_agent_loop(
                     if step.event_status == "error":
                         yield finish("error", step.error or RUN_FAILURE)
                         return
-                    request = replace(
-                        step.request,
-                        ephemeral_tool_images=_select_ephemeral_tool_images(
-                            step.request.messages, run_ephemeral_images
-                        ),
-                    )
+                    request = step.request
+                    run_ephemeral_images = dict(request.ephemeral_tool_images)
 
             if (
                 final_round_wrap_up
@@ -405,12 +402,8 @@ async def run_agent_loop(
                     if step.event_status == "error":
                         yield finish("error", step.error or error)
                         return
-                    request = replace(
-                        step.request,
-                        ephemeral_tool_images=_select_ephemeral_tool_images(
-                            step.request.messages, run_ephemeral_images
-                        ),
-                    )
+                    request = step.request
+                    run_ephemeral_images = dict(request.ephemeral_tool_images)
                     continue
                 if status == "ok" and compactor is not None:
                     compactor.on_round_succeeded()

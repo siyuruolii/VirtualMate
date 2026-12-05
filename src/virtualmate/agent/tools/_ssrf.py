@@ -301,24 +301,54 @@ def _resolve_proxy_url(scheme: str, host: str) -> str | None:
     return None
 
 
+def _classify_verified_ip(
+    host: str,
+    raw_ip: str,
+    *,
+    allow_fake: bool,
+    saw_public: bool,
+    saw_fake: bool,
+) -> tuple[bool, bool]:
+    """校验单个解析 IP 属于纯公网地址或允许域名下的纯 Fake-IP，拒绝保留与混杂地址。"""
+    try:
+        parsed_ip = ipaddress.ip_address(raw_ip)
+    except ValueError as error:
+        raise ToolError(f"目标主机 {host} 返回无效 IP 地址：{raw_ip}") from error
+    if is_public_ip(parsed_ip):
+        saw_public = True
+    elif allow_fake and _is_fake_ip(parsed_ip):
+        saw_fake = True
+    else:
+        raise ToolError(
+            f"SSRF 安全策略拒绝连接非公网或保留 IP 地址：{raw_ip}（主机 {host}）。"
+        )
+    if saw_public and saw_fake:
+        raise ToolError(
+            f"SSRF 安全策略拒绝混杂公网与保留地址的解析结果：{raw_ip}（主机 {host}）。"
+        )
+    return saw_public, saw_fake
+
+
 def _verify_domain_before_proxy(host: str, port: int) -> None:
-    """启用代理时对域名执行本机 DNS SSRF 核验，拦截本地/内网保留 IP（放行 198.18.0.0/15 Fake-IP）。"""
+    """启用代理时对域名执行本机 DNS SSRF 核验，仅放行全公网 IP 或在允许时的全 Fake-IP (198.18.0.0/15)。"""
     if _is_literal_ip(host):
         return
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
         return
+    allow_fake = _allow_fake_ip()
+    saw_public = False
+    saw_fake = False
     for _family, _socktype, _proto, _, raw_sockaddr in infos:
         raw_ip = str(raw_sockaddr[0]).split("%", 1)[0]
-        try:
-            parsed_ip = ipaddress.ip_address(raw_ip)
-        except ValueError as error:
-            raise ToolError(f"目标主机 {host} 返回无效 IP 地址：{raw_ip}") from error
-        if not is_public_ip(parsed_ip) and not _is_fake_ip(parsed_ip):
-            raise ToolError(
-                f"SSRF 安全策略拒绝连接非公网或保留 IP 地址：{raw_ip}（主机 {host}）。"
-            )
+        saw_public, saw_fake = _classify_verified_ip(
+            host,
+            raw_ip,
+            allow_fake=allow_fake,
+            saw_public=saw_public,
+            saw_fake=saw_fake,
+        )
 
 
 def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -359,22 +389,13 @@ def resolve_and_verify_host(host: str, port: int) -> tuple[ResolvedAddress, ...]
     saw_fake = False
     for family, socktype, proto, _, raw_sockaddr in infos:
         raw_ip = str(raw_sockaddr[0]).split("%", 1)[0]
-        try:
-            parsed_ip = ipaddress.ip_address(raw_ip)
-        except ValueError as error:
-            raise ToolError(f"目标主机 {host} 返回无效 IP 地址：{raw_ip}") from error
-        if is_public_ip(parsed_ip):
-            saw_public = True
-        elif allow_fake_for_domain and _is_fake_ip(parsed_ip):
-            saw_fake = True
-        else:
-            raise ToolError(
-                f"SSRF 安全策略拒绝连接非公网或保留 IP 地址：{raw_ip}（主机 {host}）。"
-            )
-        if saw_public and saw_fake:
-            raise ToolError(
-                f"SSRF 安全策略拒绝混杂公网与保留地址的解析结果：{raw_ip}（主机 {host}）。"
-            )
+        saw_public, saw_fake = _classify_verified_ip(
+            host,
+            raw_ip,
+            allow_fake=allow_fake_for_domain,
+            saw_public=saw_public,
+            saw_fake=saw_fake,
+        )
         normalized_sockaddr: tuple[str, int] | tuple[str, int, int, int]
         if len(raw_sockaddr) >= 4:
             normalized_sockaddr = (

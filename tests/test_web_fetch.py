@@ -613,6 +613,35 @@ class WebFetchAndSsrfTest(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertIn("Hello from proxy", res_offline_dns.text)
 
+                # Proxy with VIRTUALMATE_WEB_ALLOW_FAKE_IP=0 must reject Fake-IP DNS
+                fake_only_dns = [
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.167", 80))
+                ]
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "VIRTUALMATE_WEB_PROXY": f"http://127.0.0.1:{proxy_port}",
+                            "VIRTUALMATE_WEB_ALLOW_FAKE_IP": "0",
+                        },
+                        clear=True,
+                    ),
+                    patch("socket.getaddrinfo", return_value=fake_only_dns),
+                    self.assertRaises(ToolError),
+                ):
+                    await fetch_url_safe("http://fake-disabled.example/")
+
+                # Proxy must also reject mixed public + Fake-IP DNS records
+                mixed_fake_dns = [
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80)),
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.167", 80)),
+                ]
+                with (
+                    patch("socket.getaddrinfo", return_value=mixed_fake_dns),
+                    self.assertRaises(ToolError),
+                ):
+                    await fetch_url_safe("http://mixed-fake.example/")
+
             # 4b) Auto mode falls back to urllib.request.getproxies() & proxy_bypass()
             with (
                 patch.dict(os.environ, {}, clear=True),
