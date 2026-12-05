@@ -21,7 +21,7 @@ Verified against: main@6dda379 (2026-12-05)
 - **零配置可用默认源与多供应商路由**：
   - **默认免费端点**：未配置外部 API Key 时，默认直连 Exa 公开 MCP JSON-RPC 搜索端点（`https://mcp.exa.ai/mcp`），实现零凭据开箱即用；
   - **环境变量覆盖与优先级**：新增 `VIRTUALMATE_WEB_SEARCH_PROVIDER`（允许值 `auto | exa | tavily | brave`，默认 `auto`）。在 `auto` 模式下按 `TAVILY_API_KEY` → `BRAVE_API_KEY` → Exa 默认端点的顺序自动选择；显式指定 `tavily` 或 `brave` 时要求对应 Key 已配置（缺失时 fail-closed 返回可自愈的明确配置错误提示，不静默回退）；
-  - 全部搜索请求复用并遵守 SSRF 安全边界，返回结果清洗后包裹 `<untrusted_content source="web_search">` 数据围栏。
+  - 全部搜索请求复用并遵守 SSRF 安全边界（含 `VIRTUALMATE_WEB_PROXY` 系统代理/显式代理隧道与 `VIRTUALMATE_WEB_ALLOW_FAKE_IP` TUN Fake-IP `198.18.0.0/15` 兼容，默认开启），返回结果清洗后包裹 `<untrusted_content source="web_search">` 数据围栏。
 - **纯联网调研链免审放行与本地污点隔离（`local_tainted` vs 网页污点）**：
   - 此前一旦调用 `web_fetch` 产生网页污点，后续即使在同一轮纯联网调研中继续抓取搜索结果 URL 也会触发审批疲劳；但若放宽本地文件污点后的联网请求，则会重新打开「读取本地敏感/工作区数据 → 通过 URL 查询参数外泄」的致命三角通道。
   - 因此将污点判定拆分为**两类正交事实**：
@@ -32,9 +32,9 @@ Verified against: main@6dda379 (2026-12-05)
 
 - **为未来工具规模扩展铺设零依赖延迟加载底座**：
   - 新增 `tool_search` 元工具（`domain="core"`、`risk_level="L0"`、`content_trust="trusted"`、`always_on=True`、`idempotency="read_only"`），基于零外部依赖的词元匹配（含英文词切分与 **CJK 双字 bigram** 分词）及精确批量加载语法 `select:ToolA,ToolB`，从当前运行策略允许但标记为 `always_on=False` 的延迟工具池中检索并解锁工具。
-- **现阶段全部 16 枚内置工具保持常驻与自动隐藏**：
-  - 本版本中全部 16 枚内置业务工具（含新增 `web_search` 及 `explore`）**依然保持 `always_on=True`**；
-  - **自动隐藏机制**：当当前运行策略过滤后不存在任何延迟工具（0 个 `always_on=False` 可用工具）时，`filter_permitted_tools` 自动隐藏 `tool_search`（不向模型下发、也不浪费系统提示词与工具 schema token）。
+- **现阶段全部 16 枚业务内置工具保持常驻与自动隐藏**：
+  - 本版本中全部 16 枚业务内置工具（含新增 `web_search` 与 `explore`）**依然保持 `always_on=True`**，连同条件暴露的 `tool_search` 元工具共 17 枚内置工具；
+  - **自动隐藏机制**：当当前运行策略过滤后不存在任何延迟工具（0 个 `always_on=False` 可用工具）时，`filter_permitted_tools` / 装配层自动隐藏 `tool_search`（不向模型下发、也不浪费系统提示词与工具 schema token）。
 - **Fail-Closed 运行时守卫与尾部追加保缓存**：
   - 若模型在未加载某个延迟工具时直接幻觉调用该工具，权限求值器必须 **fail-closed** 返回 `Deny(code="tool_not_loaded", error_type="denied")`，提示其先通过 `tool_search` 检索加载；
   - 一旦通过 `tool_search` 解锁延迟工具，记录进本次运行的动态解锁集合并在后续模型轮次中**严格追加至 `request.tools` 列表尾部**（按首次加载顺序），绝不插入或重排前方常驻工具序列，从而保护 Prompt Cache 前缀命中率。
@@ -43,7 +43,7 @@ Verified against: main@6dda379 (2026-12-05)
 
 - **能力边界与环境开关**：
   - 扩展 `read_file` 支持读取常见位图图片（PNG、JPEG、WebP、GIF），通过 **`Pillow`** 读取文件头魔数识别真实图像格式（而非仅信扩展名），防止伪装扩展名或畸形载荷；
-  - 新增环境变量 `VIRTUALMATE_MODEL_VISION`（布尔解析，**默认 `false`**）：当关闭时，`read_file` 识别到图片文件后安全返回图片格式、尺寸、文件大小等文本元数据及开启视觉能力的提示，**不向模型发送图片字节**，确保不具备多模态能力的文本模型（如纯文本推理模型）稳定工作。
+  - 新增环境变量 `VIRTUALMATE_MODEL_VISION`（布尔解析支持 `1/true` 与 `0/false`，**默认 `false`**）：当关闭时，`read_file` 识别到图片文件后安全返回图片格式、尺寸、文件大小等文本元数据及开启视觉能力的提示，**不向模型发送图片字节**，确保不具备多模态能力的文本模型（如纯文本推理模型）稳定工作。
 - **安全预处理与尺寸/体积上限**：
   - 启用 `Pillow` 解压炸弹像素上限防护（`Image.MAX_IMAGE_PIXELS`）；
   - 自动执行 EXIF 方向校正（`ImageOps.exif_transpose`），并将长边等比缩放至 **最大 `1568px`**，编码控制目标体积 **`<= 2 MiB`**（超限时按格式质量/尺寸降级压缩，仍不可达时返回明确可自愈错误）；
