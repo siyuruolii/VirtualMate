@@ -48,6 +48,7 @@ from virtualmate.agent import (
     MemoryStore,
     Model,
     ToolResultPruningPolicy,
+    detect_messages_language,
     estimate_message_token_units,
     make_pre_compaction_memory_hook,
     run_memory_consolidation,
@@ -1074,6 +1075,7 @@ async def _run_memory_extraction_async(
                 transcript=transcript,
                 today_local=chunk_today,
                 source_entry_id=entry_ids_by_msg_id.get(window[-1].message_id),
+                target_language=detect_messages_language(window),
             )
 
         final_maint = memories_repo.maintenance_state(role_id)

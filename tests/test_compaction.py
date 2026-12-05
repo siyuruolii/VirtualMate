@@ -159,6 +159,44 @@ class CompactionPromptsAndGovernorTest(unittest.TestCase):
         self.assertIsNone(detect_dominant_language("こんにちは、元気ですか"))
         self.assertIsNone(detect_dominant_language("안녕하세요 반갑습니다"))
 
+        # Chinese prompts with URLs, file paths, code blocks, stack traces, or short quoted EN must NOT become "en"
+        self.assertNotEqual(
+            detect_dominant_language(
+                "读一下 src/virtualmate/evaluation/benchmarks/longmemeval.py"
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_dominant_language(
+                "帮我看下 https://docs.python.org/3/library/asyncio-task.html#creating-tasks"
+            ),
+            "zh",
+        )
+        self.assertNotEqual(
+            detect_dominant_language(
+                "翻译：The quick brown fox jumps over the lazy dog"
+            ),
+            "en",
+        )
+        self.assertNotEqual(
+            detect_dominant_language(
+                "帮改个 bug：TypeError: cannot unpack non-iterable NoneType object"
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_dominant_language(
+                "帮我解释这段代码 `def foo(bar_baz): return bar_baz` 的意思"
+            ),
+            "zh",
+        )
+        self.assertEqual(
+            detect_dominant_language(
+                "My friend calls me 小明 and we live in Seattle near Pike Place Market."
+            ),
+            "en",
+        )
+
         # Chinese user turn + huge English ToolResultMessage must STILL detect "zh"
         zh_with_en_tool: tuple[Message, ...] = (
             _user("u1", "帮我看看这个报错日志是什么原因？"),
@@ -1314,6 +1352,25 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(res_zh.rejected_reason)
         self.assertEqual(recorded[2].instructions, COMPACTION_INITIAL_SYSTEM_PROMPT)
+
+        # Rolling compaction with short/ambiguous prefix falls back to previous_summary language ("en")
+        ambiguous_en_prefix: tuple[Message, ...] = (
+            _user("u2", "OK"),
+            _assistant("a2", "Done!"),
+        )
+        res_roll_en = await generate_compaction_summary(
+            prefix=ambiguous_en_prefix,
+            previous_summary="### Key Facts & User Decisions\n- User is planning a summer trip to Portland with friends.",
+            previous_summary_token_units=2000,
+            prefix_tokens=300,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_roll_en.rejected_reason)
+        self.assertEqual(recorded[3].instructions, COMPACTION_UPDATE_SYSTEM_PROMPT_EN)
 
 
 if __name__ == "__main__":

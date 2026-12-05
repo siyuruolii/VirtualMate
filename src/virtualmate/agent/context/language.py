@@ -11,7 +11,21 @@ from virtualmate.messages import AssistantMessage, Message, TextContent, UserMes
 type DominantLanguage = Literal["zh", "en"]
 
 _ASCII_ALPHA_RUN_RE = re.compile(r"[A-Za-z]+")
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:[A-Za-z]:)?[A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)+"
+)
 _MAX_NATURAL_WORD_LEN = 40
+
+
+def _strip_technical_spans(text: str) -> str:
+    """移除代码块、行内代码、URL 与文件相对/绝对路径，避免技术标识符干扰自然语种检测。"""
+    cleaned = _FENCED_CODE_RE.sub(" ", text)
+    cleaned = _INLINE_CODE_RE.sub(" ", cleaned)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    return _PATH_RE.sub(" ", cleaned)
 
 
 def _is_han_char(char: str) -> bool:
@@ -32,12 +46,13 @@ def _message_plain_text(message: UserMessage | AssistantMessage) -> str:
 
 
 def detect_dominant_language(text: str) -> DominantLanguage | None:
-    """按汉字、自然英文单词及其它字母比例确定性判定主语种，忽略超长伪词串与混淆输入。"""
+    """按汉字、自然英文单词及其它字母比例确定性判定主语种，忽略技术片段与混淆输入。"""
     if not text or not text.strip():
         return None
+    stripped = _strip_technical_spans(text)
     cjk = 0
     other_alpha = 0
-    for char in text:
+    for char in stripped:
         if _is_han_char(char):
             cjk += 1
         elif not char.isascii() and char.isalpha():
@@ -45,7 +60,7 @@ def detect_dominant_language(text: str) -> DominantLanguage | None:
 
     natural_words = [
         run
-        for run in _ASCII_ALPHA_RUN_RE.findall(text)
+        for run in _ASCII_ALPHA_RUN_RE.findall(stripped)
         if len(run) <= _MAX_NATURAL_WORD_LEN
     ]
     latin = sum(len(word) for word in natural_words)
@@ -54,7 +69,7 @@ def detect_dominant_language(text: str) -> DominantLanguage | None:
         len(natural_words) >= 3
         and latin >= 12
         and other_alpha * 10 <= latin
-        and (cjk == 0 or latin >= cjk * 12)
+        and (cjk == 0 or (latin >= 40 and latin >= cjk * 20))
     ):
         return "en"
     if cjk >= 4 and cjk * 4 >= latin and other_alpha * 5 <= cjk:

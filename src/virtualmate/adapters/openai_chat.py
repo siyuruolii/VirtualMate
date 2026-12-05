@@ -395,9 +395,11 @@ class OpenAIChatModel(StreamingProvider):
             pending_calls: dict[int, _PendingToolCall] = {}
             async with stream:
                 async for chunk in stream:
-                    if not started and chunk.model:
+                    if not started:
                         started = True
-                        yield ProviderResponseStartEvent(model=chunk.model)
+                        yield ProviderResponseStartEvent(
+                            model=chunk.model or self.model
+                        )
                     if chunk.usage is not None:
                         usage = chunk.usage
                     if not chunk.choices:

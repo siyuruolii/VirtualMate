@@ -1838,3 +1838,18 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
             today_local="2023-05-22",
         )
         self.assertIn("长期记忆提取器", model.requests[1].instructions)
+
+        zh_with_tool_call_line = (
+            "[用户] 帮我查下这个文档\n\n"
+            '[助手] [调用工具 read({"path": "docs/long_english_guide.md", "query": "detailed operational guide for clusters"})]\n\n'
+            "[助手] 找到了。"
+        )
+        await run_pre_compaction_flush(
+            model,
+            asyncio.Event(),
+            memory_store=store,
+            active_memories=(),
+            transcript=zh_with_tool_call_line,
+            today_local="2023-05-22",
+        )
+        self.assertIn("长期记忆提取器", model.requests[2].instructions)

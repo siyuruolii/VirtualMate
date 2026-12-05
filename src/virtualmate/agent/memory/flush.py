@@ -126,11 +126,15 @@ def _extract_dialogue_from_transcript(transcript: str) -> str:
             continue
         if line.startswith("[助手（已中断）] "):
             skipping_tool_body = False
-            dialogue_lines.append(line[len("[助手（已中断）] ") :])
+            rest = line[len("[助手（已中断）] ") :]
+            if not rest.startswith("[调用工具 "):
+                dialogue_lines.append(rest)
             continue
         if line.startswith("[助手] "):
             skipping_tool_body = False
-            dialogue_lines.append(line[len("[助手] ") :])
+            rest = line[len("[助手] ") :]
+            if not rest.startswith("[调用工具 "):
+                dialogue_lines.append(rest)
             continue
         if line.startswith("[调用工具 ") or line in (
             "[助手]",

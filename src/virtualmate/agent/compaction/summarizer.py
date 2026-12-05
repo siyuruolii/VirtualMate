@@ -16,6 +16,7 @@ from ..context import (
     CompactionTrigger,
     WorkspaceFileTracks,
     build_compaction_transcript,
+    detect_dominant_language,
     detect_messages_language,
     format_compaction_summary_section,
     text_token_units,
@@ -124,6 +125,8 @@ async def generate_compaction_summary(
         max_input_tokens=policy.max_summary_input_tokens,
     )
     target_language = detect_messages_language(prefix)
+    if target_language is None and previous_summary:
+        target_language = detect_dominant_language(previous_summary)
     if target_language == "en":
         system_prompt = (
             COMPACTION_UPDATE_SYSTEM_PROMPT_EN

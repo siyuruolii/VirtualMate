@@ -415,7 +415,13 @@ class RoleMemoryLifecycle:
         """在角色空闲时切换指定记忆的置顶标记，活跃记忆状态变化时记录带外置顶提醒。"""
         self._require_idle(role_id)
         before = self.memories.get_for_role(role_id, memory_id)
-        updated = self.memories.set_pinned(role_id, memory_id, pinned)
+        updated = (
+            self.memories.set_pinned(
+                role_id, memory_id, pinned, now=self._wall_now_iso()
+            )
+            if self._wall_clock is not None
+            else self.memories.set_pinned(role_id, memory_id, pinned)
+        )
         if (
             before is not None
             and before.status == "active"

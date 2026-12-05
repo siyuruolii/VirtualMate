@@ -850,6 +850,81 @@ class TestEvalV2LongMemEval(unittest.TestCase):
                 maint = memories_repo.maintenance_state(role.id)
                 self.assertEqual(maint.writes_since_consolidation, 0)
 
+    def test_memory_extract_tail_fallback_flush_routes_english_short_sessions(
+        self,
+    ) -> None:
+        from virtualmate.evaluation.benchmarks.longmemeval import (
+            LongMemEvalRecord,
+            LongMemEvalTurn,
+            synthesize_longmemeval_task,
+        )
+
+        flush_instructions: list[str] = []
+
+        class _CaptureFlushLangModel:
+            async def stream_response(
+                self, request: ModelInput, stop: asyncio.Event
+            ) -> AsyncGenerator[AssistantMessageEvent]:
+                del stop
+                yield AssistantStartEvent(
+                    partial=AssistantSnapshot(
+                        model="mock-lme", content=(), finish_reason=None
+                    )
+                )
+                if (
+                    "FlushPlan" in request.instructions
+                    or '"operations"' in request.instructions
+                ):
+                    flush_instructions.append(request.instructions)
+                    text = '{"operations": []}'
+                else:
+                    text = '{"merges": [], "archives": []}'
+                yield AssistantDoneEvent(
+                    reason="stop",
+                    message=AssistantSnapshot(
+                        model="mock-lme",
+                        content=(TextContent(text=text),),
+                        finish_reason="stop",
+                    ),
+                )
+
+        record = LongMemEvalRecord(
+            question_id="lme_fallback_en",
+            question_type="single-session-user",
+            question="What color do I like?",
+            answer="blue",
+            question_date="2023/05/30 (Tue) 10:00",
+            haystack_session_ids=("s1",),
+            haystack_dates=("2023/05/28 (Sun) 09:00",),
+            haystack_sessions=(
+                (
+                    LongMemEvalTurn(role="user", content="My favorite color is blue."),
+                    LongMemEvalTurn(role="assistant", content="Got it, blue!"),
+                ),
+            ),
+        )
+        task = synthesize_longmemeval_task(record)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset_dir = root / "ds"
+            dataset_dir.mkdir()
+            (dataset_dir / "longmemeval_s_cleaned.json").write_text(
+                json.dumps([record.model_dump()]), encoding="utf-8"
+            )
+            adapter = LongMemEvalAdapter(
+                extraction_model=_CaptureFlushLangModel(),
+                chunk_trigger_tokens=50_000,
+            )
+            adapter.prepare_snapshot(
+                task,
+                1,
+                output=root / "prep",
+                ingest_strategy="memory_extract",
+                dataset_dir=dataset_dir,
+            )
+        self.assertEqual(len(flush_instructions), 1)
+        self.assertIn("Output language MUST be English", flush_instructions[0])
+
 
 if __name__ == "__main__":
     unittest.main()

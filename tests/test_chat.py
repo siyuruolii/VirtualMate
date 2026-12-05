@@ -3258,6 +3258,13 @@ class ReferenceWallClockTest(unittest.IsolatedAsyncioTestCase):
                     listed = lifecycle.list(role.id, status="active")
                     self.assertEqual([m.id for m in listed], [note.id])
 
+                    pinned = lifecycle.set_pinned(role.id, note.id, True)
+                    self.assertTrue(pinned.pinned)
+                    self.assertTrue(pinned.updated_at.startswith("2023-05-31"))
+                    unpinned = lifecycle.set_pinned(role.id, note.id, False)
+                    self.assertFalse(unpinned.pinned)
+                    self.assertTrue(unpinned.updated_at.startswith("2023-05-31"))
+
                     chat.start(role.id, text="现在是什么时候？")
                     async with asyncio.timeout(5):
                         await ended.wait()

@@ -227,6 +227,59 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
             (12, 6, None),
         )
 
+    async def test_streams_chunks_when_chunk_model_is_empty(self) -> None:
+        sse = b"".join(
+            (
+                frame(
+                    {
+                        "model": "",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": "ok"},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                ),
+                frame(
+                    {
+                        "model": "",
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    }
+                ),
+                b"data: [DONE]\n\n",
+            )
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in run_turn(
+                    RoleProfile(name="test", soul="soul"),
+                    (),
+                    model=OpenAIChatModel(client, "configured-model"),
+                )
+            ]
+
+        end = events[-1]
+        assert isinstance(end, AgentEndEvent)
+        self.assertEqual(end.status, "ok")
+        message = next(
+            event.message for event in events if isinstance(event, MessageEndEvent)
+        )
+        assert isinstance(message, AssistantMessage)
+        self.assertEqual(message.model, "configured-model")
+        self.assertEqual(message_text(message), "ok")
+
     async def test_extracts_cached_tokens_from_openai_details_and_deepseek_extra(
         self,
     ) -> None:
