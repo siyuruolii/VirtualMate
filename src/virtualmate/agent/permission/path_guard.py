@@ -1,12 +1,16 @@
-"""提供纯同步工作区相对路径、敏感路径、恢复区屏蔽、cwd 解析与 URL SSRF 预检。"""
+"""提供纯同步文件系统路径解析、双路径敏感凭据拦截、信任写区判定、工作区删除路径校验与 URL SSRF 预检。"""
 
 import ipaddress
 import ntpath
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 TRASH_DIR_NAME = ".virtualmate_trash"
+RELATIVE_WITHOUT_WORKSPACE_ERROR = (
+    "未配置工作区目录，无法解析相对路径；请提供绝对路径或为角色配置工作区。"
+)
 
 _SENSITIVE_FILENAMES: frozenset[str] = frozenset(
     {".npmrc", ".pypirc", ".netrc", "credentials.json"}
@@ -39,8 +43,7 @@ def _is_sensitive_parts(parts: tuple[str, ...]) -> str | None:
             return "路径命中敏感配置拒绝清单：.git/config"
     filename = lower_parts[-1]
     if (
-        filename == ".env"
-        or filename.startswith(".env.")
+        filename.startswith(".env")
         or filename in _SENSITIVE_FILENAMES
         or filename.endswith(_SENSITIVE_EXTENSIONS)
         or filename.startswith(_SENSITIVE_KEY_PREFIXES)
@@ -50,14 +53,151 @@ def _is_sensitive_parts(parts: tuple[str, ...]) -> str | None:
     return None
 
 
+def _has_invalid_ads_or_reserved(path: Path, raw: str) -> str | None:
+    """检查路径段是否包含 Windows 备用数据流 ':'、系统保留名或非法结尾字符。"""
+    path_str = str(path)
+    if path.is_absolute():
+        _, tail = ntpath.splitdrive(path_str)
+        if ":" in tail:
+            return "路径包含非法备用数据流 ':'。"
+    elif ":" in path_str or ":" in raw:
+        return "路径包含非法备用数据流或未锚定驱动器号 ':'。"
+
+    segments = path.parts[1:] if path.anchor else path.parts
+    for part in segments:
+        if not part or part in (".", ".."):
+            continue
+        if ":" in part or ntpath.isreserved(part) or part.endswith((".", " ")):
+            return "路径包含非法段、备用数据流或系统保留名称。"
+    return None
+
+
+def _resolve_deepest_real_path(lexical: Path) -> Path:
+    """解析真实目标路径；若目标文件尚未存在，则从最深已存在祖先解析链接并保留后缀。"""
+    current = lexical
+    suffix_parts: list[str] = []
+    while True:
+        try:
+            current.lstat()
+            break
+        except (FileNotFoundError, NotADirectoryError):
+            parent = current.parent
+            if parent == current:
+                break
+            suffix_parts.append(current.name)
+            current = parent
+    resolved_base = current.resolve(strict=False)
+    for part in reversed(suffix_parts):
+        resolved_base = resolved_base / part
+    return resolved_base
+
+
+def resolve_fs_path(
+    raw: str,
+    workspace_root: Path | None,
+    *,
+    allow_dot: bool = False,
+) -> tuple[Path | None, str | None]:
+    """解析相对、绝对或 ~ 路径，并在词法路径与真实解析路径上双重校验敏感凭据拒绝清单。"""
+    if not raw or not raw.strip() or "\0" in raw:
+        return None, "路径不能为空且不能包含 NUL 字节。"
+
+    normalized_raw = raw.replace("\\", "/")
+    if not allow_dot and normalized_raw.strip() in (".", "./"):
+        return None, "请提供有效的文件路径。"
+
+    if normalized_raw.startswith("~"):
+        candidate = Path(normalized_raw).expanduser()
+        if not candidate.is_absolute():
+            return None, "无法展开用户主目录路径。"
+    else:
+        candidate = Path(normalized_raw)
+
+    invalid_reason = _has_invalid_ads_or_reserved(candidate, normalized_raw)
+    if invalid_reason is not None:
+        return None, invalid_reason
+
+    if candidate.is_absolute():
+        lexical = Path(os.path.normpath(str(candidate)))
+    else:
+        raw_segments = tuple(
+            part for part in candidate.parts if part not in ("", ".", "..")
+        )
+        if raw_segments:
+            sensitive_raw = _is_sensitive_parts(raw_segments)
+            if sensitive_raw is not None:
+                return None, sensitive_raw
+        if workspace_root is None:
+            return None, RELATIVE_WITHOUT_WORKSPACE_ERROR
+        lexical = Path(os.path.normpath(str(workspace_root / candidate)))
+
+    lexical_segments = lexical.parts[1:] if lexical.anchor else lexical.parts
+    if lexical_segments:
+        sensitive_lexical = _is_sensitive_parts(lexical_segments)
+        if sensitive_lexical is not None:
+            return None, sensitive_lexical
+
+    try:
+        resolved = _resolve_deepest_real_path(lexical)
+    except (OSError, RuntimeError):
+        return None, "无法解析目标路径。"
+
+    resolved_segments = resolved.parts[1:] if resolved.anchor else resolved.parts
+    if resolved_segments:
+        sensitive_resolved = _is_sensitive_parts(resolved_segments)
+        if sensitive_resolved is not None:
+            return None, sensitive_resolved
+
+    return resolved, None
+
+
+def is_in_trusted_write_zone(
+    resolved: Path,
+    workspace_root: Path | None,
+    allowed_directories: tuple[Path, ...],
+) -> bool:
+    """判定已解析目标路径是否位于当前工作区或全局信任目录白名单内。"""
+    try:
+        target_resolved = _resolve_deepest_real_path(resolved)
+    except (OSError, RuntimeError):
+        return False
+
+    if workspace_root is not None:
+        ws_resolved: Path | None = None
+        try:
+            candidate_ws = _resolve_deepest_real_path(workspace_root)
+            if not candidate_ws.exists() or candidate_ws.is_dir():
+                ws_resolved = candidate_ws
+        except (OSError, RuntimeError):
+            ws_resolved = None
+        if ws_resolved is not None and target_resolved.is_relative_to(ws_resolved):
+            return True
+
+    for root in allowed_directories:
+        try:
+            root_resolved = root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not root_resolved.is_dir():
+            continue
+        if target_resolved.is_relative_to(root_resolved):
+            return True
+    return False
+
+
 def check_workspace_path(
     raw: str, *, allow_dot: bool = False
 ) -> tuple[str | None, str | None]:
     """校验工作区相对路径安全性与敏感路径清单，返回 (规范化相对路径, 错误原因)。"""
     if not raw or "\0" in raw:
         return None, "请提供工作区内的有效相对路径。"
-    if raw.startswith(("/", "\\")) or ntpath.splitdrive(raw)[0]:
-        return None, "禁止使用绝对路径或驱动器路径，请提供工作区相对路径。"
+    if (
+        raw.startswith(("/", "\\"))
+        or raw == "~"
+        or raw.startswith(("~/", "~\\"))
+        or ntpath.splitdrive(raw)[0]
+    ):
+        return None, "禁止使用绝对路径、主目录路径或驱动器路径，请提供工作区相对路径。"
     unified = raw.replace("\\", "/")
     if allow_dot and unified in (".", "./"):
         return ".", None

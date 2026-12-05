@@ -22,20 +22,29 @@ from .models import (
     RunSecurityState,
 )
 from .path_guard import (
+    RELATIVE_WITHOUT_WORKSPACE_ERROR,
     check_url_ssrf_precheck,
     check_workspace_path,
+    is_in_trusted_write_zone,
     normalize_url,
+    resolve_fs_path,
     resolve_workspace_cwd,
 )
 from .shell_guard import check_shell_command
 
 WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
-    {"read", "write", "edit", "delete_file", "find_files", "search_files"}
+    {
+        "list_dir",
+        "glob",
+        "grep",
+        "read",
+        "write",
+        "edit",
+        "delete_file",
+    }
 )
+_DOT_ALLOWED_TOOLS: frozenset[str] = frozenset({"list_dir", "glob", "grep"})
 MAX_CONSECUTIVE_TOOL_FAILURES = 4
-_WORKSPACE_REQUIRED_DOMAINS: frozenset[str] = frozenset(
-    {"workspace_read", "workspace_write", "host_command"}
-)
 _DOMAIN_ORDER: dict[CapabilityDomain, int] = {
     "core": 0,
     "memory": 1,
@@ -50,9 +59,10 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "search_history": 1,
     "save_memory": 2,
     "archive_memory": 3,
-    "find_files": 0,
-    "read": 1,
-    "search_files": 2,
+    "list_dir": 0,
+    "glob": 1,
+    "read": 2,
+    "grep": 3,
     "write": 0,
     "edit": 1,
     "delete_file": 2,
@@ -63,10 +73,8 @@ _EXPLORE_DOMAIN_RANK = 6
 
 
 def is_explore_permitted(policy: RunPermissionPolicy) -> bool:
-    """判定运行策略是否启用了有效工作区只读或网页域，作为 explore 暴露的纵深门禁。"""
-    return (
-        "workspace_read" in policy.enabled_domains and policy.workspace_root is not None
-    ) or ("web" in policy.enabled_domains)
+    """判定运行策略是否启用了工作区只读或网页域，作为 explore 暴露的纵深门禁。"""
+    return "workspace_read" in policy.enabled_domains or "web" in policy.enabled_domains
 
 
 def _tool_sort_rank(tool: Tool) -> tuple[int, int]:
@@ -107,7 +115,7 @@ def check_core_invariants(
     updated = dict(normalized_args)
 
     if tool_name in WORKSPACE_PATH_TOOLS:
-        allow_dot = tool_name in ("find_files", "search_files")
+        allow_dot = tool_name in _DOT_ALLOWED_TOOLS
         raw_path = updated.get("path", "." if allow_dot else "")
         if not isinstance(raw_path, str):
             return updated, Deny(
@@ -116,18 +124,36 @@ def check_core_invariants(
                 code="invalid_args",
                 intent=intent,
             )
-        normalized_path, path_error = check_workspace_path(
-            raw_path, allow_dot=allow_dot
+        if tool_name == "delete_file":
+            normalized_path, path_error = check_workspace_path(
+                raw_path, allow_dot=False
+            )
+            if path_error is not None or normalized_path is None:
+                return updated, Deny(
+                    reason=path_error or "工作区路径未通过安全检查。",
+                    error_type="denied",
+                    code="sensitive_path",
+                    intent=intent,
+                )
+            if "path" in updated:
+                updated["path"] = normalized_path
+            return updated, None
+
+        resolved_path, path_error = resolve_fs_path(
+            raw_path, workspace_root, allow_dot=allow_dot
         )
-        if path_error is not None or normalized_path is None:
+        if path_error is not None or resolved_path is None:
+            deny_code: DenyCode = (
+                "workspace_unconfigured"
+                if path_error == RELATIVE_WITHOUT_WORKSPACE_ERROR
+                else "sensitive_path"
+            )
             return updated, Deny(
-                reason=path_error or "工作区路径未通过安全检查。",
+                reason=path_error or "目标路径未通过安全检查。",
                 error_type="denied",
-                code="sensitive_path",
+                code=deny_code,
                 intent=intent,
             )
-        if "path" in updated:
-            updated["path"] = normalized_path
         return updated, None
 
     if tool_name == "bash":
@@ -199,7 +225,9 @@ def check_core_invariants(
 
 
 def _build_approval_display(
-    tool_name: str, normalized_args: Mapping[str, JsonValue]
+    tool_name: str,
+    normalized_args: Mapping[str, JsonValue],
+    workspace_root: Path | None = None,
 ) -> tuple[str, dict[str, JsonValue]]:
     """构造审批卡片的高亮原始高风险参数快照与简要摘要。"""
     if tool_name == "bash":
@@ -216,6 +244,12 @@ def _build_approval_display(
     if tool_name == "delete_file":
         path = str(normalized_args.get("path", ""))
         return f"软删除文件至恢复区：{path}", {"path": path}
+    if tool_name in ("write", "edit"):
+        raw_path = str(normalized_args.get("path", ""))
+        resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
+        display_path = str(resolved_target) if resolved_target is not None else raw_path
+        verb = "写入工作区外文件" if tool_name == "write" else "编辑工作区外文件"
+        return f"{verb}：{display_path}", {"path": display_path}
     if tool_name == "web_fetch":
         url = str(normalized_args.get("url", ""))
         return f"抓取外部网页：{url}", {"url": url}
@@ -227,18 +261,28 @@ def _canonicalize_args_for_loop_guard(
     args_with_defaults: Mapping[str, JsonValue],
     workspace_root: Path | None,
 ) -> dict[str, JsonValue]:
-    """补齐默认值并归一化路径分隔符、cwd 实际路径与 URL，生成稳定的循环检测参数快照。"""
+    """补齐默认值并归一化路径、cwd 实际路径与 URL，生成稳定的循环检测参数快照。"""
     canonical = dict(args_with_defaults)
     if tool_name in WORKSPACE_PATH_TOOLS:
         raw_path = canonical.get("path")
         if isinstance(raw_path, str):
-            allow_dot = tool_name in ("find_files", "search_files")
-            normalized_path, _ = check_workspace_path(raw_path, allow_dot=allow_dot)
-            canonical["path"] = (
-                normalized_path
-                if normalized_path is not None
-                else raw_path.replace("\\", "/")
-            )
+            if tool_name == "delete_file":
+                normalized_path, _ = check_workspace_path(raw_path, allow_dot=False)
+                canonical["path"] = (
+                    normalized_path
+                    if normalized_path is not None
+                    else raw_path.replace("\\", "/")
+                )
+            else:
+                allow_dot = tool_name in _DOT_ALLOWED_TOOLS
+                resolved_path, _ = resolve_fs_path(
+                    raw_path, workspace_root, allow_dot=allow_dot
+                )
+                canonical["path"] = (
+                    str(resolved_path)
+                    if resolved_path is not None
+                    else raw_path.replace("\\", "/")
+                )
     elif tool_name == "bash":
         raw_cwd = canonical.get("cwd")
         if isinstance(raw_cwd, str) and workspace_root is not None:
@@ -305,7 +349,9 @@ def evaluate_decision(
         )
 
     workspace_root = policy.workspace_root
-    if tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS and workspace_root is None:
+    if (
+        tool_name == "delete_file" or tool.metadata.domain == "host_command"
+    ) and workspace_root is None:
         return (
             Deny(
                 reason=f"未配置工作区目录，不允许调用工具 {tool_name}。",
@@ -394,6 +440,13 @@ def evaluate_decision(
     needs_approval = (
         tool.metadata.source == "external" or tool.metadata.requires_approval_always
     )
+    if not needs_approval and tool_name in ("write", "edit"):
+        raw_path = str(final_args.get("path", ""))
+        resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
+        if resolved_target is None or not is_in_trusted_write_zone(
+            resolved_target, workspace_root, policy.allowed_directories
+        ):
+            needs_approval = True
     if not needs_approval and tool_name == "web_fetch" and next_security.tainted:
         target_url = str(final_args.get("url", ""))
         if target_url not in policy.user_provided_urls:
@@ -402,7 +455,9 @@ def evaluate_decision(
     if not needs_approval:
         return Allow(normalized_args=final_args, intent=intent), next_security
 
-    summary, display = _build_approval_display(tool_name, final_args)
+    summary, display = _build_approval_display(
+        tool_name, final_args, workspace_root=workspace_root
+    )
     taint_warning = (
         f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
         if next_security.tainted
@@ -448,12 +503,10 @@ def default_permission_policy(
     for tool in tools:
         if tool.metadata.source != "builtin":
             continue
-        if tool.metadata.domain == "host_command" and tool.workspace is None:
-            continue
         if (
-            tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
-            and workspace_root is None
-        ):
+            tool.definition.name == "delete_file"
+            or tool.metadata.domain == "host_command"
+        ) and tool.workspace is None:
             continue
         domains.add(tool.metadata.domain)
     return RunPermissionPolicy(
@@ -482,9 +535,8 @@ def filter_permitted_tools(
         if name == EXPLORE_TOOL and not is_explore_permitted(policy):
             continue
         if (
-            tool.metadata.domain in _WORKSPACE_REQUIRED_DOMAINS
-            and policy.workspace_root is None
-        ):
+            name == "delete_file" or tool.metadata.domain == "host_command"
+        ) and policy.workspace_root is None:
             continue
         seen_names.add(name)
         domain_rank, tool_rank = _tool_sort_rank(tool)

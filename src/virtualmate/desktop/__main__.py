@@ -37,7 +37,7 @@ from virtualmate.application import (
 )
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories, RoleMemory
-from virtualmate.roles import AvatarStore, Roles
+from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
 from virtualmate.storage import connect
 from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
@@ -59,12 +59,14 @@ from .protocol import (
     Request,
     ResolveApproval,
     Result,
+    RoleView,
     SendMessage,
     SetMemoryPinned,
     StopRun,
     Success,
     UpdateMemory,
     UpdateRole,
+    UpdateSettings,
 )
 
 
@@ -164,6 +166,41 @@ def write(message: BaseModel) -> None:
     print(json.dumps(message.model_dump(mode="json"), ensure_ascii=True), flush=True)
 
 
+def _role_view(
+    role: Role,
+    *,
+    workspaces: WorkspaceStore,
+    project_override: str | None,
+) -> RoleView:
+    """将领域角色模型转换为包含当前生效工作区路径的桌面端 RoleView。"""
+    effective = (
+        project_override or role.workspace_dir or str(workspaces.default_dir(role.id))
+    )
+    return RoleView(
+        id=role.id,
+        name=role.name,
+        soul=role.soul,
+        summary=role.summary,
+        relationship=role.relationship,
+        example_dialogue=role.example_dialogue,
+        avatar=role.avatar,
+        workspace_dir=role.workspace_dir,
+        effective_workspace_dir=effective,
+        created_at=role.created_at,
+        updated_at=role.updated_at,
+    )
+
+
+def _validation_error_message(error: ValidationError) -> str:
+    """从 Pydantic 校验异常提取安全的中文业务错误提示，避免回显原始输入。"""
+    for item in error.errors():
+        if item.get("type") == "value_error":
+            ctx = item.get("ctx")
+            if isinstance(ctx, dict) and isinstance(ctx.get("error"), ValueError):
+                return str(ctx["error"])
+    return "请求字段无效，请检查后重试。"
+
+
 def _dispatch_update_memory(
     memory_lifecycle: RoleMemoryLifecycle, update: UpdateMemory
 ) -> RoleMemory:
@@ -228,7 +265,7 @@ async def serve(
         model_name, context_window_tokens=context_window_tokens
     )
     project_override = _project_root_override(project_root)
-    with closing(connect(data_dir / "virtualmate-v7.sqlite3")) as connection:
+    with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):
@@ -237,6 +274,7 @@ async def serve(
             roles = Roles(connection)
             avatars = AvatarStore(data_dir / "avatars")
             avatars.prune_orphans(roles.list_avatar_filenames())
+            workspaces = WorkspaceStore(data_dir / "workspaces")
             conversations = Conversations(connection)
             memories = RoleMemories(connection)
             app_settings = AppSettings(connection)
@@ -251,6 +289,7 @@ async def serve(
                 lambda update: write(Notification(update=update)),
                 settings=app_settings,
                 project_root=project_root,
+                workspaces=workspaces,
                 model_name=model_name,
                 context_window_tokens=context_window_tokens,
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
@@ -289,6 +328,7 @@ async def serve(
                 avatars=avatars,
                 conversations=conversations,
                 on_persona_updated=chat.invalidate_memory_snapshot,
+                workspaces=workspaces,
             )
 
             def dispatch(request: Request) -> Result:
@@ -296,20 +336,38 @@ async def serve(
                 match request.method:
                     case "roles.list":
                         Params.model_validate(request.params)
-                        return role_lifecycle.list()
+                        return [
+                            _role_view(
+                                item,
+                                workspaces=workspaces,
+                                project_override=project_override,
+                            )
+                            for item in role_lifecycle.list()
+                        ]
                     case "roles.get":
-                        return role_lifecycle.get(
+                        role_item = role_lifecycle.get(
                             ForRole.model_validate(request.params).role_id
+                        )
+                        return _role_view(
+                            role_item,
+                            workspaces=workspaces,
+                            project_override=project_override,
                         )
                     case "roles.create":
                         role = CreateRole.model_validate(request.params)
-                        return role_lifecycle.create(
+                        created_role = role_lifecycle.create(
                             role.name,
                             role.soul,
                             summary=role.summary,
                             relationship=role.relationship,
                             example_dialogue=role.example_dialogue,
                             avatar_base64=role.avatar_base64,
+                            workspace_dir=role.workspace_dir,
+                        )
+                        return _role_view(
+                            created_role,
+                            workspaces=workspaces,
+                            project_override=project_override,
                         )
                     case "roles.update":
                         role_update = UpdateRole.model_validate(request.params)
@@ -327,15 +385,33 @@ async def serve(
                                 avatar_base64 = encoded
                             case _:
                                 assert_never(role_update.avatar)
-                        return role_lifecycle.update(
-                            role_update.role_id,
-                            name=role_update.name,
-                            soul=role_update.soul,
-                            summary=role_update.summary,
-                            relationship=role_update.relationship,
-                            example_dialogue=role_update.example_dialogue,
-                            avatar_action=avatar_action,
-                            avatar_base64=avatar_base64,
+                        if "workspace_dir" in role_update.model_fields_set:
+                            updated_role = role_lifecycle.update(
+                                role_update.role_id,
+                                name=role_update.name,
+                                soul=role_update.soul,
+                                summary=role_update.summary,
+                                relationship=role_update.relationship,
+                                example_dialogue=role_update.example_dialogue,
+                                avatar_action=avatar_action,
+                                avatar_base64=avatar_base64,
+                                workspace_dir=role_update.workspace_dir,
+                            )
+                        else:
+                            updated_role = role_lifecycle.update(
+                                role_update.role_id,
+                                name=role_update.name,
+                                soul=role_update.soul,
+                                summary=role_update.summary,
+                                relationship=role_update.relationship,
+                                example_dialogue=role_update.example_dialogue,
+                                avatar_action=avatar_action,
+                                avatar_base64=avatar_base64,
+                            )
+                        return _role_view(
+                            updated_role,
+                            workspaces=workspaces,
+                            project_override=project_override,
                         )
                     case "roles.delete":
                         role_lifecycle.delete(
@@ -391,8 +467,17 @@ async def serve(
                             project_root_override=project_override,
                         )
                     case "settings.update":
+                        settings_req = UpdateSettings.model_validate(request.params)
                         updated_settings = settings_lifecycle.update(
-                            GlobalCapabilitySettings.model_validate(request.params)
+                            GlobalCapabilitySettings(
+                                allowed_directories=tuple(
+                                    settings_req.allowed_directories
+                                ),
+                                workspace_read_enabled=settings_req.workspace_read_enabled,
+                                workspace_write_enabled=settings_req.workspace_write_enabled,
+                                web_enabled=settings_req.web_enabled,
+                                host_command_enabled=settings_req.host_command_enabled,
+                            )
                         )
                         return DesktopSettingsState(
                             settings=updated_settings,
@@ -465,7 +550,11 @@ async def serve(
                         response: Success | Failure = Success(
                             id=request.id, result=dispatch(request)
                         )
-                    except (ValidationError, json.JSONDecodeError):
+                    except ValidationError as error:
+                        response = Failure(
+                            id=request_id, error=_validation_error_message(error)
+                        )
+                    except json.JSONDecodeError:
                         response = Failure(
                             id=request_id, error="请求字段无效，请检查后重试。"
                         )

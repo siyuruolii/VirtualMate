@@ -65,7 +65,7 @@ criteria_partial = "写入了主要信息，但目标文件格式零乱或遗漏
 criteria_fail = "未能创建目标汇总文件、信息张冠李戴或遗漏模块。"
 
 [tasks.reference_fixtures]
-expected_tools = ["find_files", "read", "write"]
+expected_tools = ["glob", "read", "write"]
 expected_files = { "summary/progress.md" = "# 模块进度汇总\n- 网关限流：已完成（周明）\n- 账单对账：进行中（林溪）\n- 告警推送：待启动（陈默）\n" }
 notes = "端到端多文件归集与落盘。"
 

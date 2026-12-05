@@ -131,7 +131,7 @@ allowed_importers = ["virtualmate.storage"]
 [[tool.importlinter.contracts]]
 name = "Role callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.roles.role"]
+protected_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.roles.role", "virtualmate.roles.workspaces"]
 allowed_importers = ["virtualmate.roles"]
 
 [[tool.importlinter.contracts]]
@@ -169,7 +169,7 @@ allowed_importers = ["virtualmate.desktop"]
 name = "Domain models are independent of persistence"
 type = "forbidden"
 source_modules = ["virtualmate.roles.role", "virtualmate.settings.settings", "virtualmate.role_memory.memory", "virtualmate.role_memory.governance", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.memory", "virtualmate.agent.permission", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
-forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.settings.repository", "virtualmate.role_memory.repository", "virtualmate.role_memory._helpers", "virtualmate.role_memory._search", "virtualmate.role_memory._writes", "virtualmate.conversations.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]
+forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.roles.workspaces", "virtualmate.settings.repository", "virtualmate.role_memory.repository", "virtualmate.role_memory._helpers", "virtualmate.role_memory._search", "virtualmate.role_memory._writes", "virtualmate.conversations.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]
 
 [[tool.importlinter.contracts]]
 name = "Eval models, specs, and graders are independent of runtime and SQLite"

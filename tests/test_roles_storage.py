@@ -26,7 +26,7 @@ from virtualmate.messages import (
     UserMessage,
 )
 from virtualmate.role_memory import RoleMemories
-from virtualmate.roles import Role, Roles
+from virtualmate.roles import Role, Roles, WorkspaceStore
 from virtualmate.storage import SCHEMA_VERSION, connect
 
 AVATAR_PNG = "0123456789abcdef0123456789abcdef.png"
@@ -139,6 +139,7 @@ class RoleModelValidationTest(unittest.TestCase):
             "relationship",
             "example_dialogue",
             "avatar",
+            "workspace_dir",
             "created_at",
             "updated_at",
         ):
@@ -187,10 +188,47 @@ class RoleModelValidationTest(unittest.TestCase):
             ):
                 self._make_role(avatar=bad_avatar)
 
+    def test_workspace_dir_validation_and_check_dir_exists_context(self) -> None:
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            valid_dir = base / "ws"
+            valid_dir.mkdir()
+            file_path = base / "file.txt"
+            file_path.write_text("x", encoding="utf-8")
+
+            self.assertIsNone(self._make_role().workspace_dir)
+            for blank in ("", "   ", "\t\n"):
+                self.assertIsNone(self._make_role(workspace_dir=blank).workspace_dir)
+
+            configured = self._make_role(workspace_dir=f"  {valid_dir}  ")
+            self.assertEqual(configured.workspace_dir, str(valid_dir))
+
+            for bad_ws in (
+                "relative/path",
+                str(base / "missing"),
+                str(file_path),
+                f"{valid_dir}\0bad",
+            ):
+                with self.subTest(bad_ws=bad_ws), self.assertRaises(ValidationError):
+                    self._make_role(workspace_dir=bad_ws)
+
+            skipped = Role.model_validate(
+                {
+                    "id": "0123456789abcdef0123456789abcdef",
+                    "name": "小岚",
+                    "soul": "温柔而坚定的朋友。",
+                    "workspace_dir": str(base / "missing"),
+                    "created_at": "2026-11-26T00:00:00+00:00",
+                    "updated_at": "2026-11-26T00:00:00+00:00",
+                },
+                context={"check_dir_exists": False},
+            )
+            self.assertEqual(skipped.workspace_dir, str(base / "missing"))
+
 
 class StorageAndRolesRepositoryTest(unittest.TestCase):
     def test_storage_schema_version_and_fast_fail_on_incompatible_db(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertEqual(SCHEMA_VERSION, 8)
         with TemporaryDirectory() as directory:
             base = Path(directory)
 
@@ -202,8 +240,8 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 connect(v0_path)
 
-            # v2 through v6 DBs with existing tables fail fast
-            for legacy_version in (2, 3, 4, 5, 6):
+            # v2 through v7 DBs with existing tables fail fast
+            for legacy_version in (2, 3, 4, 5, 6, 7):
                 legacy_path = base / f"legacy-v{legacy_version}.sqlite3"
                 with closing(sqlite3.connect(legacy_path)) as raw:
                     raw.execute("CREATE TABLE roles (id TEXT PRIMARY KEY)")
@@ -215,14 +253,14 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             # Empty DB with unexpected non-zero user_version fails fast
             bad_empty_path = base / "bad-version.sqlite3"
             with closing(sqlite3.connect(bad_empty_path)) as raw:
-                raw.execute("PRAGMA user_version = 6")
+                raw.execute("PRAGMA user_version = 7")
                 raw.commit()
             with self.assertRaises(ValueError):
                 connect(bad_empty_path)
 
-            # Fresh v7 DB sets user_version=7, foreign_keys=ON, app_settings, and v7 FTS tables
-            v7_path = base / "virtualmate-v7.sqlite3"
-            with closing(connect(v7_path)) as conn:
+            # Fresh v8 DB sets user_version=8, foreign_keys=ON, app_settings, workspace_dir, and FTS tables
+            v8_path = base / "virtualmate-v8.sqlite3"
+            with closing(connect(v8_path)) as conn:
                 self.assertEqual(
                     conn.execute("PRAGMA user_version").fetchone()[0],
                     SCHEMA_VERSION,
@@ -248,7 +286,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                     for row in conn.execute("PRAGMA table_info(roles)").fetchall()
                 }
                 self.assertNotIn("capabilities", role_columns)
-                self.assertNotIn("workspace_dir", role_columns)
+                self.assertIn("workspace_dir", role_columns)
                 indexes = {
                     row[0]
                     for row in conn.execute(
@@ -259,9 +297,15 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 self.assertIn("idx_role_memories_active", indexes)
                 self.assertIn("idx_role_memories_notes_expiry", indexes)
 
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(
+                        """INSERT INTO roles (id, name, soul, workspace_dir, created_at, updated_at)
+                           VALUES ('bad-ws', 'n', 's', '   ', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')"""
+                    )
+
     def test_create_update_list_delete_and_persistence_across_reopen(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v7.sqlite3"
+            db_path = Path(directory) / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 first = roles.create(
@@ -358,6 +402,97 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "角色不存在。"):
                     reopened_roles.update(first.id, name="x", soul="y")
 
+    def test_role_workspace_dir_persistence_and_workspace_store(self) -> None:
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            custom_ws_1 = (base / "custom-ws-1").resolve()
+            custom_ws_2 = (base / "custom-ws-2").resolve()
+            custom_ws_1.mkdir()
+            custom_ws_2.mkdir()
+            managed_root = base / "workspaces"
+            store = WorkspaceStore(managed_root)
+
+            for bad_id in (
+                "",
+                "   ",
+                ".",
+                "..",
+                "../evil",
+                "a/b",
+                r"a\b",
+                "C:foo",
+                "CON",
+                "role.",
+                "role ",
+                "bad\0id",
+            ):
+                with self.subTest(bad_id=bad_id), self.assertRaises(ValueError):
+                    store.default_dir(bad_id)
+
+            db_path = base / "virtualmate-v8.sqlite3"
+            with closing(connect(db_path)) as conn:
+                roles = Roles(conn)
+                r1 = roles.create("角色一", "温和", workspace_dir=str(custom_ws_1))
+                r2 = roles.create("角色二", "严谨")
+                self.assertEqual(r1.workspace_dir, str(custom_ws_1))
+                self.assertIsNone(r2.workspace_dir)
+
+                # Default update preserves workspace_dir; explicit update changes or clears it
+                r1_kept = roles.update(r1.id, name="角色一·改", soul="温和坚定")
+                self.assertEqual(r1_kept.workspace_dir, str(custom_ws_1))
+
+                r1_moved = roles.update(
+                    r1.id,
+                    name=r1_kept.name,
+                    soul=r1_kept.soul,
+                    workspace_dir=str(custom_ws_2),
+                )
+                self.assertEqual(r1_moved.workspace_dir, str(custom_ws_2))
+
+                r2_cleared = roles.update(
+                    r2.id,
+                    name=r2.name,
+                    soul=r2.soul,
+                    workspace_dir=str(custom_ws_1),
+                )
+                self.assertEqual(r2_cleared.workspace_dir, str(custom_ws_1))
+                r2_restored = roles.update(
+                    r2.id,
+                    name=r2.name,
+                    soul=r2.soul,
+                    workspace_dir=None,
+                )
+                self.assertIsNone(r2_restored.workspace_dir)
+
+                # Deleting custom_ws_2 from disk must NOT crash list()/get()/name-only update
+                custom_ws_2.rmdir()
+                loaded = roles.get(r1.id)
+                self.assertEqual(loaded.workspace_dir, str(custom_ws_2))
+                self.assertEqual(len(roles.list()), 2)
+                renamed = roles.update(r1.id, name="角色一·再改", soul="仍然可用")
+                self.assertEqual(renamed.workspace_dir, str(custom_ws_2))
+
+            # WorkspaceStore ensures managed dir, rejects symlinks, and only deletes <root>/<role_id>
+            ensured = store.ensure_default("role-alpha")
+            self.assertEqual(ensured, store.default_dir("role-alpha"))
+            self.assertTrue(ensured.is_dir())
+            (ensured / "note.txt").write_text("managed", encoding="utf-8")
+            store.delete_managed_best_effort("role-alpha")
+            self.assertFalse(ensured.exists())
+            self.assertTrue(custom_ws_1.exists())
+
+            sym_dir = store.default_dir("role-sym")
+            try:
+                sym_dir.symlink_to(custom_ws_1, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(ValueError):
+                    store.ensure_default("role-sym")
+                (custom_ws_1 / "keep.txt").write_text("important", encoding="utf-8")
+                store.delete_managed_best_effort("role-sym")
+                self.assertTrue((custom_ws_1 / "keep.txt").exists())
+
     def test_delete_cascades_conversations_messages_and_memories_only_for_target_role(
         self,
     ) -> None:
@@ -445,7 +580,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
     ) -> None:
         entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v7.sqlite3"
+            db_path = Path(directory) / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)

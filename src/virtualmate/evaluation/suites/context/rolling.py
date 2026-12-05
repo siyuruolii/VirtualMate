@@ -409,8 +409,8 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
     stage2_a_rel = "logs/stage2-a.log"
     stage2_tail_rel = "logs/stage2-tail.log"
 
-    stage1_log_chars = 2_800 if is_fixture else 3_600
-    stage2_log_chars = 1_200 if is_fixture else 2_400
+    stage1_log_chars = 2_300 if is_fixture else 3_600
+    stage2_log_chars = 980 if is_fixture else 2_400
     filler_s1 = 580 if is_fixture else 1_800
     filler_s2_mid = 350 if is_fixture else 1_200
     filler_s2_late = 950 if is_fixture else 2_000

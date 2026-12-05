@@ -1,4 +1,4 @@
-"""持久化角色身份、角色卡设定与头像文件名，并在数据库记录和角色模型之间转换。"""
+"""持久化角色身份、角色卡设定、头像文件名与可选工作区目录，并在数据库记录和角色模型之间转换。"""
 
 import sqlite3
 from datetime import UTC, datetime
@@ -8,24 +8,29 @@ from uuid import uuid4
 from .role import Role
 
 _KEEP_AVATAR = object()
+_KEEP_WORKSPACE_DIR = object()
 _ROLE_COLUMNS = (
     "id, name, soul, summary, relationship, example_dialogue, "
-    "avatar, created_at, updated_at"
+    "avatar, workspace_dir, created_at, updated_at"
 )
 
 
 def _row_to_role(row: sqlite3.Row) -> Role:
-    """将数据库角色记录转换为严格的 Role 领域模型。"""
-    return Role(
-        id=row["id"],
-        name=row["name"],
-        soul=row["soul"],
-        summary=row["summary"],
-        relationship=row["relationship"],
-        example_dialogue=row["example_dialogue"],
-        avatar=row["avatar"],
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+    """将数据库角色记录转换为 Role 领域模型，读取时跳过工作区目录存在性校验。"""
+    return Role.model_validate(
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "soul": row["soul"],
+            "summary": row["summary"],
+            "relationship": row["relationship"],
+            "example_dialogue": row["example_dialogue"],
+            "avatar": row["avatar"],
+            "workspace_dir": row["workspace_dir"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        },
+        context={"check_dir_exists": False},
     )
 
 
@@ -45,6 +50,7 @@ class Roles:
         relationship: str | None = None,
         example_dialogue: str | None = None,
         avatar: str | None = None,
+        workspace_dir: str | None = None,
     ) -> Role:
         """校验角色字段，为新角色分配稳定标识与 UTC 时间戳并写入数据库。"""
         now = datetime.now(UTC).isoformat()
@@ -56,12 +62,13 @@ class Roles:
             relationship=relationship,
             example_dialogue=example_dialogue,
             avatar=avatar,
+            workspace_dir=workspace_dir,
             created_at=now,
             updated_at=now,
         )
         with self.connection:
             self.connection.execute(
-                f"INSERT INTO roles ({_ROLE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO roles ({_ROLE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     role.id,
                     role.name,
@@ -70,6 +77,7 @@ class Roles:
                     role.relationship,
                     role.example_dialogue,
                     role.avatar,
+                    role.workspace_dir,
                     role.created_at,
                     role.updated_at,
                 ),
@@ -104,20 +112,30 @@ class Roles:
         relationship: str | None = None,
         example_dialogue: str | None = None,
         avatar: str | None | object = _KEEP_AVATAR,
+        workspace_dir: str | None | object = _KEEP_WORKSPACE_DIR,
     ) -> Role:
-        """更新指定角色的可编辑字段，保留 id、created_at 与 rowid；默认保留既有头像。"""
+        """更新指定角色的可编辑字段，保留 id、created_at 与 rowid；默认保留既有头像与工作区。"""
         existing = self.get(role_id)
         next_avatar = existing.avatar if avatar is _KEEP_AVATAR else avatar
-        updated = Role(
-            id=existing.id,
-            name=name,
-            soul=soul,
-            summary=summary,
-            relationship=relationship,
-            example_dialogue=example_dialogue,
-            avatar=cast("str | None", next_avatar),
-            created_at=existing.created_at,
-            updated_at=datetime.now(UTC).isoformat(),
+        next_workspace_dir = (
+            existing.workspace_dir
+            if workspace_dir is _KEEP_WORKSPACE_DIR
+            else workspace_dir
+        )
+        updated = Role.model_validate(
+            {
+                "id": existing.id,
+                "name": name,
+                "soul": soul,
+                "summary": summary,
+                "relationship": relationship,
+                "example_dialogue": example_dialogue,
+                "avatar": cast("str | None", next_avatar),
+                "workspace_dir": cast("str | None", next_workspace_dir),
+                "created_at": existing.created_at,
+                "updated_at": datetime.now(UTC).isoformat(),
+            },
+            context={"check_dir_exists": workspace_dir is not _KEEP_WORKSPACE_DIR},
         )
         with self.connection:
             changed = self.connection.execute(
@@ -128,6 +146,7 @@ class Roles:
                        relationship = ?,
                        example_dialogue = ?,
                        avatar = ?,
+                       workspace_dir = ?,
                        updated_at = ?
                    WHERE id = ?""",
                 (
@@ -137,6 +156,7 @@ class Roles:
                     updated.relationship,
                     updated.example_dialogue,
                     updated.avatar,
+                    updated.workspace_dir,
                     updated.updated_at,
                     role_id,
                 ),

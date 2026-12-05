@@ -19,8 +19,8 @@ src/virtualmate/
 │   ├── _observers.py     # 主轨迹观察者与额外运行订阅者的隔离扇出中心
 │   ├── _turn_runner.py   # 单次聊天运行的事件消费（即时转发审批事件）、批原子持久化与轨迹终态收口
 │   ├── memories.py       # RoleMemoryLifecycle：记忆 CRUD、软归档/恢复、可控异步整理调度与零正文轨迹记录
-│   ├── settings.py       # SettingsLifecycle：应用级全局能力开关与默认工作区配置的读写编排
-│   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像清理
+│   ├── settings.py       # SettingsLifecycle：应用级全局能力开关与信任目录白名单配置的读写编排
+│   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像/托管工作区清理
 ├── agent/
 │   ├── instructions.py   # RoleProfile 五层模块化系统指令装配、<persona_update> 与 <memory_update> 渲染
 │   ├── context/          # 纯函数上下文策略子包（零持久化依赖）
@@ -37,9 +37,9 @@ src/virtualmate/
 │   ├── provider_events.py # Provider 交给 Agent 的助手流事件（含 12 类 ProviderErrorKind 与 AssistantRetryEvent）
 │   ├── tool.py           # 工具接口、ToolMetadata（含三态 idempotency 幂等性）、max_content_trust、tool_execution_scope / run_subagent_trace_scope 上下文作用域、TransientToolError 与调用结果构造（含 error_type 元数据）
 │   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 幂等门控 TransientToolError 外层重试、执行、流式/终态脱敏、动态可信度提升与围栏、单调污点更新）
-│   ├── subagent.py       # V1 同步只读子代理（explore）运行时编排：7 枚只读叶工具子集、双向污点、第 6 轮强制收尾、StopSignal 级联与嵌套子轨迹（SubagentRecorded）发射
-│   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含 D11 核心硬底线、explore 纵深暴露门禁、连续相同签名与连续失败次数熔断阈值）
-│   ├── tools/            # 14 枚内置工具（core 含 get_local_time 与只读子代理叶工具 explore / memory / workspace_read / workspace_write / web / host_command）与 _file_io/_env/_ssrf 辅助模块
+│   ├── subagent.py       # V1 同步只读子代理（explore）运行时编排：8 枚只读叶工具子集、双向污点、第 6 轮强制收尾、StopSignal 级联与嵌套子轨迹（SubagentRecorded）发射
+│   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含双区写入与 D11 核心硬底线、explore 纵深暴露门禁、连续相同签名与连续失败次数熔断阈值）
+│   ├── tools/            # 15 枚内置工具（core 含 get_local_time 与只读子代理叶工具 explore / memory / list_dir, glob, grep, read / write, edit, delete_file / web / bash）与 _file_io/_dir_walk/_env/_ssrf 辅助模块
 │   ├── memory/
 │   │   ├── context.py    # Tier 1 预算裁剪/溢出目录与 Tier 2 recalled_memories 渲染纯函数
 │   │   ├── store.py      # Agent 侧 MemoryStore/HistoryReader 窄协议与交互值模型
@@ -55,15 +55,16 @@ src/virtualmate/
 │   ├── openai_chat.py    # OpenAI 请求、分段 httpx.Timeout、SDK 单层重试收口（max_retries=0）、12 类模型错误分类与 Retry-After 解析、user 层级摘要/Tier 2 召回注入
 │   ├── _provider_events.py # 适配器内部的解析事件
 │   └── provider_stream.py # 归并解析事件，执行首字输出前可取消等幅抖动指数退避重试，管理流交接和停止
-├── roles/                # 角色与纯粹角色卡模型及持久化
-│   ├── role.py           # 角色字段模型与单对象文本/头像文件名校验
+├── roles/                # 角色与纯粹角色卡模型、可选工作区及持久化
+│   ├── role.py           # 角色字段模型与单对象文本/头像文件名/可选工作区目录校验
 │   ├── repository.py     # 角色 SQLite CRUD 与 RETURNING 级联删除
+│   ├── workspaces.py     # 角色默认托管工作区目录（<data_dir>/workspaces/<role_id>/）创建与安全清理
 │   └── avatars.py        # 本机头像 Base64 校验、原子写入、删除与孤儿清理
-├── settings/             # 应用全局能力总开关与默认工作区配置（GlobalCapabilitySettings / AppSettings）
+├── settings/             # 应用全局能力总开关与信任目录白名单配置（GlobalCapabilitySettings / AppSettings）
 ├── conversations/        # 对话、统一只增 ConversationEntry 判别联合（含 PersonaUpdatedEntry 与 MemoryUpdatedEntry）与双视图/FTS5 检索仓储
 ├── messages/             # 统一消息与内容块
 ├── role_memory/          # 记忆模型（category/keywords/pinned/expires_at/source_entry_id/superseded_by）、准入与整理护栏及仓储（含 _helpers/_search/_writes 内部拆分）
-├── storage/              # 业务库 virtualmate-v7.sqlite3（SCHEMA_VERSION = 7，含 app_settings 全局配置表与纯人设 roles 表）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
+├── storage/              # 业务库 virtualmate-v8.sqlite3（SCHEMA_VERSION = 8，含 app_settings 全局配置表与带可选 workspace_dir 的纯人设 roles 表）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
 ├── traces/               # 独立轨迹库 traces.sqlite3（WAL）建表、TraceStore、淘汰与导出 CLI
 └── evaluation/           # 统一评估引擎、会话驱动、确定性断言、assets/ 报告静态资源与 suites/{memory,role,tool-loop,context,tools} 评估套件
 ```
@@ -126,11 +127,11 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 
 ### 独立 SQLite 轨迹库与生命周期（`virtualmate.traces`）
 
-- **独立 WAL 数据库**：运行轨迹落盘到 `<data_dir>/traces.sqlite3`（`TRACE_SCHEMA_VERSION = 1`，开启 `PRAGMA journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`、`busy_timeout = 5000`），与业务库 `virtualmate-v7.sqlite3` 物理隔离。`runs` 表支持 `'send'`、`'continue'`、`'retry'`、`'direct'` 与 `'consolidate'` 触发类型，`spans` 表保留通用 `parent_span_id` 与开放 `operation` 列，承接 `memory_flush`、`memory_consolidation`、`compaction`、`tool_approval`、`subagent_chat` 与 `subagent_execute_tool` 等嵌套跨度。
+- **独立 WAL 数据库**：运行轨迹落盘到 `<data_dir>/traces.sqlite3`（`TRACE_SCHEMA_VERSION = 1`，开启 `PRAGMA journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`、`busy_timeout = 5000`），与业务库 `virtualmate-v8.sqlite3` 物理隔离。`runs` 表支持 `'send'`、`'continue'`、`'retry'`、`'direct'` 与 `'consolidate'` 触发类型，`spans` 表保留通用 `parent_span_id` 与开放 `operation` 列，承接 `memory_flush`、`memory_consolidation`、`compaction`、`tool_approval`、`subagent_chat` 与 `subagent_execute_tool` 等嵌套跨度。
 - **保留与淘汰策略**：`TraceStore.prune_expired(retention_days=90)` 仅清理超过 90 天的 `status = 'ok'` 运行记录（通过外键 `ON DELETE CASCADE` 级联删除对应 `spans`），`error` 与 `cancelled` 运行永久保留。桌面后端启动时尽力执行一次清理，之后由 `TraceStore.record()` 按单调时钟至多每 24 小时节流触发一次，不引入后台定时线程。
-- **角色删除隔离**：`roles.delete` 仅删除 `virtualmate-v7.sqlite3` 中的角色、会话记录（含 `conversation_entries` 全部消息、FTS5 索引与上下文事实）、记忆、维护统计与托管头像；`traces.sqlite3` 中的 `runs.role_id` 无跨库外键，不会被级联删除。
+- **角色删除隔离**：`roles.delete` 仅删除 `virtualmate-v8.sqlite3` 中的角色、会话记录（含 `conversation_entries` 全部消息、FTS5 索引与上下文事实）、记忆、维护统计与托管头像（及托管默认工作区）；`traces.sqlite3` 中的 `runs.role_id` 无跨库外键，不会被级联删除。
 - **故障降级**：`open_traces_best_effort` 在打开或校验 `traces.sqlite3` 失败（`sqlite3.Error`、`OSError`、`ValueError`）时降级返回 `(None, FailingTraceSink(...))`；`FailingTraceSink.record()` 抛出 `OSError`，`Chat.record()` 捕获 `(sqlite3.Error, OSError, ValueError)` 后通过 `ChatOutcome.warning` 向桌面端提示非致命警告，不阻断对话与业务数据提交。
-- **Windows WAL 关闭顺序**：[桌面后端入口](../src/virtualmate/desktop/__main__.py)严格按 `await chat.close()`（内部依次 `await` 已注册的 `memory_lifecycle.close` 等关闭钩子）→ `close_traces(trace_conn)`（在 `try` 块中尽力执行 `PRAGMA wal_checkpoint(TRUNCATE)`，再在 `finally` 中 `connection.close()`）→ 关闭业务库 `virtualmate-v7.sqlite3` 的顺序退出，避免 Windows 文件句柄残留。
+- **Windows WAL 关闭顺序**：[桌面后端入口](../src/virtualmate/desktop/__main__.py)严格按 `await chat.close()`（内部依次 `await` 已注册的 `memory_lifecycle.close` 等关闭钩子）→ `close_traces(trace_conn)`（在 `try` 块中尽力执行 `PRAGMA wal_checkpoint(TRUNCATE)`，再在 `finally` 中 `connection.close()`）→ 关闭业务库 `virtualmate-v8.sqlite3` 的顺序退出，避免 Windows 文件句柄残留。
 - **本机排查与导出**：`python -m virtualmate.traces` 提供 `inspect` 与 `export` 子命令（标准输出使用 `ensure_ascii=True`），`export.py` 提供 UTF-8 JSONL 流式导出与导入（`export_runs_jsonl`、`iter_runs_jsonl`、`import_runs_jsonl`）。
 
 ### 隐私契约与先脱敏后截断

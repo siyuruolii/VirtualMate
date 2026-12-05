@@ -52,8 +52,12 @@ from virtualmate.messages import (
     message_text,
 )
 from virtualmate.role_memory import RoleMemories
-from virtualmate.roles import Roles
-from virtualmate.settings import AppSettings, GlobalCapabilitySettings
+from virtualmate.roles import Roles, WorkspaceStore
+from virtualmate.settings import (
+    MAX_ALLOWED_DIRECTORIES,
+    AppSettings,
+    GlobalCapabilitySettings,
+)
 from virtualmate.storage import SCHEMA_VERSION, connect
 
 
@@ -148,40 +152,56 @@ class _PinnedLoopbackSocket(socket.socket):
 
 
 class SettingsAndCapabilitiesStorageTest(unittest.TestCase):
-    """覆盖 GlobalCapabilitySettings、AppSettings 与 v7 存储契约。"""
+    """覆盖 GlobalCapabilitySettings、AppSettings 与 v8 存储契约。"""
 
     def test_global_settings_validation_and_app_settings_crud(self) -> None:
         with TemporaryDirectory() as directory:
             base = Path(directory)
-            workspace = base / "workspace"
-            workspace.mkdir()
+            dir_a = (base / "dir-a").resolve()
+            dir_b = (base / "dir-b").resolve()
+            dir_a.mkdir()
+            dir_b.mkdir()
             file_path = base / "not_a_dir.txt"
             file_path.write_text("x", encoding="utf-8")
 
             defaults = GlobalCapabilitySettings()
-            self.assertIsNone(defaults.default_workspace_dir)
+            self.assertEqual(defaults.allowed_directories, ())
             self.assertTrue(defaults.workspace_read_enabled)
             self.assertTrue(defaults.workspace_write_enabled)
             self.assertTrue(defaults.web_enabled)
             self.assertFalse(defaults.host_command_enabled)
 
-            for blank in ("", "   ", "\t\n"):
-                normalized = GlobalCapabilitySettings(default_workspace_dir=blank)
-                self.assertIsNone(normalized.default_workspace_dir)
+            deduped = GlobalCapabilitySettings(
+                allowed_directories=(f"  {dir_a}  ", str(dir_b), str(dir_a))
+            )
+            self.assertEqual(deduped.allowed_directories, (str(dir_a), str(dir_b)))
 
-            for bad_dir in (
+            for bad_entry in (
+                "",
+                "   ",
                 "relative/path",
                 str(base / "missing"),
                 str(file_path),
-                f"{workspace}\0bad",
+                f"{dir_a}\0bad",
                 123,
                 True,
             ):
                 with (
-                    self.subTest(bad_dir=bad_dir),
+                    self.subTest(bad_entry=bad_entry),
                     self.assertRaises(ValidationError),
                 ):
-                    GlobalCapabilitySettings(default_workspace_dir=bad_dir)  # type: ignore[arg-type]
+                    GlobalCapabilitySettings(allowed_directories=(bad_entry,))  # type: ignore[arg-type]
+
+            with self.assertRaises(ValidationError):
+                GlobalCapabilitySettings(allowed_directories=[str(dir_a)])  # type: ignore[arg-type]
+
+            too_many_dirs = []
+            for idx in range(MAX_ALLOWED_DIRECTORIES + 1):
+                candidate = base / f"many-{idx}"
+                candidate.mkdir()
+                too_many_dirs.append(str(candidate))
+            with self.assertRaises(ValidationError):
+                GlobalCapabilitySettings(allowed_directories=tuple(too_many_dirs))
 
             with self.assertRaises(ValidationError):
                 GlobalCapabilitySettings(host_command_enabled="true")  # type: ignore[arg-type]
@@ -190,21 +210,21 @@ class SettingsAndCapabilitiesStorageTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 defaults.web_enabled = False
 
-            db_path = base / "virtualmate-v7.sqlite3"
+            db_path = base / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
-                self.assertEqual(SCHEMA_VERSION, 7)
+                self.assertEqual(SCHEMA_VERSION, 8)
                 repo = AppSettings(conn)
                 lifecycle = SettingsLifecycle(repo)
                 self.assertEqual(lifecycle.get(), GlobalCapabilitySettings())
 
                 updated = GlobalCapabilitySettings(
-                    default_workspace_dir=f"  {workspace}  ",
+                    allowed_directories=(f"  {dir_a}  ", str(dir_b), str(dir_a)),
                     workspace_read_enabled=True,
                     workspace_write_enabled=False,
                     web_enabled=True,
                     host_command_enabled=True,
                 )
-                self.assertEqual(updated.default_workspace_dir, str(workspace))
+                self.assertEqual(updated.allowed_directories, (str(dir_a), str(dir_b)))
                 saved = lifecycle.update(updated)
                 self.assertEqual(saved, updated)
                 self.assertEqual(lifecycle.get(), updated)
@@ -218,34 +238,39 @@ class SettingsAndCapabilitiesStorageTest(unittest.TestCase):
             with closing(connect(db_path)) as reopened:
                 self.assertEqual(AppSettings(reopened).get(), updated)
 
-    def test_pure_persona_roles_and_global_settings_isolation(self) -> None:
+    def test_role_workspace_and_global_settings_isolation(self) -> None:
         with TemporaryDirectory() as directory:
             base = Path(directory)
-            global_ws = base / "global-ws"
-            global_ws.mkdir()
+            allowed_dir = (base / "allowed-dir").resolve()
+            role_ws = (base / "role-ws").resolve()
+            allowed_dir.mkdir()
+            role_ws.mkdir()
 
-            db_path = base / "virtualmate-v7.sqlite3"
+            db_path = base / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 app_settings = AppSettings(conn)
                 app_settings.update(
-                    GlobalCapabilitySettings(default_workspace_dir=str(global_ws))
+                    GlobalCapabilitySettings(allowed_directories=(str(allowed_dir),))
                 )
 
                 first = roles.create("陪伴", "温柔")
-                second = roles.create("搭档", "严谨")
+                second = roles.create("搭档", "严谨", workspace_dir=str(role_ws))
                 self.assertNotIn("capabilities", type(first).model_fields)
-                self.assertNotIn("workspace_dir", type(first).model_fields)
+                self.assertIsNone(first.workspace_dir)
+                self.assertEqual(second.workspace_dir, str(role_ws))
 
                 renamed = roles.update(second.id, name="搭档·改", soul="严谨细致")
                 self.assertEqual(renamed.name, "搭档·改")
+                self.assertEqual(renamed.workspace_dir, str(role_ws))
 
-                # 删除角色级联清理其数据，但保留全局 app_settings 和其他角色
+                # 删除角色级联清理其数据，但保留全局 app_settings、其他角色和外部自定义目录
                 roles.delete(second.id)
                 self.assertEqual(roles.list(), [first])
                 self.assertEqual(
-                    app_settings.get().default_workspace_dir, str(global_ws)
+                    app_settings.get().allowed_directories, (str(allowed_dir),)
                 )
+                self.assertTrue(role_ws.exists())
 
 
 class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
@@ -257,16 +282,22 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             base = Path(directory)
             proj_root = (base / "project-root").resolve()
-            global_ws = (base / "global-ws").resolve()
+            role_custom_ws = (base / "role-custom-ws").resolve()
+            allowed_dir = (base / "allowed-dir").resolve()
+            workspaces_root = (base / "workspaces").resolve()
             proj_root.mkdir()
-            global_ws.mkdir()
+            role_custom_ws.mkdir()
+            allowed_dir.mkdir()
             (proj_root / ".virtualmate" / "workspace").mkdir(parents=True)
             (proj_root / ".virtualmate" / "workspace" / "marker.txt").write_text(
                 "from-project", encoding="utf-8"
             )
-            (global_ws / "marker.txt").write_text("from-global", encoding="utf-8")
+            (role_custom_ws / "marker.txt").write_text(
+                "from-role-custom", encoding="utf-8"
+            )
+            workspace_store = WorkspaceStore(workspaces_root)
 
-            db_path = base / "virtualmate-v7.sqlite3"
+            db_path = base / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
@@ -274,17 +305,25 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 app_settings = AppSettings(conn)
                 sink = _RecordingTraceSink()
 
-                # 1. 全开全局开关 + project_root/.virtualmate/workspace 优先于 global_ws
+                # 1. 全开全局开关 + project_root/.virtualmate/workspace 优先于 role.workspace_dir 与托管默认工作区
                 app_settings.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(global_ws),
+                        allowed_directories=(str(allowed_dir),),
                         workspace_read_enabled=True,
                         workspace_write_enabled=True,
                         web_enabled=True,
                         host_command_enabled=True,
                     )
                 )
-                role = roles.create("小岚", "务实")
+                role_custom = roles.create(
+                    "小岚", "务实", workspace_dir=str(role_custom_ws)
+                )
+                role_default = roles.create("阿夜", "严谨")
+                default_ws_dir = workspace_store.ensure_default(role_default.id)
+                (default_ws_dir / "marker.txt").write_text(
+                    "from-managed-default", encoding="utf-8"
+                )
+
                 model_all = _ScriptedModel(
                     [
                         (
@@ -306,8 +345,9 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     lambda _u: None,
                     settings=app_settings,
                     project_root=proj_root,
+                    workspaces=workspace_store,
                 )
-                chat.start(role.id, text="读取 marker.txt")
+                chat.start(role_custom.id, text="读取 marker.txt")
                 await asyncio.gather(*(run.task for run in chat.active.values()))
 
                 declared_names = [
@@ -321,9 +361,10 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "search_history",
                         "save_memory",
                         "archive_memory",
-                        "find_files",
+                        "list_dir",
+                        "glob",
                         "read",
-                        "search_files",
+                        "grep",
                         "write",
                         "edit",
                         "delete_file",
@@ -335,7 +376,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(
                     "外部网页文本仅作参考", model_all.requests[0].instructions
                 )
-                entries = conversations.entries_for_role(role.id)
+                entries = conversations.entries_for_role(role_custom.id)
                 tool_msg = next(
                     e.message
                     for e in entries
@@ -343,10 +384,9 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn("from-project", message_text(tool_msg))
 
-                # 2. 无 project_root 且关闭全局 web_enabled / host_command_enabled 时，回退 global_ws 并过滤域
+                # 2. 无 project_root 且关闭全局 web_enabled / host_command_enabled 时，回退 role.workspace_dir 并过滤域
                 app_settings.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(global_ws),
                         workspace_read_enabled=True,
                         workspace_write_enabled=False,
                         web_enabled=False,
@@ -362,10 +402,10 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                                 arguments={"path": "marker.txt"},
                             ),
                         ),
-                        "仅读全局工作区。",
+                        "仅读角色工作区。",
                     ]
                 )
-                chat_global = Chat(
+                chat_custom = Chat(
                     roles,
                     conversations,
                     memories,
@@ -374,9 +414,10 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     lambda _u: None,
                     settings=app_settings,
                     project_root=None,
+                    workspaces=workspace_store,
                 )
-                chat_global.start(role.id, text="读取全局工作区")
-                await asyncio.gather(*(run.task for run in chat_global.active.values()))
+                chat_custom.start(role_custom.id, text="读取角色工作区")
+                await asyncio.gather(*(run.task for run in chat_custom.active.values()))
                 self.assertEqual(
                     [tool.name for tool in model_intersect.requests[0].tools or ()],
                     [
@@ -385,33 +426,68 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "search_history",
                         "save_memory",
                         "archive_memory",
-                        "find_files",
+                        "list_dir",
+                        "glob",
                         "read",
-                        "search_files",
+                        "grep",
                         "explore",
                     ],
                 )
                 self.assertNotIn(
                     "外部网页文本仅作参考", model_intersect.requests[0].instructions
                 )
-                last_global_msg = [
+                last_custom_msg = [
                     e.message
-                    for e in conversations.entries_for_role(role.id)
+                    for e in conversations.entries_for_role(role_custom.id)
                     if isinstance(e.message, ToolResultMessage)
                 ][-1]
-                self.assertIn("from-global", message_text(last_global_msg))
+                self.assertIn("from-role-custom", message_text(last_custom_msg))
 
-                # 3. 无可用工作区时自动剔除 workspace_read / workspace_write / host_command
+                # 3. 无 project_root 且 role.workspace_dir=None 时，回退到角色托管默认工作区
+                model_default_ws = _ScriptedModel(
+                    [
+                        (
+                            ToolCallContent(
+                                tool_call_id="c4",
+                                name="read",
+                                arguments={"path": "marker.txt"},
+                            ),
+                        ),
+                        "已读取托管默认工作区。",
+                    ]
+                )
+                chat_default_ws = Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    model_default_ws,
+                    sink,
+                    lambda _u: None,
+                    settings=app_settings,
+                    project_root=None,
+                    workspaces=workspace_store,
+                )
+                chat_default_ws.start(role_default.id, text="读取默认工作区")
+                await asyncio.gather(
+                    *(run.task for run in chat_default_ws.active.values())
+                )
+                default_ws_msg = next(
+                    e.message
+                    for e in conversations.entries_for_role(role_default.id)
+                    if isinstance(e.message, ToolResultMessage)
+                )
+                self.assertIn("from-managed-default", message_text(default_ws_msg))
+
+                # 4. workspace_root is None 时仅剔除 delete_file 与 bash，仍保留 workspace_read / workspace_write
                 app_settings.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=None,
                         workspace_read_enabled=True,
                         workspace_write_enabled=True,
                         web_enabled=True,
                         host_command_enabled=True,
                     )
                 )
-                model_no_ws = _ScriptedModel(["无工作区回复。"])
+                model_no_ws = _ScriptedModel(["无工作区仍可读写绝对路径。"])
                 chat_no_ws = Chat(
                     roles,
                     conversations,
@@ -421,8 +497,9 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     lambda _u: None,
                     settings=app_settings,
                     project_root=None,
+                    workspaces=None,
                 )
-                chat_no_ws.start(role.id, text="没有工作区")
+                chat_no_ws.start(role_default.id, text="没有工作区")
                 await asyncio.gather(*(run.task for run in chat_no_ws.active.values()))
                 self.assertEqual(
                     [tool.name for tool in model_no_ws.requests[0].tools or ()],
@@ -432,6 +509,12 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "search_history",
                         "save_memory",
                         "archive_memory",
+                        "list_dir",
+                        "glob",
+                        "read",
+                        "grep",
+                        "write",
+                        "edit",
                         "web_fetch",
                         "explore",
                     ],
@@ -446,7 +529,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             ws.mkdir()
             (ws / "a.txt").write_text("temp", encoding="utf-8")
 
-            with closing(connect(base / "virtualmate-v7.sqlite3")) as conn:
+            with closing(connect(base / "virtualmate-v8.sqlite3")) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
                 memories = RoleMemories(conn)
@@ -454,14 +537,13 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 settings_lifecycle = SettingsLifecycle(app_settings)
                 settings_lifecycle.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(ws),
                         workspace_read_enabled=True,
                         workspace_write_enabled=True,
                         web_enabled=False,
                         host_command_enabled=False,
                     )
                 )
-                role = roles.create("操作员", "稳重")
+                role = roles.create("操作员", "稳重", workspace_dir=str(ws))
                 other_role = roles.create("旁观者", "安静")
                 sink = _RecordingTraceSink()
 
@@ -480,7 +562,6 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 await blocking_model.entered.wait()
                 settings_lifecycle.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(ws),
                         workspace_read_enabled=False,
                         workspace_write_enabled=False,
                         web_enabled=True,
@@ -508,7 +589,6 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 # Part B: 挂起审批期间 RoleLifecycle.update/delete 被拦截，且 Chat.history / pending_approvals 完整返回挂起状态
                 settings_lifecycle.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(ws),
                         workspace_read_enabled=True,
                         workspace_write_enabled=True,
                         web_enabled=False,
@@ -603,21 +683,20 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             ws = (base / "ws").resolve()
             ws.mkdir()
 
-            with closing(connect(base / "virtualmate-v7.sqlite3")) as conn:
+            with closing(connect(base / "virtualmate-v8.sqlite3")) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
                 memories = RoleMemories(conn)
                 app_settings = AppSettings(conn)
                 app_settings.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(ws),
                         workspace_read_enabled=True,
                         workspace_write_enabled=True,
                         web_enabled=True,
                         host_command_enabled=True,
                     )
                 )
-                role = roles.create("续跑测试", "严谨")
+                role = roles.create("续跑测试", "严谨", workspace_dir=str(ws))
                 conv = conversations.for_role(role.id)
 
                 # 构造历史：上一轮用户提供了 https://old.example.com/safe，本轮最新用户消息仅提供 https://latest.example.com/ok，
@@ -778,7 +857,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     "virtualmate.agent.tools._ssrf._create_socket",
                     side_effect=lambda *_a, **_kw: _PinnedLoopbackSocket(port),
                 ),
-                closing(connect(Path(directory) / "virtualmate-v7.sqlite3")) as conn,
+                closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
             ):
                 roles = Roles(conn)
                 conversations = Conversations(conn)
@@ -786,14 +865,13 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 app_settings = AppSettings(conn)
                 app_settings.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(ws),
                         workspace_read_enabled=True,
                         workspace_write_enabled=False,
                         web_enabled=True,
                         host_command_enabled=False,
                     )
                 )
-                role = roles.create("助手", "认真")
+                role = roles.create("助手", "认真", workspace_dir=str(ws))
 
                 # 先执行 read 使运行进入 tainted=True，再抓取用户当前消息中的 URL（命中白名单免审进入 Stage 3），
                 # 运行期 ContextVar 必须阻断跨 URL 自动重定向。
@@ -874,10 +952,14 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         with TemporaryDirectory() as directory:
             base = Path(directory)
-            stale_global = base / "gone-global"
-            stale_global.mkdir()
+            stale_role_ws = (base / "gone-role-ws").resolve()
+            stale_allowed = (base / "gone-allowed").resolve()
+            workspaces_root = (base / "workspaces").resolve()
+            stale_role_ws.mkdir()
+            stale_allowed.mkdir()
+            workspace_store = WorkspaceStore(workspaces_root)
 
-            db_path = base / "virtualmate-v7.sqlite3"
+            db_path = base / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 app_settings = AppSettings(conn)
                 roles = Roles(conn)
@@ -885,26 +967,30 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 memories = RoleMemories(conn)
                 app_settings.update(
                     GlobalCapabilitySettings(
-                        default_workspace_dir=str(stale_global),
+                        allowed_directories=(str(stale_allowed),),
                         workspace_read_enabled=True,
                         workspace_write_enabled=True,
                         web_enabled=False,
                         host_command_enabled=True,
                     )
                 )
-                role = roles.create("旧角色", "记住工作区")
+                role = roles.create(
+                    "旧角色", "记住工作区", workspace_dir=str(stale_role_ws)
+                )
 
-                # 目录在磁盘被移除后，读取设置与角色列表仍可恢复，不阻断启动；运行时 fail-closed 禁用工作区工具
-                stale_global.rmdir()
+                # 目录在磁盘被移除后，读取设置与角色列表仍可恢复，不阻断启动；
+                # 运行时角色自定义工作区 fail-closed 为 None（不回退托管默认），禁用 delete_file 与 bash
+                stale_role_ws.rmdir()
+                stale_allowed.rmdir()
 
                 loaded_settings = app_settings.get()
                 self.assertEqual(
-                    loaded_settings.default_workspace_dir, str(stale_global)
+                    loaded_settings.allowed_directories, (str(stale_allowed),)
                 )
                 self.assertEqual(roles.list(), [roles.get(role.id)])
 
                 model_fail_closed = _ScriptedModel(
-                    ["工作区已失效，已安全禁用文件工具。"]
+                    ["自定义工作区已失效，已安全禁用 delete_file 与 bash。"]
                 )
                 chat = Chat(
                     roles,
@@ -915,6 +1001,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     lambda _u: None,
                     settings=app_settings,
                     project_root=None,
+                    workspaces=workspace_store,
                 )
                 chat.start(role.id, text="尝试读取工作区")
                 await asyncio.gather(*(run.task for run in chat.active.values()))
@@ -926,14 +1013,85 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "search_history",
                         "save_memory",
                         "archive_memory",
+                        "list_dir",
+                        "glob",
+                        "read",
+                        "grep",
+                        "write",
+                        "edit",
+                        "explore",
                     ],
                 )
+                self.assertFalse(workspace_store.default_dir(role.id).exists())
 
                 cleared = app_settings.update(
-                    GlobalCapabilitySettings(default_workspace_dir=None)
+                    GlobalCapabilitySettings(allowed_directories=())
                 )
-                self.assertIsNone(cleared.default_workspace_dir)
+                self.assertEqual(cleared.allowed_directories, ())
 
                 # 直接写入不存在目录仍必须在边界处校验失败
                 with self.assertRaises(ValidationError):
-                    GlobalCapabilitySettings(default_workspace_dir=str(stale_global))
+                    GlobalCapabilitySettings(allowed_directories=(str(stale_allowed),))
+
+    async def test_role_lifecycle_managed_and_custom_workspaces(self) -> None:
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            custom_dir = (base / "custom-external").resolve()
+            custom_dir.mkdir()
+            (custom_dir / "keep.txt").write_text("user-data", encoding="utf-8")
+            workspace_store = WorkspaceStore(base / "workspaces")
+
+            with closing(connect(base / "virtualmate-v8.sqlite3")) as conn:
+                roles = Roles(conn)
+                conversations = Conversations(conn)
+                memories = RoleMemories(conn)
+                chat = Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    _ScriptedModel(["ok"]),
+                    _RecordingTraceSink(),
+                    lambda _u: None,
+                    workspaces=workspace_store,
+                )
+                lifecycle = RoleLifecycle(
+                    roles,
+                    chat,
+                    conversations=conversations,
+                    workspaces=workspace_store,
+                )
+
+                managed_role = lifecycle.create("默认角色", "温柔")
+                self.assertIsNone(managed_role.workspace_dir)
+                managed_path = workspace_store.default_dir(managed_role.id)
+                self.assertTrue(managed_path.is_dir())
+
+                # 为已有对话历史的角色仅修改 workspace_dir 不应触发人设变更记录
+                conv = conversations.for_role(managed_role.id)
+                conversations.append(
+                    conv.id,
+                    UserMessage(message_id="u-ws", content=(TextContent(text="hi"),)),
+                )
+                updated_ws = lifecycle.update(
+                    managed_role.id,
+                    name=managed_role.name,
+                    soul=managed_role.soul,
+                    workspace_dir=str(custom_dir),
+                )
+                self.assertEqual(updated_ws.workspace_dir, str(custom_dir))
+                self.assertEqual(
+                    [e.type for e in conversations.timeline_for_role(managed_role.id)],
+                    ["message"],
+                )
+
+                # 删除角色时仅清理托管默认工作区，绝不触碰自定义外部目录
+                lifecycle.delete(managed_role.id)
+                self.assertFalse(managed_path.exists())
+                self.assertTrue((custom_dir / "keep.txt").exists())
+
+                custom_role = lifecycle.create(
+                    "自定义角色", "严谨", workspace_dir=str(custom_dir)
+                )
+                self.assertFalse(workspace_store.default_dir(custom_role.id).exists())
+                lifecycle.delete(custom_role.id)
+                self.assertTrue((custom_dir / "keep.txt").exists())

@@ -23,16 +23,16 @@ npm start
 
 ## 工作区、网页工具与全局权限治理
 
-内置 13 枚工具分属 6 个能力域，运行前由「应用全局开关（`settings.get`/`settings.update`）× 运行期 HITL 审批与污点底线」求值，统一作用于全部角色（背景见[角色权限去标签化与只读子代理决策](decisions-subagent.md)与[角色权限简化架构设计](design/subagent.md)）：
+内置 15 枚工具（含 `explore`）分属 6 个能力域，运行前由「应用全局开关（`settings.get`/`settings.update`）× 运行期 HITL 审批与污点底线」求值，统一作用于全部角色（背景见[角色权限去标签化与只读子代理决策](decisions-subagent.md)与[文件系统工具与工作区/白名单决策](decisions-filesystem-tools.md)）：
 
-- **工作区目录解析优先级**：环境变量 `$env:VIRTUALMATE_PROJECT_ROOT`（自动映射为 `<root>/.virtualmate/workspace`） > 全局默认工作区 `default_workspace_dir` > `None`（无可用工作区或全局目录在磁盘失效时 fail-closed 自动剔除工作区读写与宿主命令工具，可在全局设置面板查看 `VIRTUALMATE_PROJECT_ROOT` 覆盖提示）。角色正在回复或处于待审批状态时锁定角色编辑与删除。
-- **只读与写入工作区工具（`workspace_read` / `workspace_write`）**：`find_files` 列出普通文件（跳过符号链接、重解析点、敏感路径与 `.virtualmate_trash/`）；`search_files` 检索文本或正则；`read` 按行读取 UTF-8 文本（单文件上限 8 MiB，每次最多返回 2,000 行 / 50 KiB）；`write` 与 `edit` 执行受控创建覆盖与精确替换；`delete_file` 仅允许原子将工作区内单个非敏感常规文件软删移入 `<workspace_root>/.virtualmate_trash/`，且每次必须经界面行内审批确认。
+- **每角色工作区优先级与全局目录白名单**：环境变量 `$env:VIRTUALMATE_PROJECT_ROOT`（自动映射为 `<root>/.virtualmate/workspace`） > 角色自定义工作区 `role.workspace_dir`（可在创建/编辑角色时配置，若外部目录失效则 fail-closed 返回 `None`）> 角色专属托管默认工作区 `<data_dir>/workspaces/<role_id>/`（清空自定义目录即恢复默认；删除角色仅清理托管默认目录，绝不触碰任何自定义外部目录）。全局设置面板提供 `allowed_directories` 全局信任目录白名单（最多 32 个已存在绝对目录），并展示 `VIRTUALMATE_PROJECT_ROOT` 覆盖提示。角色正在回复或处于待审批状态时锁定角色编辑与删除。
+- **只读与写入文件工具（`workspace_read` / `workspace_write`）**：`list_dir` 单层浏览目录直属子项；`glob` 广度优先按模式查找文件（默认忽略 `.git`、`node_modules`、`.venv` 等噪声目录）；`grep` 检索文本或正则；`read` 按行流式读取文本（支持 `N→` 行号、每次最多 400 行 / 50 KiB、突破 8 MiB 整文件限制并支持游标续读与 20,000 字符超长单行分页）。4 枚只读工具可在全局开启后安全读取本机非敏感路径（词法与真实路径双层拦截凭据与 `.virtualmate_trash/`，读取后触发本轮污点升级）。`write` 与 `edit`（支持 `replace_all`、保留 UTF-8 BOM/CRLF 并输出有界 unified diff）在「当前角色有效工作区 ∪ 全局 `allowed_directories`」内免审自动放行，区外写入则弹出高亮目标路径（及可选污点警示）的行内审批卡片；`delete_file` 仍严格限于当前角色有效工作区内软删至 `<workspace_root>/.virtualmate_trash/`，且每次必须经人工确认。
 - **公开网页工具（`web`）**：`web_fetch` 优先发起 `Accept: text/markdown` 协商并用标准库清洗 HTML，连接前与逐跳重定向强制执行 DNS/IP 钉扎防 SSRF 护栏（拦截内网、回环、`169.254.169.254` 等非公网地址与 IPv4 映射 IPv6）；触发污点后，非本轮 `UserMessage` 原文精确 URL 的抓取将自动升级为人工审批。
-- **`bash` 宿主命令工具（`host_command`）**：全局总闸 `host_command_enabled` 默认保守关闭；开启并授权后每次执行前弹出突出展示原始 `command` 与解析后 `cwd`（及可选污点警示）的行内非阻塞审批卡，并剥离常见云/AI/Git 凭据环境变量且硬拦截敏感路径与灾难/挂死命令。[宿主命令工具](adr/0008-host-command-tool.md)
+- **`bash` 宿主命令工具（`host_command`）**：全局总闸 `host_command_enabled` 默认保守关闭；开启并拥有有效工作区后每次执行前弹出突出展示原始 `command` 与解析后 `cwd`（及可选污点警示）的行内非阻塞审批卡，并剥离常见云/AI/Git 凭据环境变量且硬拦截敏感路径与灾难/挂死命令。[宿主命令工具](adr/0008-host-command-tool.md)
 
 ## 数据与兼容
 
-持续聊天、全局设置与角色记忆使用 Electron 用户数据目录中的 `virtualmate-v7.sqlite3`（`SCHEMA_VERSION = 7`，含 `app_settings` 全局开关表、纯人设 `roles` 表、统一只增 `conversation_entries`、CJK FTS5 索引与 `role_memories` 表，详见 [ADR 0010](adr/0010-unified-conversation-entries.md)、[ADR 0011](adr/0011-memory-governance-and-history-recall.md) 与 [角色权限简化设计](design/subagent.md)）。Windows 默认目录为 `%APPDATA%/virtualmate-desktop/`，托管头像文件位于该目录的 `avatars/`，运行轨迹位于该目录的 `traces.sqlite3`。使用 `VIRTUALMATE_DATA_DIR` 可以指定其他目录。新文件从空库开始，原 `virtualmate.sqlite3` 至 `virtualmate-v6.sqlite3` 及历史评估证据保留在原处。
+持续聊天、全局设置与角色记忆使用 Electron 用户数据目录中的 `virtualmate-v8.sqlite3`（`SCHEMA_VERSION = 8`，含 `app_settings` 全局开关与白名单表、带可选 `workspace_dir` 的纯人设 `roles` 表、统一只增 `conversation_entries`、CJK FTS5 索引与 `role_memories` 表，详见 [ADR 0010](adr/0010-unified-conversation-entries.md)、[ADR 0011](adr/0011-memory-governance-and-history-recall.md)、[角色权限简化设计](design/subagent.md)与[文件系统工具与工作区/白名单架构设计](design/filesystem-tools.md)）。Windows 默认目录为 `%APPDATA%/virtualmate-desktop/`，托管头像文件位于该目录的 `avatars/`，角色托管默认工作区位于 `workspaces/`，运行轨迹位于该目录的 `traces.sqlite3`。使用 `VIRTUALMATE_DATA_DIR` 可以指定其他目录。新文件从空库开始，原 `virtualmate.sqlite3` 至 `virtualmate-v7.sqlite3` 及历史评估证据保留在原处。
 
 桌面请求按操作严格校验，拒绝缺失字段、非预期类型和多余字段。角色名称、`soul`、选填角色卡文本与记忆文本按字段裁剪首尾空白（空白选填文本归一化为 `null`），消息和工具结果保留原文。读取消息和发送请求均使用角色 ID。
 

@@ -27,10 +27,11 @@ type DenyCode = Literal[
 
 @dataclass(frozen=True)
 class RunPermissionPolicy:
-    """单次 Agent 运行冻结的权限与工作区边界投影（零持久化依赖）。"""
+    """单次 Agent 运行冻结的权限、工作区与信任目录白名单投影（零持久化依赖）。"""
 
     enabled_domains: frozenset[CapabilityDomain]
     workspace_root: Path | None = None
+    allowed_directories: tuple[Path, ...] = ()
     user_provided_urls: frozenset[str] = frozenset()
     allow_external_tools: bool = False
 

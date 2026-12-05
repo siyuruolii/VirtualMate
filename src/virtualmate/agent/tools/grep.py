@@ -1,8 +1,9 @@
-"""提供在工作区 UTF-8 文本文件中按字面或正则检索匹配行的内置工具。"""
+"""提供在文本文件中按字面或正则安全检索匹配行的内置工具。"""
 
 import asyncio
 import re
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -19,30 +20,29 @@ from ..tool import (
     ToolProgress,
     build_tool_parameters,
 )
+from ._dir_walk import iter_bfs_files
 from ._file_io import (
     MAX_FILE_BYTES,
-    is_link_or_reparse,
-    iter_workspace_files,
     match_workspace_glob,
     resolve_workspace_entry,
 )
 
-SEARCH_FILES_TOOL = "search_files"
+GREP_TOOL = "grep"
 MAX_LINE_CHARS = 500
 MAX_OUTPUT_BYTES = 50 * 1024
 MAX_REGEX_CHARS = 256
 _MAX_QUANTIFIERS = 8
 
 
-class _SearchFilesInput(BaseModel):
-    """校验 search_files 输入参数。"""
+class _GrepInput(BaseModel):
+    """校验 grep 输入参数。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     query: str = Field(min_length=1, description="要检索的子串或正则表达式。")
     path: str = Field(
         default=".",
-        description="起始搜索的工作区相对目录或文件路径，默认为 '.'。",
+        description="起始搜索的目录或文件路径（支持工作区相对路径、绝对路径或 ~），默认为 '.'。",
     )
     glob: str | None = Field(
         default=None,
@@ -51,6 +51,10 @@ class _SearchFilesInput(BaseModel):
     is_regex: bool = Field(
         default=False,
         description="是否将 query 视为正则表达式，默认 false。",
+    )
+    include_ignored: bool = Field(
+        default=False,
+        description="是否包含默认忽略的噪声目录（如 .git、node_modules、.venv、dist、build），默认 false。",
     )
     max_matches: int = Field(
         default=50,
@@ -141,65 +145,79 @@ def _read_utf8_lines(path: Path) -> list[str] | None:
 
 
 def _iter_target_files(
-    start_rel: str, start_path: Path, glob_pattern: str | None, stop: StopSignal | None
-) -> list[tuple[str, Path]]:
-    """收集满足大小与路径过滤条件的目标文件列表（响应停止信号）。"""
+    start_label: str,
+    start_path: Path,
+    workspace_root: Path | None,
+    glob_pattern: str | None,
+    *,
+    include_ignored: bool,
+    stop: StopSignal | None,
+) -> Iterator[tuple[str, Path]]:
+    """按广度优先流式产出满足大小与路径过滤条件的常规非敏感文件。"""
     try:
-        entry = start_path.lstat()
+        entry = start_path.stat()
     except OSError as error:
         raise ToolError("目标路径不存在。") from error
-    if is_link_or_reparse(entry):
-        raise ToolError("工作区路径不能经过链接或重解析点。")
 
-    candidates: list[tuple[str, Path]] = []
+    start_rel_for_match = "" if start_label == "/" else start_label
     if stat.S_ISREG(entry.st_mode):
-        if entry.st_nlink != 1:
-            raise ToolError("只允许访问工作区内没有硬链接的常规文件。")
         if entry.st_size < MAX_FILE_BYTES and (
             glob_pattern is None
-            or match_workspace_glob(start_rel, start_rel, glob_pattern)
+            or match_workspace_glob(start_label, start_rel_for_match, glob_pattern)
         ):
-            candidates.append((start_rel, start_path))
-        return candidates
+            yield start_label, start_path
+        return
 
     if not stat.S_ISDIR(entry.st_mode):
-        raise ToolError("search_files 的 path 必须是目录或常规文件。")
+        raise ToolError("grep 的 path 必须是目录或常规文件。")
 
-    for rel_posix, file_path, file_stat in iter_workspace_files(
-        start_rel, start_path, stop=stop
+    for display_path, file_path, file_stat in iter_bfs_files(
+        start_label,
+        start_path,
+        workspace_root,
+        include_ignored=include_ignored,
+        stop=stop,
     ):
         if file_stat.st_size >= MAX_FILE_BYTES:
             continue
         if glob_pattern is not None and not match_workspace_glob(
-            rel_posix, start_rel, glob_pattern
+            display_path, start_rel_for_match, glob_pattern
         ):
             continue
-        candidates.append((rel_posix, file_path))
-    return candidates
+        yield display_path, file_path
 
 
-def _format_match_line(rel_posix: str, lineno: int, raw_line: str) -> str:
+def _format_match_line(display_path: str, lineno: int, raw_line: str) -> str:
     """格式化单条匹配行并按 500 字符上限截断行正文。"""
     text = raw_line.rstrip("\r\n")
     if len(text) > MAX_LINE_CHARS:
         text = f"{text[:MAX_LINE_CHARS]}..."
-    return f"{rel_posix}:{lineno}: {text}"
+    return f"{display_path}:{lineno}: {text}"
 
 
-def _search_files(
-    root: Path, request: _SearchFilesInput, stop: StopSignal | None
+def _grep_files(
+    root: Path | None, request: _GrepInput, stop: StopSignal | None
 ) -> ToolResult:
-    """在工作区合格文本文件中执行子串或正则搜索，遵守条数与 50 KiB 输出上限。"""
+    """在合格文本文件中执行子串或正则搜索，遵守条数与 50 KiB 输出上限。"""
     compiled = _compile_regex(request.query) if request.is_regex else None
-    start_rel, start_path = resolve_workspace_entry(root, request.path, allow_dot=True)
-    files = _iter_target_files(start_rel, start_path, request.glob, stop)
+    start_label, start_path = resolve_workspace_entry(
+        root, request.path, allow_dot=True
+    )
+    files = _iter_target_files(
+        start_label,
+        start_path,
+        root,
+        request.glob,
+        include_ignored=request.include_ignored,
+        stop=stop,
+    )
 
     matches: list[str] = []
     total_bytes = 0
     truncated = False
     notice_reserve = 96
 
-    for rel_posix, file_path in files:
+    for display_path, file_path in files:
         if stop is not None and stop.is_set():
             raise ToolError(INTERRUPTED)
         lines = _read_utf8_lines(file_path)
@@ -218,7 +236,7 @@ def _search_files(
             if len(matches) >= request.max_matches:
                 truncated = True
                 break
-            formatted = _format_match_line(rel_posix, lineno, line)
+            formatted = _format_match_line(display_path, lineno, line)
             line_bytes = len(formatted.encode("utf-8")) + (1 if matches else 0)
             if total_bytes + line_bytes > MAX_OUTPUT_BYTES - notice_reserve:
                 truncated = True
@@ -232,7 +250,7 @@ def _search_files(
         return ToolResult.from_text(
             "未找到匹配内容。",
             metadata={
-                "path": start_rel,
+                "path": start_label,
                 "query": request.query,
                 "matches": 0,
                 "truncated": False,
@@ -247,7 +265,7 @@ def _search_files(
     return ToolResult.from_text(
         "\n".join(output_lines),
         metadata={
-            "path": start_rel,
+            "path": start_label,
             "query": request.query,
             "matches": len(matches),
             "truncated": truncated,
@@ -255,23 +273,23 @@ def _search_files(
     )
 
 
-def search_files_tool(root: Path) -> Tool:
-    """为指定工作区根目录创建 search_files 工具。"""
+def grep_tool(root: Path | None) -> Tool:
+    """为指定可选工作区根目录创建 grep 工具。"""
 
     async def execute(
         arguments: dict[str, JsonValue],
         _report: ToolProgress,
         signal: StopSignal | None = None,
     ) -> ToolResult:
-        """在工作区内检索 UTF-8 文件内容并响应取消信号。"""
-        request = _SearchFilesInput.model_validate(arguments)
-        return await asyncio.to_thread(_search_files, root, request, signal)
+        """检索 UTF-8 文件内容并响应取消信号。"""
+        request = _GrepInput.model_validate(arguments)
+        return await asyncio.to_thread(_grep_files, root, request, signal)
 
     return Tool(
         ToolDefinition(
-            SEARCH_FILES_TOOL,
-            "在工作区 UTF-8 文本文件中检索子串或正则（跳过二进制、敏感路径与恢复区，单行 500 字、总输出 50 KiB）；搜内容优先于 bash。",
-            build_tool_parameters(_SearchFilesInput),
+            GREP_TOOL,
+            "在文本文件中按字面或正则检索匹配行（默认忽略 .git/node_modules 等噪声目录，跳过二进制与敏感路径，单行 500 字、总输出 50 KiB）；搜内容优先于 bash。",
+            build_tool_parameters(_GrepInput),
         ),
         execute,
         ToolMetadata(
@@ -284,5 +302,5 @@ def search_files_tool(root: Path) -> Tool:
             idempotency="read_only",
         ),
         workspace=root,
-        input_model=_SearchFilesInput,
+        input_model=_GrepInput,
     )

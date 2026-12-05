@@ -47,14 +47,15 @@ from virtualmate.agent import (
     extract_user_urls,
     filter_permitted_tools,
     filter_subagent_tools,
-    find_files_tool,
+    glob_tool,
+    grep_tool,
+    list_dir_tool,
     local_time_tool,
     max_content_trust,
     memory_tools,
     read_tool,
     run_observed_turn,
     run_subagent,
-    search_files_tool,
     should_expose_explore,
     web_fetch_tool,
     write_tool,
@@ -258,9 +259,10 @@ def _all_parent_tools(
     base = (
         local_time_tool(),
         *memory_tools(store, history),  # type: ignore[arg-type]
-        find_files_tool(ws),
+        list_dir_tool(ws),
+        glob_tool(ws),
         read_tool(ws),
-        search_files_tool(ws),
+        grep_tool(ws),
         write_tool(ws),
         edit_tool(ws),
         delete_file_tool(ws),
@@ -300,9 +302,11 @@ def _all_parent_tools(
 class SubagentPolicyAndExposureTest(unittest.TestCase):
     """验证只读工具子集裁剪、防递归、自动暴露矩阵与 KV-Cache 排序稳定性。"""
 
-    def test_filter_subagent_tools_keeps_only_seven_readonly_builtins(self) -> None:
+    def test_filter_subagent_tools_keeps_only_eight_readonly_builtins(self) -> None:
         with TemporaryDirectory() as tmp:
             ws = Path(tmp)
+            allowed = (ws / "allowed").resolve()
+            allowed.mkdir()
             dummy_model = _ScriptedModel(["ok"])
             parent_tools = _all_parent_tools(ws, dummy_model)
             parent_policy = RunPermissionPolicy(
@@ -317,6 +321,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     }
                 ),
                 workspace_root=ws,
+                allowed_directories=(allowed,),
                 user_provided_urls=frozenset({"https://example.com/a"}),
                 allow_external_tools=True,
             )
@@ -325,6 +330,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
             self.assertEqual(sub_policy.enabled_domains, SUBAGENT_ALLOWED_DOMAINS)
             self.assertFalse(sub_policy.allow_external_tools)
             self.assertEqual(sub_policy.workspace_root, ws)
+            self.assertEqual(sub_policy.allowed_directories, (allowed,))
             self.assertEqual(
                 sub_policy.user_provided_urls, frozenset({"https://example.com/a"})
             )
@@ -337,9 +343,10 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "get_local_time",
                     "search_memories",
                     "search_history",
-                    "find_files",
+                    "list_dir",
+                    "glob",
                     "read",
-                    "search_files",
+                    "grep",
                     "web_fetch",
                 ],
             )
@@ -350,9 +357,30 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
             self.assertNotIn("save_memory", sub_names)
             self.assertNotIn("ext_mcp", sub_names)
 
-            # 无 workspace_root 且禁用 web 时仅保留 core + memory 只读工具
-            minimal_policy = RunPermissionPolicy(
+            # 无 workspace_root 时仍保留全机只读四件套（仅无 web）
+            no_ws_read_policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"core", "memory", "workspace_read"}),
+                workspace_root=None,
+            )
+            self.assertEqual(
+                [
+                    t.definition.name
+                    for t in filter_subagent_tools(parent_tools, no_ws_read_policy)
+                ],
+                [
+                    "get_local_time",
+                    "search_memories",
+                    "search_history",
+                    "list_dir",
+                    "glob",
+                    "read",
+                    "grep",
+                ],
+            )
+
+            # 仅 core + memory 时仅保留记忆与时间工具
+            minimal_policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"core", "memory"}),
                 workspace_root=None,
             )
             self.assertEqual(
@@ -377,7 +405,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     )
                 )
             )
-            self.assertFalse(
+            self.assertTrue(
                 should_expose_explore(
                     RunPermissionPolicy(
                         enabled_domains=frozenset({"core", "memory", "workspace_read"}),
@@ -458,9 +486,10 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "search_history",
                     "save_memory",
                     "archive_memory",
-                    "find_files",
+                    "list_dir",
+                    "glob",
                     "read",
-                    "search_files",
+                    "grep",
                     "write",
                     "edit",
                     "delete_file",
@@ -500,7 +529,6 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
             ws = Path(tmp)
             chat_only = assemble_turn_tools(
                 global_settings=GlobalCapabilitySettings(
-                    default_workspace_dir=None,
                     workspace_read_enabled=False,
                     workspace_write_enabled=False,
                     web_enabled=False,
@@ -516,11 +544,11 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
 
             no_model = assemble_turn_tools(
                 global_settings=GlobalCapabilitySettings(
-                    default_workspace_dir=str(ws),
                     workspace_read_enabled=True,
                     web_enabled=True,
                 ),
                 project_root=None,
+                role_workspace_dir=str(ws),
                 memory_store=store,  # type: ignore[arg-type]
                 history_reader=history,
                 history=(),
@@ -530,13 +558,13 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
 
             exposed = assemble_turn_tools(
                 global_settings=GlobalCapabilitySettings(
-                    default_workspace_dir=str(ws),
                     workspace_read_enabled=True,
                     workspace_write_enabled=False,
                     web_enabled=True,
                     host_command_enabled=False,
                 ),
                 project_root=None,
+                role_workspace_dir=str(ws),
                 memory_store=store,  # type: ignore[arg-type]
                 history_reader=history,
                 history=(),
@@ -800,7 +828,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                 (
                     ToolCallContent(
                         tool_call_id=f"c{i}",
-                        name="find_files",
+                        name="glob",
                         arguments={"path": ".", "pattern": f"*{i}*"},
                     ),
                 )
@@ -856,7 +884,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v7.sqlite3")) as conn,
+            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()
@@ -868,14 +896,13 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             app_settings = AppSettings(conn)
             app_settings.update(
                 GlobalCapabilitySettings(
-                    default_workspace_dir=str(ws),
                     workspace_read_enabled=True,
                     workspace_write_enabled=False,
                     web_enabled=True,
                     host_command_enabled=True,
                 )
             )
-            role = roles.create("小岚", "温柔且严谨")
+            role = roles.create("小岚", "温柔且严谨", workspace_dir=str(ws))
 
             # Part A: 正常探索 + 进度脱敏 + 零内部轮次写主库 + 零 Pre-Compaction Flush + continue 继承污点
             # 主模型与子模型复用同一模型时（默认 subagent_model=self.model），按调用顺序消费：
@@ -1051,6 +1078,10 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
     async def test_build_subagent_instructions_domain_branches(self) -> None:
         all_text = build_subagent_instructions(SUBAGENT_ALLOWED_DOMAINS)
         self.assertIn("工作区只读", all_text)
+        self.assertIn("list_dir", all_text)
+        self.assertIn("glob", all_text)
+        self.assertIn("grep", all_text)
+        self.assertIn("read", all_text)
         self.assertIn("公开网页只读", all_text)
         self.assertIn("记忆与历史只读", all_text)
         self.assertIn("6000", all_text)
@@ -1058,13 +1089,69 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
         empty_text = build_subagent_instructions(frozenset())
         self.assertIn("未配置外部只读工具", empty_text)
 
+    async def test_explore_new_dir_search_tools_outside_workspace_and_taint(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            ws = base / "ws"
+            ws.mkdir()
+            outside = base / "outside_docs"
+            outside.mkdir()
+            (outside / "spec.md").write_text("OUTSIDE_NEEDLE=hello", encoding="utf-8")
+
+            child_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="s-ls",
+                            name="list_dir",
+                            arguments={"path": str(outside)},
+                        ),
+                        ToolCallContent(
+                            tool_call_id="s-glob",
+                            name="glob",
+                            arguments={"path": str(outside), "pattern": "*.md"},
+                        ),
+                        ToolCallContent(
+                            tool_call_id="s-grep",
+                            name="grep",
+                            arguments={
+                                "query": "OUTSIDE_NEEDLE",
+                                "path": str(outside),
+                            },
+                        ),
+                    ),
+                    "已在区外目录查到 spec.md 中的 OUTSIDE_NEEDLE。",
+                ]
+            )
+            parent_tools = _all_parent_tools(ws, child_model)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"core", "memory", "workspace_read"}),
+                workspace_root=None,
+            )
+            outcome = await run_subagent(
+                task=f"检查 {outside} 中的文档",
+                model=child_model,
+                parent_tools=parent_tools,
+                parent_policy=policy,
+            )
+            self.assertFalse(outcome.is_error)
+            self.assertEqual(outcome.effective_content_trust, "workspace")
+            self.assertEqual(
+                outcome.taint_sources,
+                ("explore:list_dir", "explore:glob", "explore:grep"),
+            )
+            self.assertEqual(outcome.metadata.get("subagent_tool_calls"), 3)
+            self.assertEqual(outcome.metadata.get("subagent_tool_errors"), 0)
+
     async def test_nested_trace_invariants_sqlite_chat_and_run_observed_turn(
         self,
     ) -> None:
         """验证 Chat 与 run_observed_turn 两条路径的嵌套子跨度、SQLite 外键持久化、零正文、Token 一次汇总与 stop_reason 隔离。"""
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v7.sqlite3")) as conn,
+            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()
@@ -1077,14 +1164,13 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             app_settings = AppSettings(conn)
             app_settings.update(
                 GlobalCapabilitySettings(
-                    default_workspace_dir=str(ws),
                     workspace_read_enabled=True,
                     workspace_write_enabled=False,
                     web_enabled=False,
                     host_command_enabled=False,
                 )
             )
-            role = roles.create("小岚", "温和务实")
+            role = roles.create("小岚", "温和务实", workspace_dir=str(ws))
 
             trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
             try:

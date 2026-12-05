@@ -1,5 +1,6 @@
-"""投影全局运行权限策略、解析工作区根目录并按固定规范序装配单次运行工具。"""
+"""投影全局运行权限策略、解析角色工作区根目录与信任目录白名单并按固定规范序装配单次运行工具。"""
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -26,13 +27,10 @@ from virtualmate.agent import (
     workspace_write_tools,
 )
 from virtualmate.messages import Message, ToolResultMessage, UserMessage
+from virtualmate.roles import WorkspaceStore
 from virtualmate.settings import GlobalCapabilitySettings
 
 from ._memory_adapters import _latest_user_text, _merge_turn_tools
-
-_WORKSPACE_DOMAINS: frozenset[CapabilityDomain] = frozenset(
-    {"workspace_read", "workspace_write", "host_command"}
-)
 
 
 @dataclass(frozen=True)
@@ -75,22 +73,49 @@ def _resolve_project_workspace(project_root: Path) -> Path | None:
 
 
 def resolve_workspace_root(
-    global_settings: GlobalCapabilitySettings,
-    project_root: Path | None,
+    *,
+    project_root: Path | None = None,
+    role_id: str | None = None,
+    role_workspace_dir: str | None = None,
+    workspaces: WorkspaceStore | None = None,
 ) -> Path | None:
-    """按「project_root/.virtualmate/workspace > 全局默认 > None」解析工作区根路径。"""
+    """按「project_root/.virtualmate/workspace > 角色自定义工作区 > 角色默认工作区 > None」解析工作区根路径。"""
     if project_root is not None:
         return _resolve_project_workspace(project_root)
-    if global_settings.default_workspace_dir is not None:
-        return _resolve_existing_directory(Path(global_settings.default_workspace_dir))
+    if role_workspace_dir is not None:
+        return _resolve_existing_directory(Path(role_workspace_dir))
+    if workspaces is not None and role_id is not None:
+        try:
+            default_dir = workspaces.ensure_default(role_id)
+        except (ValueError, OSError):
+            return None
+        return _resolve_existing_directory(default_dir)
     return None
+
+
+def resolve_allowed_directories(
+    global_settings: GlobalCapabilitySettings,
+) -> tuple[Path, ...]:
+    """解析全局信任目录白名单中当前存在且可访问的目录并保持去重顺序。"""
+    resolved_dirs: list[Path] = []
+    seen: set[str] = set()
+    for raw_dir in global_settings.allowed_directories:
+        resolved = _resolve_existing_directory(Path(raw_dir))
+        if resolved is None:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            continue
+        seen.add(key)
+        resolved_dirs.append(resolved)
+    return tuple(resolved_dirs)
 
 
 def compute_effective_domains(
     global_settings: GlobalCapabilitySettings,
     workspace_root: Path | None,
 ) -> frozenset[CapabilityDomain]:
-    """计算全局总开关与工作区可用性的有效能力域集合。"""
+    """计算全局总开关与工作区可用性的有效能力域集合；仅 host_command 强依赖工作区。"""
     effective: set[CapabilityDomain] = {"core", "memory"}
     if global_settings.workspace_read_enabled:
         effective.add("workspace_read")
@@ -98,11 +123,8 @@ def compute_effective_domains(
         effective.add("workspace_write")
     if global_settings.web_enabled:
         effective.add("web")
-    if global_settings.host_command_enabled:
+    if global_settings.host_command_enabled and workspace_root is not None:
         effective.add("host_command")
-
-    if workspace_root is None:
-        effective -= _WORKSPACE_DOMAINS
     return frozenset(effective)
 
 
@@ -140,6 +162,9 @@ def assemble_turn_tools(
     memory_store: MemoryStore,
     history_reader: HistoryReader,
     history: Sequence[Message],
+    role_id: str | None = None,
+    role_workspace_dir: str | None = None,
+    workspaces: WorkspaceStore | None = None,
     latest_user_text: str | None = None,
     extra_tools: tuple[Tool, ...] = (),
     subagent_model: Model | None = None,
@@ -148,12 +173,19 @@ def assemble_turn_tools(
     wall_clock: Callable[[], datetime] | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
-    workspace_root = resolve_workspace_root(global_settings, project_root)
+    workspace_root = resolve_workspace_root(
+        project_root=project_root,
+        role_id=role_id,
+        role_workspace_dir=role_workspace_dir,
+        workspaces=workspaces,
+    )
+    allowed_directories = resolve_allowed_directories(global_settings)
     enabled_domains = compute_effective_domains(global_settings, workspace_root)
     user_urls = extract_latest_user_urls(history, latest_user_text=latest_user_text)
     policy = RunPermissionPolicy(
         enabled_domains=enabled_domains,
         workspace_root=workspace_root,
+        allowed_directories=allowed_directories,
         user_provided_urls=user_urls,
         allow_external_tools=False,
     )
@@ -163,9 +195,9 @@ def assemble_turn_tools(
         assembled.append(local_time_tool(now=wall_clock))
     if "memory" in enabled_domains:
         assembled.extend(memory_tools(memory_store, history_reader))
-    if "workspace_read" in enabled_domains and workspace_root is not None:
+    if "workspace_read" in enabled_domains:
         assembled.extend(workspace_read_tools(workspace_root))
-    if "workspace_write" in enabled_domains and workspace_root is not None:
+    if "workspace_write" in enabled_domains:
         assembled.extend(workspace_write_tools(workspace_root))
     if "web" in enabled_domains:
         assembled.extend(web_tools())

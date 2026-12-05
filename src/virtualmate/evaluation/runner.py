@@ -586,7 +586,7 @@ def _run_single_task_trial(
         if inline_snap.business_db_path is not None:
             backup_sqlite_snapshot(
                 Path(inline_snap.business_db_path),
-                work_dir / "virtualmate-v7.sqlite3",
+                work_dir / "virtualmate-v8.sqlite3",
             )
         remove_tree(inline_prep_dir)
     else:

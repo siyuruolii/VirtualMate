@@ -8,6 +8,7 @@ export function RoleProfileEditor({
   soul,
   relationship,
   exampleDialogue,
+  workspaceDir,
   busy,
   running,
   onNameChange,
@@ -15,6 +16,7 @@ export function RoleProfileEditor({
   onSoulChange,
   onRelationshipChange,
   onExampleDialogueChange,
+  onWorkspaceDirChange,
   onDelete,
 }: {
   role: Role;
@@ -23,6 +25,7 @@ export function RoleProfileEditor({
   soul: string;
   relationship: string;
   exampleDialogue: string;
+  workspaceDir: string;
   busy: boolean;
   running: boolean;
   onNameChange: (value: string) => void;
@@ -30,10 +33,17 @@ export function RoleProfileEditor({
   onSoulChange: (value: string) => void;
   onRelationshipChange: (value: string) => void;
   onExampleDialogueChange: (value: string) => void;
+  onWorkspaceDirChange: (value: string) => void;
   onDelete: () => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const controlsDisabled = busy || running;
+
+  async function handlePickWorkspace() {
+    if (!window.virtualmate.pickDirectory) return;
+    const picked = await window.virtualmate.pickDirectory();
+    if (picked) onWorkspaceDirChange(picked);
+  }
 
   useEffect(() => {
     if (running) setConfirming(false);
@@ -120,6 +130,57 @@ export function RoleProfileEditor({
             onChange={(e) => onExampleDialogueChange(e.target.value)}
             placeholder="写下 1–3 句符合角色口吻的示范对话，用来定调语气与节奏。"
           />
+        </div>
+      </div>
+
+      <div className="role-profile-card">
+        <div className="field-group field-group-last">
+          <label htmlFor="role-workspace-dir">角色工作区目录</label>
+          <p
+            className="effective-workspace-row"
+            data-testid="role-effective-workspace"
+          >
+            <span>当前生效工作区：</span>
+            <code>{role.effective_workspace_dir}</code>
+            <span className="workspace-kind-badge">
+              {role.workspace_dir ? "自定义目录" : "托管默认"}
+            </span>
+          </p>
+          <div className="path-picker-row">
+            <input
+              id="role-workspace-dir"
+              data-testid="role-workspace-input"
+              type="text"
+              value={workspaceDir}
+              disabled={controlsDisabled}
+              onChange={(e) => onWorkspaceDirChange(e.target.value)}
+              placeholder="留空则使用角色专属托管工作区"
+            />
+            {window.virtualmate.pickDirectory && (
+              <button
+                type="button"
+                className="quiet"
+                disabled={controlsDisabled}
+                onClick={() => void handlePickWorkspace()}
+              >
+                选择目录
+              </button>
+            )}
+            <button
+              type="button"
+              className="quiet"
+              data-testid="role-workspace-reset"
+              disabled={controlsDisabled || !workspaceDir.trim()}
+              onClick={() => onWorkspaceDirChange("")}
+            >
+              恢复默认
+            </button>
+          </div>
+          <p className="field-hint">
+            仅该角色的软删除（<code>delete_file</code>）与宿主命令（
+            <code>bash</code>
+            ）受限于此工作区；留空使用角色专属托管工作区，且删除角色绝不会触碰任何自定义外部目录。
+          </p>
         </div>
       </div>
 

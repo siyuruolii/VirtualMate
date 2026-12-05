@@ -1,10 +1,10 @@
-"""编排应用级全局能力开关与默认工作区配置的读写生命周期。"""
+"""编排应用级全局能力开关与目录白名单配置的读写生命周期。"""
 
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
 
 
 class SettingsLifecycle:
-    """协调全局能力开关与默认工作区配置的查询和校验更新。"""
+    """协调全局能力开关与目录白名单配置的查询和校验更新。"""
 
     def __init__(self, settings: AppSettings) -> None:
         """绑定应用级全局设置仓储。"""

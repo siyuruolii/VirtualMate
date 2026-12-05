@@ -29,20 +29,26 @@ from virtualmate.agent.permission import (
     default_permission_policy,
     evaluate_decision,
     extract_user_urls,
+    is_in_trusted_write_zone,
     normalize_url,
+    resolve_fs_path,
 )
 from virtualmate.agent.permission.evaluator import (
     MAX_CONSECUTIVE_TOOL_FAILURES,
+    is_explore_permitted,
     should_trip_consecutive_failures,
 )
 from virtualmate.agent.tool import with_intent_schema
 from virtualmate.agent.tools import (
     delete_file_tool,
     edit_tool,
-    find_files_tool,
+    glob_tool,
+    grep_tool,
+    list_dir_tool,
     read_tool,
-    search_files_tool,
     web_fetch_tool,
+    workspace_read_tools,
+    workspace_write_tools,
     write_tool,
 )
 from virtualmate.messages import ToolResult
@@ -91,15 +97,16 @@ def _stub_tool(
     )
 
 
-def _all_13_tool_registry(workspace: Path) -> dict[str, Tool]:
+def _all_14_tool_registry(workspace: Path) -> dict[str, Tool]:
     builtin_9 = (
         local_time_tool(),
         *memory_tools(_DummyMemoryStore(), _DummyHistoryReader()),  # type: ignore[arg-type]
         *workspace_tools(workspace.parent.parent),
     )
     registry = {tool.definition.name: tool for tool in builtin_9}
-    registry["find_files"] = find_files_tool(workspace)
-    registry["search_files"] = search_files_tool(workspace)
+    registry["list_dir"] = list_dir_tool(workspace)
+    registry["glob"] = glob_tool(workspace)
+    registry["grep"] = grep_tool(workspace)
     registry["delete_file"] = delete_file_tool(workspace)
     registry["web_fetch"] = web_fetch_tool()
     return registry
@@ -167,7 +174,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             tools["mcp_tool"] = _stub_tool(
                 "mcp_tool",
                 ToolMetadata(
@@ -214,6 +221,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             )
             ws_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
                 ("read", {"path": "a.txt"}),
+                ("delete_file", {"path": "a.txt"}),
                 ("bash", {"cwd": ".", "command": "echo hi", "timeout": 5}),
             )
             for name, args in ws_cases:
@@ -221,6 +229,21 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 self.assertIsInstance(d_ws, Deny, msg=name)
                 assert isinstance(d_ws, Deny)
                 self.assertEqual(d_ws.code, "workspace_unconfigured")
+
+            # Absolute paths still work without workspace_root (read allowed, write requires approval)
+            abs_read, _ = evaluate_decision(
+                "read", "c4-abs-r", {"path": str(ws / "a.txt")}, tools, no_ws_policy
+            )
+            self.assertIsInstance(abs_read, Allow)
+            abs_write, _ = evaluate_decision(
+                "write",
+                "c4-abs-w",
+                {"path": str(ws / "a.txt"), "content": "hi"},
+                tools,
+                no_ws_policy,
+            )
+            self.assertIsInstance(abs_write, RequireApproval)
+            self.assertTrue(is_explore_permitted(no_ws_policy))
 
             ext_policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"core"}),
@@ -236,7 +259,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
                     {
@@ -296,8 +319,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             for name, args in (
                 ("get_local_time", {}),
                 ("save_memory", {"text": "偏好热茶", "category": "preference"}),
-                ("find_files", {"path": "."}),
-                ("search_files", {"query": "TODO"}),
+                ("list_dir", {"path": "."}),
+                ("glob", {"path": "."}),
+                ("grep", {"query": "TODO"}),
                 ("write", {"path": "a.txt", "content": "hi"}),
                 ("web_fetch", {"url": "https://example.com/page"}),
             ):
@@ -325,7 +349,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"workspace_read"}),
                 workspace_root=ws,
@@ -365,18 +389,19 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
         self,
     ) -> None:
         with TemporaryDirectory() as tmp:
-            project = Path(tmp)
+            project = Path(tmp).resolve()
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"workspace_read", "workspace_write"}),
                 workspace_root=ws,
             )
-            blocked_paths = [
+            shared_blocked_paths = [
                 ".env",
                 ".ENV",
                 ".env.local",
+                ".envrc",
                 r"config\.Env.Production",
                 "certs/server.PEM",
                 r"keys\private.KEY",
@@ -400,9 +425,6 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 ".virtualmate_trash",
                 ".virtualmate_trash/item.txt",
                 r".VirtualMate_Trash\nested\a.txt",
-                "../outside.txt",
-                "/etc/passwd",
-                r"C:\Windows\win.ini",
                 "notes.txt:stream",
                 "CON",
                 "trailing.",
@@ -412,10 +434,11 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 ("read", {}),
                 ("write", {"content": "x"}),
                 ("delete_file", {}),
-                ("find_files", {}),
-                ("search_files", {"query": "SECRET"}),
+                ("list_dir", {}),
+                ("glob", {}),
+                ("grep", {"query": "SECRET"}),
             ):
-                for raw_path in blocked_paths:
+                for raw_path in shared_blocked_paths:
                     with self.subTest(tool=tool_name, path=raw_path):
                         dec, _ = evaluate_decision(
                             tool_name,
@@ -429,6 +452,163 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                         self.assertEqual(dec.code, "sensitive_path")
                         self.assertEqual(dec.error_type, "denied")
 
+            # delete_file remains strictly workspace-only (rejects .. and absolute paths)
+            for ws_only_bad in (
+                "../outside.txt",
+                str(project / "outside.txt"),
+                "~/outside.txt",
+            ):
+                with self.subTest(ws_only_bad=ws_only_bad):
+                    dec, _ = evaluate_decision(
+                        "delete_file",
+                        "c-del-out",
+                        {"path": ws_only_bad},
+                        tools,
+                        policy,
+                    )
+                    self.assertIsInstance(dec, Deny)
+                    assert isinstance(dec, Deny)
+                    self.assertEqual(dec.code, "sensitive_path")
+
+    def test_dual_zone_read_allowlist_outside_approval_and_symlink_dual_check(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            project = base / "proj"
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            allowed_dir = base / "trusted-notes"
+            allowed_dir.mkdir()
+            outside_dir = base / "outside"
+            outside_dir.mkdir()
+            outside_file = outside_dir / "ext.txt"
+            outside_file.write_text("external", encoding="utf-8")
+
+            tools = _all_14_tool_registry(ws)
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"workspace_read", "workspace_write"}),
+                workspace_root=ws,
+                allowed_directories=(allowed_dir,),
+            )
+
+            # Read tools allowed beyond workspace & in ~
+            for read_path in (str(outside_file), "../outside.txt", "~/notes.txt"):
+                dec, _ = evaluate_decision(
+                    "read", "r-out", {"path": read_path}, tools, policy
+                )
+                self.assertIsInstance(dec, Allow, msg=read_path)
+
+            # Write/edit inside workspace or allowed_directories auto-allowed
+            for trusted_target in (
+                "local.txt",
+                str(allowed_dir / "sub" / "doc.md"),
+            ):
+                dec_w, _ = evaluate_decision(
+                    "write",
+                    "w-ok",
+                    {"path": trusted_target, "content": "ok"},
+                    tools,
+                    policy,
+                )
+                self.assertIsInstance(dec_w, Allow, msg=trusted_target)
+                dec_e, _ = evaluate_decision(
+                    "edit",
+                    "e-ok",
+                    {
+                        "path": trusted_target,
+                        "edits": [{"oldText": "a", "newText": "b"}],
+                    },
+                    tools,
+                    policy,
+                )
+                self.assertIsInstance(dec_e, Allow, msg=trusted_target)
+
+            # Write/edit outside trusted write zone requires approval with target path + taint warning
+            tainted = RunSecurityState(tainted=True, taint_sources=("read",))
+            dec_ext_w, _ = evaluate_decision(
+                "write",
+                "w-ext",
+                {"path": str(outside_file), "content": "patch"},
+                tools,
+                policy,
+                tainted,
+            )
+            self.assertIsInstance(dec_ext_w, RequireApproval)
+            assert isinstance(dec_ext_w, RequireApproval)
+            self.assertEqual(dec_ext_w.details.display, {"path": str(outside_file)})
+            self.assertIn("写入工作区外文件", dec_ext_w.details.summary)
+            self.assertTrue(dec_ext_w.details.tainted)
+            self.assertIsNotNone(dec_ext_w.details.taint_warning)
+
+            dec_ext_e, _ = evaluate_decision(
+                "edit",
+                "e-ext",
+                {
+                    "path": "~/outside.txt",
+                    "edits": [{"oldText": "a", "newText": "b"}],
+                },
+                tools,
+                policy,
+            )
+            self.assertIsInstance(dec_ext_e, RequireApproval)
+            assert isinstance(dec_ext_e, RequireApproval)
+            expected_home = str(
+                (Path("~").expanduser() / "outside.txt").resolve(strict=False)
+            )
+            self.assertEqual(dec_ext_e.details.display, {"path": expected_home})
+            self.assertIn("编辑工作区外文件", dec_ext_e.details.summary)
+
+            # Direct helper check for is_in_trusted_write_zone
+            self.assertTrue(
+                is_in_trusted_write_zone(allowed_dir / "new.txt", ws, (allowed_dir,))
+            )
+            self.assertFalse(is_in_trusted_write_zone(outside_file, ws, (allowed_dir,)))
+
+            # Symlink dual-check: symlink to .env or symlinked .ssh ancestor (for non-existent target) blocked
+            real_env = outside_dir / ".env"
+            real_env.write_text("SECRET=1", encoding="utf-8")
+            real_ssh = outside_dir / ".ssh"
+            real_ssh.mkdir()
+            sym_env = ws / "harmless.txt"
+            sym_ssh_dir = ws / "public_dir"
+            sym_outside_dir = ws / "escape_dir"
+            try:
+                sym_env.symlink_to(real_env)
+                sym_ssh_dir.symlink_to(real_ssh, target_is_directory=True)
+                sym_outside_dir.symlink_to(outside_dir, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                resolved_env, env_err = resolve_fs_path("harmless.txt", ws)
+                self.assertIsNone(resolved_env)
+                self.assertIsNotNone(env_err)
+
+                dec_sym_new, _ = evaluate_decision(
+                    "write",
+                    "w-sym-ssh",
+                    {"path": "public_dir/new_key", "content": "x"},
+                    tools,
+                    policy,
+                )
+                self.assertIsInstance(dec_sym_new, Deny)
+                assert isinstance(dec_sym_new, Deny)
+                self.assertEqual(dec_sym_new.code, "sensitive_path")
+
+                # Symlink inside workspace pointing outside must NOT bypass trusted write zone approval
+                dec_sym_escape, _ = evaluate_decision(
+                    "write",
+                    "w-sym-esc",
+                    {"path": "escape_dir/ext.txt", "content": "overwrite"},
+                    tools,
+                    policy,
+                )
+                self.assertIsInstance(dec_sym_escape, RequireApproval)
+                assert isinstance(dec_sym_escape, RequireApproval)
+                self.assertEqual(
+                    dec_sym_escape.details.display, {"path": str(outside_file)}
+                )
+
     def test_d11_cwd_and_shell_guard_catastrophic_and_interactive_commands(
         self,
     ) -> None:
@@ -439,7 +619,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             sub.mkdir(parents=True)
             sample_file = ws / "file.txt"
             sample_file.write_text("hi", encoding="utf-8")
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"host_command"}),
                 workspace_root=ws,
@@ -585,7 +765,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
 
             user_urls = extract_user_urls(
                 "请帮我总结 https://Example.COM:443/docs?page=2#intro 和 http://example.org:80/a，谢谢！"
@@ -735,7 +915,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             (ws / "dir").mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
                     {"workspace_read", "workspace_write", "web", "host_command"}
@@ -758,18 +938,23 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                     assert isinstance(dec, Deny)
                     self.assertEqual(dec.code, "loop_guard")
 
-            # Omitted defaults vs explicit defaults on find_files still trigger loop_guard
-            sec_find = RunSecurityState()
-            find_variants: tuple[dict[str, JsonValue], ...] = (
+            # Omitted defaults vs explicit defaults on glob still trigger loop_guard
+            sec_glob = RunSecurityState()
+            glob_variants: tuple[dict[str, JsonValue], ...] = (
                 {},
                 {"path": "./"},
-                {"path": ".", "pattern": "*", "max_results": 200},
+                {
+                    "path": ".",
+                    "pattern": "*",
+                    "include_ignored": False,
+                    "max_results": 200,
+                },
             )
-            for idx, args in enumerate(find_variants, start=1):
-                dec, sec_find = evaluate_decision(
-                    "find_files", f"f-{idx}", args, tools, policy, sec_find
+            for idx, args in enumerate(glob_variants, start=1):
+                dec, sec_glob = evaluate_decision(
+                    "glob", f"f-{idx}", args, tools, policy, sec_glob
                 )
-                self.assertEqual(sec_find.consecutive_repeats, idx)
+                self.assertEqual(sec_glob.consecutive_repeats, idx)
                 if idx == 3:
                     self.assertIsInstance(dec, Deny)
                     assert isinstance(dec, Deny)
@@ -801,8 +986,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 read_tool(ws),
                 write_tool(ws),
                 edit_tool(ws),
-                find_files_tool(ws),
-                search_files_tool(ws),
+                list_dir_tool(ws),
+                glob_tool(ws),
+                grep_tool(ws),
                 delete_file_tool(ws),
             )
             for tool in file_tools:
@@ -811,6 +997,21 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertEqual(policy.workspace_root, ws)
             self.assertIn("workspace_read", policy.enabled_domains)
             self.assertIn("workspace_write", policy.enabled_domains)
+
+            no_ws_read = workspace_read_tools(None)
+            no_ws_write = workspace_write_tools(None)
+            self.assertEqual(
+                [t.definition.name for t in no_ws_read],
+                ["list_dir", "glob", "read", "grep"],
+            )
+            self.assertEqual(
+                [t.definition.name for t in no_ws_write],
+                ["write", "edit"],
+            )
+            no_ws_policy = default_permission_policy((*no_ws_read, *no_ws_write))
+            self.assertIsNone(no_ws_policy.workspace_root)
+            self.assertIn("workspace_read", no_ws_policy.enabled_domains)
+            self.assertIn("workspace_write", no_ws_policy.enabled_domains)
 
     def test_record_tool_outcome_tracks_consecutive_failures_and_ignores_interrupted(
         self,

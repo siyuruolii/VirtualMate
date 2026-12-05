@@ -78,10 +78,16 @@ from .path_guard import (
     extract_user_urls as extract_user_urls,
 )
 from .path_guard import (
+    is_in_trusted_write_zone as is_in_trusted_write_zone,
+)
+from .path_guard import (
     is_sensitive_path as is_sensitive_path,
 )
 from .path_guard import (
     normalize_url as normalize_url,
+)
+from .path_guard import (
+    resolve_fs_path as resolve_fs_path,
 )
 from .path_guard import (
     resolve_workspace_cwd as resolve_workspace_cwd,

@@ -11,10 +11,14 @@ from .delete_file import delete_file_tool as delete_file_tool
 from .edit import edit_tool as edit_tool
 from .explore import EXPLORE_TOOL as EXPLORE_TOOL
 from .explore import explore_tool as explore_tool
-from .find_files import FIND_FILES_TOOL as FIND_FILES_TOOL
-from .find_files import find_files_tool as find_files_tool
+from .glob import GLOB_TOOL as GLOB_TOOL
+from .glob import glob_tool as glob_tool
+from .grep import GREP_TOOL as GREP_TOOL
+from .grep import grep_tool as grep_tool
 from .history_search import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL
 from .history_search import search_history_tool
+from .list_dir import LIST_DIR_TOOL as LIST_DIR_TOOL
+from .list_dir import list_dir_tool as list_dir_tool
 from .local_time import LOCAL_TIME_TOOL as LOCAL_TIME_TOOL
 from .local_time import local_time_tool as local_time_tool
 from .memory_archive import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
@@ -24,8 +28,6 @@ from .memory_save import save_memory_tool
 from .memory_search import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .memory_search import search_memories_tool
 from .read import read_tool as read_tool
-from .search_files import SEARCH_FILES_TOOL as SEARCH_FILES_TOOL
-from .search_files import search_files_tool as search_files_tool
 from .web_fetch import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .web_fetch import web_fetch_tool as web_fetch_tool
 from .write import write_tool as write_tool
@@ -39,22 +41,25 @@ def workspace_tools(project_root: Path) -> tuple[Tool, ...]:
     return read_tool(root), write_tool(root), edit_tool(root), bash_tool(root)
 
 
-def workspace_read_tools(workspace_root: Path) -> tuple[Tool, ...]:
-    """按规范顺序装配绑定工作区根目录的三枚只读工具。"""
+def workspace_read_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定可选工作区根目录的四枚只读工具。"""
     return (
-        find_files_tool(workspace_root),
+        list_dir_tool(workspace_root),
+        glob_tool(workspace_root),
         read_tool(workspace_root),
-        search_files_tool(workspace_root),
+        grep_tool(workspace_root),
     )
 
 
-def workspace_write_tools(workspace_root: Path) -> tuple[Tool, ...]:
-    """按规范顺序装配绑定工作区根目录的三枚写入/删除工具。"""
-    return (
+def workspace_write_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定可选工作区根目录的写入工具；无工作区时省略 delete_file。"""
+    tools: list[Tool] = [
         write_tool(workspace_root),
         edit_tool(workspace_root),
-        delete_file_tool(workspace_root),
-    )
+    ]
+    if workspace_root is not None:
+        tools.append(delete_file_tool(workspace_root))
+    return tuple(tools)
 
 
 def web_tools() -> tuple[Tool, ...]:

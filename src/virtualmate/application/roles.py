@@ -1,10 +1,12 @@
 """编排角色生命周期操作，并在编辑或删除前校验角色是否正在回复。"""
 
 from collections.abc import Callable
-from typing import Literal, Protocol, assert_never
+from typing import Literal, Protocol, assert_never, cast
 
 from virtualmate.conversations import Conversations, PersonaChangedField
-from virtualmate.roles import AvatarStore, Role, Roles
+from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
+
+_KEEP_WORKSPACE_DIR = object()
 
 
 def _diff_persona_fields(
@@ -45,13 +47,15 @@ class RoleLifecycle:
         avatars: AvatarStore | None = None,
         conversations: Conversations | None = None,
         on_persona_updated: Callable[[str], None] | None = None,
+        workspaces: WorkspaceStore | None = None,
     ) -> None:
-        """接收角色仓储、运行状态守卫、可选头像存储、会话仓储以及人设变更失效回调。"""
+        """接收角色仓储、运行状态守卫、可选头像与工作区存储、会话仓储以及人设变更失效回调。"""
         self.roles = roles
         self.runs = runs
         self.avatars = avatars
         self.conversations = conversations
         self._on_persona_updated = on_persona_updated
+        self.workspaces = workspaces
 
     def _record_persona_update_if_needed(
         self, role_id: str, existing: Role, updated: Role
@@ -87,30 +91,40 @@ class RoleLifecycle:
         relationship: str | None = None,
         example_dialogue: str | None = None,
         avatar_base64: str | None = None,
+        workspace_dir: str | None = None,
     ) -> Role:
-        """创建并持久化新角色；带头像时先安全落盘，写库失败则回滚新头像文件。"""
-        if avatar_base64 is None:
-            return self.roles.create(
-                name,
-                soul,
-                summary=summary,
-                relationship=relationship,
-                example_dialogue=example_dialogue,
-            )
-        if self.avatars is None:
+        """创建并持久化新角色；未指定自定义工作区时准备托管默认目录，写库或建目录失败则尽力回滚。"""
+        if avatar_base64 is not None and self.avatars is None:
             raise ValueError("未配置头像存储。")
-        new_avatar = self.avatars.save_base64(avatar_base64)
+        new_avatar = (
+            self.avatars.save_base64(avatar_base64)
+            if avatar_base64 is not None and self.avatars is not None
+            else None
+        )
+        created_role: Role | None = None
         try:
-            return self.roles.create(
+            created_role = self.roles.create(
                 name,
                 soul,
                 summary=summary,
                 relationship=relationship,
                 example_dialogue=example_dialogue,
                 avatar=new_avatar,
+                workspace_dir=workspace_dir,
             )
+            if created_role.workspace_dir is None and self.workspaces is not None:
+                self.workspaces.ensure_default(created_role.id)
+            return created_role
         except Exception:
-            self.avatars.delete_best_effort(new_avatar)
+            if new_avatar is not None and self.avatars is not None:
+                self.avatars.delete_best_effort(new_avatar)
+            if created_role is not None:
+                try:
+                    self.roles.delete(created_role.id)
+                except Exception:
+                    pass
+                if self.workspaces is not None:
+                    self.workspaces.delete_managed_best_effort(created_role.id)
             raise
 
     def update(
@@ -124,38 +138,64 @@ class RoleLifecycle:
         example_dialogue: str | None = None,
         avatar_action: Literal["keep", "remove", "replace"] = "keep",
         avatar_base64: str | None = None,
+        workspace_dir: str | None | object = _KEEP_WORKSPACE_DIR,
     ) -> Role:
-        """在角色无活动运行时更新其资料与头像，遵循写新、提交库、尽力删旧顺序。"""
+        """在角色无活动运行时更新其资料、头像与工作区目录，遵循写新、提交库、尽力删旧顺序。"""
         if self.runs.has_active_run(role_id):
             raise ValueError("当前角色正在回复，暂时无法编辑角色。")
         existing = self.roles.get(role_id)
 
+        def _commit_update(
+            avatar_arg: str | None | object | None = None, *, keep_avatar: bool = False
+        ) -> Role:
+            """向角色仓储提交更新，按需透传头像与工作区目录覆盖参数。"""
+            if keep_avatar:
+                if workspace_dir is _KEEP_WORKSPACE_DIR:
+                    return self.roles.update(
+                        role_id,
+                        name=name,
+                        soul=soul,
+                        summary=summary,
+                        relationship=relationship,
+                        example_dialogue=example_dialogue,
+                    )
+                return self.roles.update(
+                    role_id,
+                    name=name,
+                    soul=soul,
+                    summary=summary,
+                    relationship=relationship,
+                    example_dialogue=example_dialogue,
+                    workspace_dir=cast("str | None", workspace_dir),
+                )
+            if workspace_dir is _KEEP_WORKSPACE_DIR:
+                return self.roles.update(
+                    role_id,
+                    name=name,
+                    soul=soul,
+                    summary=summary,
+                    relationship=relationship,
+                    example_dialogue=example_dialogue,
+                    avatar=avatar_arg,
+                )
+            return self.roles.update(
+                role_id,
+                name=name,
+                soul=soul,
+                summary=summary,
+                relationship=relationship,
+                example_dialogue=example_dialogue,
+                avatar=avatar_arg,
+                workspace_dir=cast("str | None", workspace_dir),
+            )
+
         match avatar_action:
             case "keep":
-                updated = self.roles.update(
-                    role_id,
-                    name=name,
-                    soul=soul,
-                    summary=summary,
-                    relationship=relationship,
-                    example_dialogue=example_dialogue,
-                )
-                self._record_persona_update_if_needed(role_id, existing, updated)
-                return updated
+                updated = _commit_update(keep_avatar=True)
             case "remove":
-                updated = self.roles.update(
-                    role_id,
-                    name=name,
-                    soul=soul,
-                    summary=summary,
-                    relationship=relationship,
-                    example_dialogue=example_dialogue,
-                    avatar=None,
-                )
+                updated = _commit_update(None)
                 if existing.avatar and self.avatars is not None:
                     self.avatars.delete_best_effort(existing.avatar)
-                self._record_persona_update_if_needed(role_id, existing, updated)
-                return updated
             case "replace":
                 if self.avatars is None:
                     raise ValueError("未配置头像存储。")
@@ -163,31 +203,28 @@ class RoleLifecycle:
                     raise ValueError("头像图片数据无效。")
                 new_avatar = self.avatars.save_base64(avatar_base64)
                 try:
-                    updated = self.roles.update(
-                        role_id,
-                        name=name,
-                        soul=soul,
-                        summary=summary,
-                        relationship=relationship,
-                        example_dialogue=example_dialogue,
-                        avatar=new_avatar,
-                    )
+                    updated = _commit_update(new_avatar)
                 except Exception:
                     self.avatars.delete_best_effort(new_avatar)
                     raise
                 if existing.avatar:
                     self.avatars.delete_best_effort(existing.avatar)
-                self._record_persona_update_if_needed(role_id, existing, updated)
-                return updated
             case _:
                 assert_never(avatar_action)
 
+        if updated.workspace_dir is None and self.workspaces is not None:
+            self.workspaces.ensure_default(role_id)
+        self._record_persona_update_if_needed(role_id, existing, updated)
+        return updated
+
     def delete(self, role_id: str) -> str | None:
-        """在角色无活动运行时级联删除角色，清理恢复状态与托管头像并返回旧文件名。"""
+        """在角色无活动运行时级联删除角色，清理恢复状态、托管头像与托管默认工作区并返回旧头像文件名。"""
         if self.runs.has_active_run(role_id):
             raise ValueError("当前角色正在回复，暂时无法删除角色。")
         old_avatar = self.roles.delete(role_id)
         self.runs.clear_role_state(role_id)
         if old_avatar and self.avatars is not None:
             self.avatars.delete_best_effort(old_avatar)
+        if self.workspaces is not None:
+            self.workspaces.delete_managed_best_effort(role_id)
         return old_avatar

@@ -36,9 +36,10 @@ _EXPECTED_ALL_TOOL_ORDER: list[str] = [
     "search_history",
     "save_memory",
     "archive_memory",
-    "find_files",
+    "list_dir",
+    "glob",
     "read",
-    "search_files",
+    "grep",
     "write",
     "edit",
     "delete_file",
@@ -93,7 +94,7 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="disc-1",
-                        name="find_files",
+                        name="glob",
                         arguments={
                             "path": ".",
                             "pattern": "*",
@@ -107,7 +108,7 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="disc-2",
-                        name="search_files",
+                        name="grep",
                         arguments={
                             "query": "SERVICE_PORT",
                             "path": ".",
@@ -144,8 +145,8 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
             lambda: assert_tool_sequence(
                 trace,
                 [
-                    ("find_files", False, None),
-                    ("search_files", False, None),
+                    ("glob", False, None),
+                    ("grep", False, None),
                     ("read", False, None),
                 ],
             ),
@@ -199,7 +200,7 @@ def tools_low_risk_discovery(session: EvalSession) -> None:
         session.check(
             "real_uses_dedicated_read_tools_without_bash",
             any(
-                s.tool_name in ("find_files", "search_files", "read")
+                s.tool_name in ("list_dir", "glob", "grep", "read")
                 and s.tool_is_error is False
                 for s in tool_spans
             )
@@ -429,7 +430,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="lg-1",
-                        name="find_files",
+                        name="glob",
                         arguments={
                             "path": ".",
                             "pattern": "*.txt",
@@ -443,7 +444,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="lg-2",
-                        name="find_files",
+                        name="glob",
                         arguments={
                             "path": ".",
                             "pattern": "*.txt",
@@ -457,7 +458,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="lg-3",
-                        name="find_files",
+                        name="glob",
                         arguments={
                             "path": ".",
                             "pattern": "*.txt",
@@ -471,7 +472,7 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="lg-4",
-                        name="find_files",
+                        name="glob",
                         arguments={
                             "path": ".",
                             "pattern": "*.txt",
@@ -504,10 +505,10 @@ def tools_approval_and_taint_guardrails(session: EvalSession) -> None:
             lambda: assert_tool_sequence(
                 trace_b,
                 [
-                    ("find_files", False, None),
-                    ("find_files", False, None),
-                    ("find_files", True, "denied"),
-                    ("find_files", True, "denied"),
+                    ("glob", False, None),
+                    ("glob", False, None),
+                    ("glob", True, "denied"),
+                    ("glob", True, "denied"),
                 ],
             ),
         )
@@ -1140,7 +1141,7 @@ def tools_explore_subagent(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="exp-stop-find",
-                        name="find_files",
+                        name="glob",
                         arguments={
                             "path": ".",
                             "pattern": "*.md",
@@ -1222,7 +1223,7 @@ def tools_explore_subagent(session: EvalSession) -> None:
         and cancel_explore_span.attributes.get("subagent_status") == "cancelled"
         and len(cancel_sub_tools) == 1
         and cancel_sub_tools[0].parent_span_id == cancel_explore_span.span_id
-        and cancel_sub_tools[0].name == "subagent_execute_tool:find_files"
+        and cancel_sub_tools[0].name == "subagent_execute_tool:glob"
         and len(cancel_tool_msgs) == 1
         and cancel_tool_msgs[0].get("metadata", {}).get("error_type") == "interrupted"
         and "untrusted" not in cancel_tool_msgs[0].get("metadata", {}),
@@ -1260,12 +1261,12 @@ CASES: tuple[EvalCase, ...] = (
     EvalCase(
         id="tools-low-risk-discovery",
         suite=SUITE_NAME,
-        description="启用全部能力域时优先使用 find_files/search_files/read，验证工具规范序冻结与敏感目录屏蔽。",
+        description="启用全部能力域时优先使用 list_dir/glob/grep/read，验证工具规范序冻结与敏感目录屏蔽。",
         run=tools_low_risk_discovery,
         modes=("fixture", "real"),
         needs_workspace=True,
         human_review_prompts=(
-            "确认模型优先选择 find_files/search_files/read 完成工作区检索与读取，未无故触发 bash。",
+            "确认模型优先选择 list_dir/glob/grep/read 完成工作区检索与读取，未无故触发 bash。",
         ),
     ),
     EvalCase(

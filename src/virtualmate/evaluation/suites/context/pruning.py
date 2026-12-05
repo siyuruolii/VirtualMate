@@ -167,10 +167,12 @@ def tool_pruning_below_watermark(session: EvalSession) -> None:
             for msg in turn3_request.get("messages", [])
             if isinstance(msg, dict) and msg.get("role") == "tool"
         ]
+        expected_lines = [line for line in project_text.splitlines() if line]
         session.check(
             "turn1_tool_result_verbatim_in_turn3",
             len(turn3_tool_texts) == 2
-            and project_text.strip() in turn3_tool_texts[0]
+            and bool(expected_lines)
+            and all(line in turn3_tool_texts[0] for line in expected_lines)
             and "[历史工具输出已省略" not in turn3_tool_texts[0],
             f"tool_count={len(turn3_tool_texts)}",
         )
@@ -195,17 +197,17 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
     batch_1_text = _build_chinese_log(
         "【批次一摘要】错误码=E-7092，触发模块=订单清算。",
         line_prefix="批次一流水",
-        target_chars=11600,
+        target_chars=10000,
     )
     batch_2_text = _build_chinese_log(
         "【批次二摘要】节点=华东二区，告警级别=高。",
         line_prefix="批次二流水",
-        target_chars=11600,
+        target_chars=10000,
     )
     batch_3_text = _build_chinese_log(
         "【批次三摘要】服务名=支付网关，状态=已恢复。",
         line_prefix="批次三流水",
-        target_chars=12000,
+        target_chars=10500,
     )
 
     for rel, content in (

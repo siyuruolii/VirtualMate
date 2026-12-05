@@ -14,7 +14,7 @@ _CLOSING_EXAMPLE_DIALOGUE_TAG = re.compile(r"</example_dialogue>", re.IGNORECASE
 _CLOSING_PERSONA_UPDATE_TAG = re.compile(r"</persona_update>", re.IGNORECASE)
 _CLOSING_MEMORY_UPDATE_TAG = re.compile(r"</memory_update>", re.IGNORECASE)
 _WORKSPACE_READ_TOOL_NAMES: frozenset[str] = frozenset(
-    {"read", "find_files", "search_files"}
+    {"list_dir", "glob", "grep", "read"}
 )
 _WORKSPACE_WRITE_TOOL_NAMES: frozenset[str] = frozenset(
     {"write", "edit", "delete_file"}
@@ -93,6 +93,12 @@ def _build_guidance_section(
     domains: frozenset[CapabilityDomain],
 ) -> str:
     """按已授权工具能力域与名称条件装配行动、工具、联网与记忆准则段落。"""
+    has_workspace_read = "workspace_read" in domains or bool(
+        tool_names & _WORKSPACE_READ_TOOL_NAMES
+    )
+    has_workspace_write = "workspace_write" in domains or bool(
+        tool_names & _WORKSPACE_WRITE_TOOL_NAMES
+    )
     has_workspace = bool(
         domains & {"workspace_read", "workspace_write", "host_command"}
     )
@@ -109,9 +115,17 @@ def _build_guidance_section(
         lines.extend(
             (
                 f"- 陪伴与办事兼顾：日常闲聊无需调用工具；当用户委托查证信息、操作文件或执行命令时，调用对应工具获取真实结果，并继续保持「{role_name}」的口吻自然回复，不切换为机械客服腔。",
-                f"- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时、被拒或受限时如实告知，并继续用「{role_name}」的自然口吻衔接，不切回冰冷的条目式系统排障模板。大范围覆盖前先向用户确认；删除文件或执行命令可直接调工具走审批卡。",
+                f"- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时、被拒或受限时如实告知，并继续用「{role_name}」的自然口吻衔接，不切回冰冷的条目式系统排障模板。工作区与全局白名单目录外写入、删除文件或执行命令可直接调工具走审批卡。",
             )
         )
+        if has_workspace_read:
+            lines.append(
+                "- 文件探索与读取：查看目录用 `list_dir`，按路径模式找文件用 `glob`，按内容检索用 `grep`，读取正文用 `read`（支持工作区相对路径、绝对路径与 `~`，自动拦截敏感凭据路径）。"
+            )
+        if has_workspace_write:
+            lines.append(
+                "- 文件修改与 Read-before-Write：修改或覆盖已有文件前，必须先用 `read` 确认原内容，禁止盲写；局部修改优先用 `edit`。当前角色工作区与全局目录白名单内的 `write` / `edit` 可免审执行，范围之外将触发人工审批卡确认；`delete_file` 仅限当前工作区内软删除且始终需要审批。"
+            )
     else:
         lines.extend(
             (

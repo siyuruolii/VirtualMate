@@ -23,14 +23,15 @@ from virtualmate.role_memory import (
 )
 from virtualmate.roles import (
     MAX_BASE64_CHARS,
+    AvatarFilename,
     OptionalExampleDialogue,
     OptionalRoleRelationship,
     OptionalRoleSummary,
-    Role,
+    OptionalWorkspaceDir,
     RoleName,
     Soul,
 )
-from virtualmate.settings import GlobalCapabilitySettings
+from virtualmate.settings import AllowedDir, GlobalCapabilitySettings
 
 type AvatarBase64 = Annotated[
     str, StringConstraints(min_length=1, max_length=MAX_BASE64_CHARS)
@@ -76,6 +77,7 @@ class CreateRole(Params):
     relationship: OptionalRoleRelationship = None
     example_dialogue: OptionalExampleDialogue = None
     avatar_base64: AvatarBase64 | None = None
+    workspace_dir: OptionalWorkspaceDir = None
 
 
 class ForRole(Params):
@@ -85,7 +87,7 @@ class ForRole(Params):
 
 
 class UpdateRole(ForRole):
-    """更新角色资料与头像的请求参数。"""
+    """更新角色资料、头像与可选工作区目录的请求参数。"""
 
     name: RoleName
     soul: Soul
@@ -93,6 +95,23 @@ class UpdateRole(ForRole):
     relationship: OptionalRoleRelationship = None
     example_dialogue: OptionalExampleDialogue = None
     avatar: AvatarChange = Field(default_factory=KeepAvatar)
+    workspace_dir: OptionalWorkspaceDir = None
+
+
+class RoleView(Params):
+    """桌面端返回的角色视图，包含领域角色字段及当前生效工作区路径。"""
+
+    id: str
+    name: RoleName
+    soul: Soul
+    summary: OptionalRoleSummary = None
+    relationship: OptionalRoleRelationship = None
+    example_dialogue: OptionalExampleDialogue = None
+    avatar: AvatarFilename | None = None
+    workspace_dir: str | None = None
+    effective_workspace_dir: str
+    created_at: str
+    updated_at: str
 
 
 class SendMessage(ForRole):
@@ -158,6 +177,16 @@ class ResolveApproval(ForRole):
     reason: str | None = None
 
 
+class UpdateSettings(Params):
+    """更新应用级全局能力开关与信任目录白名单的请求参数。"""
+
+    allowed_directories: list[AllowedDir] = Field(default_factory=list)
+    workspace_read_enabled: bool = True
+    workspace_write_enabled: bool = True
+    web_enabled: bool = True
+    host_command_enabled: bool = False
+
+
 class DesktopSettingsState(Params):
     """返回桌面全局能力配置及环境变量工作区覆盖路径提示。"""
 
@@ -201,7 +230,7 @@ class Request(Params):
 
 
 type Result = (
-    Role
+    RoleView
     | RoleMemory
     | MemoryMaintenanceState
     | DesktopSettingsState
@@ -209,7 +238,7 @@ type Result = (
     | ChatHistory
     | dict[str, ApprovalDetails]
     | dict[str, ConversationPreview]
-    | list[Role]
+    | list[RoleView]
     | list[RoleMemory]
     | list[MessageEntry]
     | None

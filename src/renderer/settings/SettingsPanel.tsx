@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
 import type { DesktopSettingsState, GlobalCapabilitySettings } from "../api";
 
+const MAX_ALLOWED_DIRECTORIES = 32;
+
 export function SettingsPanel({
   state,
   busy,
@@ -12,9 +14,11 @@ export function SettingsPanel({
   onSave: (settings: GlobalCapabilitySettings) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState(
-    state.settings.default_workspace_dir ?? "",
+  const [allowedDirectories, setAllowedDirectories] = useState<string[]>(
+    state.settings.allowed_directories,
   );
+  const [newDirectory, setNewDirectory] = useState("");
+  const [dirError, setDirError] = useState("");
   const [workspaceReadEnabled, setWorkspaceReadEnabled] = useState(
     state.settings.workspace_read_enabled,
   );
@@ -26,16 +30,38 @@ export function SettingsPanel({
     state.settings.host_command_enabled,
   );
 
+  function addDirectory(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (allowedDirectories.includes(trimmed)) {
+      setNewDirectory("");
+      setDirError("");
+      return;
+    }
+    if (allowedDirectories.length >= MAX_ALLOWED_DIRECTORIES) {
+      setDirError(`目录白名单最多支持 ${MAX_ALLOWED_DIRECTORIES} 个目录。`);
+      return;
+    }
+    setAllowedDirectories((current) => [...current, trimmed]);
+    setNewDirectory("");
+    setDirError("");
+  }
+
+  function removeDirectory(index: number) {
+    setAllowedDirectories((current) => current.filter((_, i) => i !== index));
+    setDirError("");
+  }
+
   async function handlePickDirectory() {
     if (!window.virtualmate.pickDirectory) return;
     const picked = await window.virtualmate.pickDirectory();
-    if (picked) setDefaultWorkspaceDir(picked);
+    if (picked) addDirectory(picked);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     await onSave({
-      default_workspace_dir: defaultWorkspaceDir.trim() || null,
+      allowed_directories: allowedDirectories,
       workspace_read_enabled: workspaceReadEnabled,
       workspace_write_enabled: workspaceWriteEnabled,
       web_enabled: webEnabled,
@@ -47,9 +73,9 @@ export function SettingsPanel({
     <section className="settings-panel" aria-label="全局设置">
       <div className="settings-header">
         <div>
-          <h1>全局能力与工作区设置</h1>
+          <h1>全局能力与目录白名单设置</h1>
           <p>
-            全局能力开关与默认工作区统一作用于全部角色（高风险操作仍需逐次人工审批）；所有变更将在下一轮对话开始时生效，进行中的运行保持原冻结配置。
+            全局能力开关与信任目录白名单统一作用于全部角色（高风险操作仍需逐次人工审批）；所有变更将在下一轮对话开始时生效，进行中的运行保持原冻结配置。
           </p>
         </div>
       </div>
@@ -58,24 +84,45 @@ export function SettingsPanel({
         <div className="override-banner" role="status">
           <strong>环境变量覆盖生效中：</strong>
           检测到 <code>VIRTUALMATE_PROJECT_ROOT</code>
-          ，所有角色将优先使用 <code>{state.project_root_override}</code>
-          （优先级高于下方全局默认目录）。
+          ，所有角色将优先使用 <code>{state.project_root_override}</code>{" "}
+          作为有效工作区（优先级高于角色工作区配置）。
         </div>
       )}
 
       <form onSubmit={submit} className="settings-cards">
         <div className="settings-card">
           <div className="field-group field-group-last">
-            <label htmlFor="global-workspace-dir">全局默认工作区目录</label>
+            <label htmlFor="allowed-dir-input">
+              全局信任目录白名单（最多 {MAX_ALLOWED_DIRECTORIES} 个）
+            </label>
             <div className="path-picker-row">
               <input
-                id="global-workspace-dir"
+                id="allowed-dir-input"
+                data-testid="allowed-dir-input"
                 type="text"
-                value={defaultWorkspaceDir}
-                onChange={(e) => setDefaultWorkspaceDir(e.target.value)}
-                placeholder="未配置（可填写已存在的绝对目录路径）"
+                value={newDirectory}
+                onChange={(e) => {
+                  setNewDirectory(e.target.value);
+                  if (dirError) setDirError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addDirectory(newDirectory);
+                  }
+                }}
+                placeholder="输入已存在的绝对目录路径后点击添加"
                 disabled={busy}
               />
+              <button
+                type="button"
+                className="quiet"
+                data-testid="add-allowed-dir"
+                disabled={busy || !newDirectory.trim()}
+                onClick={() => addDirectory(newDirectory)}
+              >
+                添加目录
+              </button>
               {window.virtualmate.pickDirectory && (
                 <button
                   type="button"
@@ -86,19 +133,43 @@ export function SettingsPanel({
                   选择目录
                 </button>
               )}
-              {defaultWorkspaceDir && (
-                <button
-                  type="button"
-                  className="quiet"
-                  disabled={busy}
-                  onClick={() => setDefaultWorkspaceDir("")}
-                >
-                  清空
-                </button>
-              )}
             </div>
+            {dirError && (
+              <p className="field-error" role="alert">
+                {dirError}
+              </p>
+            )}
+            {allowedDirectories.length > 0 ? (
+              <ul
+                className="allowed-dir-list"
+                data-testid="allowed-dir-list"
+                aria-label="全局信任目录白名单"
+              >
+                {allowedDirectories.map((dir, index) => (
+                  <li key={dir} className="allowed-dir-item">
+                    <code>{dir}</code>
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy}
+                      aria-label={`移除目录 ${dir}`}
+                      onClick={() => removeDirectory(index)}
+                    >
+                      移除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="field-hint" data-testid="allowed-dir-empty">
+                尚未添加全局信任目录；写入或编辑角色工作区之外的文件时，将触发审批卡片确认。
+              </p>
+            )}
             <p className="field-hint">
-              未配置任何工作区时，系统不会向模型开放工作区文件工具或本机命令。
+              位于「当前角色有效工作区」或「全局信任目录白名单」内的{" "}
+              <code>write</code> / <code>edit</code>{" "}
+              自动放行；落在此范围之外的写入将触发人工确认。
+              <code>delete_file</code> 始终严格限制在角色工作区内。
             </p>
           </div>
         </div>
@@ -112,8 +183,11 @@ export function SettingsPanel({
               checked={workspaceReadEnabled}
               onChange={(e) => setWorkspaceReadEnabled(e.target.checked)}
             />
-            <span>允许工作区只读（find_files / read / search_files）</span>
+            <span>允许文件读取（list_dir / glob / grep / read）</span>
           </label>
+          <p className="field-hint checkbox-hint">
+            可在全机读取非敏感目录与文件（自动跳过凭据与恢复区，读取后触发本轮污点升级）。
+          </p>
 
           <label className="checkbox-row">
             <input
@@ -121,8 +195,13 @@ export function SettingsPanel({
               checked={workspaceWriteEnabled}
               onChange={(e) => setWorkspaceWriteEnabled(e.target.checked)}
             />
-            <span>允许工作区写入与软删除（write / edit / delete_file）</span>
+            <span>允许文件写入（write / edit / delete_file）</span>
           </label>
+          <p className="field-hint checkbox-hint">
+            工作区或全局信任白名单内 <code>write</code> / <code>edit</code>{" "}
+            免审；区外路径触发人工审批；<code>delete_file</code>{" "}
+            仅限角色工作区内软删除并始终需人工确认。
+          </p>
 
           <label className="checkbox-row">
             <input
