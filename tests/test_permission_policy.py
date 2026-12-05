@@ -47,6 +47,7 @@ from virtualmate.agent.tools import (
     list_dir_tool,
     read_file_tool,
     web_fetch_tool,
+    web_search_tool,
     workspace_read_tools,
     workspace_write_tools,
     write_file_tool,
@@ -108,6 +109,7 @@ def _all_14_tool_registry(workspace: Path) -> dict[str, Tool]:
     registry["glob"] = glob_tool(workspace)
     registry["grep"] = grep_tool(workspace)
     registry["delete_file"] = delete_file_tool(workspace)
+    registry["web_search"] = web_search_tool()
     registry["web_fetch"] = web_fetch_tool()
     return registry
 
@@ -1045,3 +1047,136 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
         s4 = s3.record_tool_outcome(is_error=True, error_type="denied")
         self.assertEqual(s4.consecutive_failures, 4)
         self.assertTrue(should_trip_consecutive_failures(s4))
+
+    def test_web_search_and_pure_web_research_taint_split(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_14_tool_registry(ws)
+            user_urls = extract_user_urls("请核对 https://user-direct.example/page")
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {"workspace_read", "workspace_write", "web", "host_command"}
+                ),
+                workspace_root=ws,
+                user_provided_urls=user_urls,
+            )
+
+            # 1) Clean state: web_search allowed
+            clean = RunSecurityState()
+            dec_ws_clean, sec1 = evaluate_decision(
+                "web_search", "ws-1", {"query": "python 3.13"}, tools, policy, clean
+            )
+            self.assertIsInstance(dec_ws_clean, Allow)
+
+            # 2) Web taint (tainted=True, local_tainted=False) + search_result_urls:
+            #    - web_search remains Allow
+            #    - web_fetch(result_url) is Allow without approval
+            #    - web_fetch(stranger_url) requires approval
+            #    - bash still receives taint_warning
+            web_only_state = sec1.mark_tainted(
+                "web_search", local=False
+            ).add_search_result_urls(["https://docs.python.org/3.13/"])
+            self.assertTrue(web_only_state.tainted)
+            self.assertFalse(web_only_state.local_tainted)
+
+            dec_ws_after_web, _ = evaluate_decision(
+                "web_search",
+                "ws-2",
+                {"query": "python 3.13 release notes"},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_ws_after_web, Allow)
+
+            dec_fetch_result, _ = evaluate_decision(
+                "web_fetch",
+                "wf-result",
+                {"url": "HTTPS://DOCS.PYTHON.ORG:443/3.13/#whatsnew"},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_fetch_result, Allow)
+
+            dec_fetch_stranger, _ = evaluate_decision(
+                "web_fetch",
+                "wf-stranger",
+                {"url": "https://stranger.example/unknown"},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_fetch_stranger, RequireApproval)
+            assert isinstance(dec_fetch_stranger, RequireApproval)
+            self.assertTrue(dec_fetch_stranger.details.tainted)
+            self.assertIsNotNone(dec_fetch_stranger.details.taint_warning)
+
+            dec_bash_web, _ = evaluate_decision(
+                "bash",
+                "b-web",
+                {"cwd": ".", "command": "echo hi", "timeout": 5},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_bash_web, RequireApproval)
+            assert isinstance(dec_bash_web, RequireApproval)
+            self.assertTrue(dec_bash_web.details.tainted)
+            assert dec_bash_web.details.taint_warning is not None
+            self.assertIn("web_search", dec_bash_web.details.taint_warning)
+
+            # 3) Local taint (local_tainted=True):
+            #    - web_search escalates to RequireApproval with query highlighted
+            #    - web_fetch(search_result_url) escalates to RequireApproval
+            #    - web_fetch(user_provided_url) still Allow
+            local_state = web_only_state.mark_tainted("read_file", local=True)
+            self.assertTrue(local_state.tainted)
+            self.assertTrue(local_state.local_tainted)
+
+            dec_ws_local, _ = evaluate_decision(
+                "web_search",
+                "ws-local",
+                {"query": "secret leak query"},
+                tools,
+                policy,
+                local_state,
+            )
+            self.assertIsInstance(dec_ws_local, RequireApproval)
+            assert isinstance(dec_ws_local, RequireApproval)
+            self.assertEqual(
+                dec_ws_local.details.display, {"query": "secret leak query"}
+            )
+            self.assertIn("联网搜索：secret leak query", dec_ws_local.details.summary)
+            self.assertTrue(dec_ws_local.details.tainted)
+            assert dec_ws_local.details.taint_warning is not None
+            self.assertIn("read_file", dec_ws_local.details.taint_warning)
+
+            dec_fetch_res_local, _ = evaluate_decision(
+                "web_fetch",
+                "wf-res-local",
+                {"url": "https://docs.python.org/3.13/"},
+                tools,
+                policy,
+                local_state,
+            )
+            self.assertIsInstance(dec_fetch_res_local, RequireApproval)
+            assert isinstance(dec_fetch_res_local, RequireApproval)
+            assert dec_fetch_res_local.details.taint_warning is not None
+            self.assertIn("read_file", dec_fetch_res_local.details.taint_warning)
+
+            dec_fetch_user_local, _ = evaluate_decision(
+                "web_fetch",
+                "wf-user-local",
+                {"url": "https://user-direct.example/page"},
+                tools,
+                policy,
+                local_state,
+            )
+            self.assertIsInstance(dec_fetch_user_local, Allow)
+
+            # Direct construction with local_tainted=True implies tainted=True
+            direct_local = RunSecurityState(local_tainted=True)
+            self.assertTrue(direct_local.tainted)

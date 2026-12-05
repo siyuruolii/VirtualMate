@@ -43,6 +43,7 @@ _EXPECTED_ALL_TOOL_ORDER: list[str] = [
     "write_file",
     "edit_file",
     "delete_file",
+    "web_search",
     "web_fetch",
     "bash",
     "explore",

@@ -83,6 +83,8 @@ class _PreparedTurn:
     policy: RunPermissionPolicy
     approval_gate: ApprovalGate | None
     initial_tainted: bool
+    initial_local_tainted: bool
+    initial_search_result_urls: frozenset[str]
     conversation_id: str
     user_entry: MessageEntry | None
     hub: _RunObserverHub
@@ -447,6 +449,8 @@ class _ChatTurnRunner:
                     policy=self._turn.policy,
                     approval_gate=self._turn.approval_gate,
                     initial_tainted=self._turn.initial_tainted,
+                    initial_local_tainted=self._turn.initial_local_tainted,
+                    initial_search_result_urls=self._turn.initial_search_result_urls,
                     already_pruned_ids=self._turn.already_pruned_ids,
                     pruning_policy=self._host.pruning_policy,
                     compaction_policy=self._host.compaction_policy,

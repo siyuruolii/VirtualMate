@@ -25,6 +25,7 @@ from .permission import (
     RequireApproval,
     RunPermissionPolicy,
     RunSecurityState,
+    check_url_ssrf_precheck,
     evaluate_decision,
 )
 from .tool import (
@@ -41,6 +42,8 @@ from .tool import (
     tool_execution_scope,
     tool_result,
 )
+from .tools.explore import EXPLORE_TOOL
+from .tools.web_search import WEB_SEARCH_TOOL
 
 _CLOSING_UNTRUSTED_TAG_RE = re.compile(
     r"</untrusted_content(?:\s[^>]*)?>", re.IGNORECASE
@@ -272,6 +275,8 @@ async def _run_tool_body(
     report: ToolProgress,
     *,
     tainted: bool = False,
+    local_tainted: bool = False,
+    search_result_urls: frozenset[str] = frozenset(),
     retry_sleep: RetrySleep | None = None,
 ) -> _ExecutionResult:
     """执行工具主体（含幂等门控的瞬时重试）并完成终态脱敏与数据围栏。"""
@@ -282,7 +287,12 @@ async def _run_tool_body(
 
     while True:
         try:
-            with tool_execution_scope(tainted, call.tool_call_id):
+            with tool_execution_scope(
+                tainted,
+                call.tool_call_id,
+                local_tainted=local_tainted,
+                search_result_urls=search_result_urls,
+            ):
                 raw_result = await tool.execute(dict(arguments), report, stop)
             break
         except ValidationError as exc:
@@ -376,6 +386,8 @@ async def _stream_coalesced_execution(
     stop: asyncio.Event,
     *,
     tainted: bool = False,
+    local_tainted: bool = False,
+    search_result_urls: frozenset[str] = frozenset(),
     retry_sleep: RetrySleep | None = None,
 ) -> AsyncGenerator[tuple[TextContent, ...] | _ExecutionResult]:
     """复用 latest 合并通道流式脱敏预览快照，并在终态交付 _ExecutionResult。"""
@@ -400,6 +412,8 @@ async def _stream_coalesced_execution(
                 stop,
                 report,
                 tainted=tainted,
+                local_tainted=local_tainted,
+                search_result_urls=search_result_urls,
                 retry_sleep=retry_sleep,
             )
         finally:
@@ -531,6 +545,8 @@ async def execute_tool(
         dict(normalized_args),
         stop,
         tainted=next_security.tainted,
+        local_tainted=next_security.local_tainted,
+        search_result_urls=next_security.search_result_urls,
         retry_sleep=retry_sleep,
     ):
         if isinstance(item, _ExecutionResult):
@@ -545,9 +561,24 @@ async def execute_tool(
             if isinstance(raw_sources, list)
             else []
         )
+        is_local = (
+            outcome.effective_trust == "workspace"
+            or outcome.message.metadata.get("local_tainted") is True
+        )
         if taint_sources:
             for source in taint_sources:
-                next_security = next_security.mark_tainted(source)
+                next_security = next_security.mark_tainted(source, local=is_local)
         else:
-            next_security = next_security.mark_tainted(call.name)
+            next_security = next_security.mark_tainted(call.name, local=is_local)
+    if not outcome.message.is_error and call.name in (WEB_SEARCH_TOOL, EXPLORE_TOOL):
+        raw_urls = outcome.message.metadata.get("result_urls")
+        if isinstance(raw_urls, list):
+            valid_urls: list[str] = []
+            for raw_url in raw_urls:
+                if isinstance(raw_url, str):
+                    normalized_url, ssrf_error = check_url_ssrf_precheck(raw_url)
+                    if ssrf_error is None and normalized_url is not None:
+                        valid_urls.append(normalized_url)
+            if valid_urls:
+                next_security = next_security.add_search_result_urls(valid_urls)
     yield ToolCallOutcome(message=outcome.message, security=next_security)

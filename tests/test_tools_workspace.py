@@ -73,12 +73,21 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
             [tool.definition.name for tool in write_group],
             ["write_file", "edit_file", "delete_file"],
         )
-        self.assertEqual([tool.definition.name for tool in web_group], ["web_fetch"])
-
+        self.assertEqual(
+            [tool.definition.name for tool in web_group], ["web_search", "web_fetch"]
+        )
         by_name = {
             tool.definition.name: tool
             for tool in (*read_group, *write_group, *web_group)
         }
+        self.assertEqual(by_name["web_search"].metadata.domain, "web")
+        self.assertEqual(by_name["web_search"].metadata.risk_level, "L2")
+        self.assertEqual(by_name["web_search"].metadata.content_trust, "external")
+        self.assertEqual(by_name["web_search"].metadata.idempotency, "read_only")
+        self.assertEqual(
+            by_name["web_search"].metadata.search_hint,
+            ("search", "web", "搜索", "联网"),
+        )
         self.assertEqual(by_name["list_dir"].metadata.domain, "workspace_read")
         self.assertEqual(by_name["list_dir"].metadata.risk_level, "L0")
         self.assertEqual(by_name["list_dir"].metadata.content_trust, "workspace")

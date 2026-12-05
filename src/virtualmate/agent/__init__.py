@@ -121,6 +121,7 @@ from .permission import PolicyDecision as PolicyDecision
 from .permission import RequireApproval as RequireApproval
 from .permission import RunPermissionPolicy as RunPermissionPolicy
 from .permission import RunSecurityState as RunSecurityState
+from .permission import check_url_ssrf_precheck as check_url_ssrf_precheck
 from .permission import default_permission_policy as default_permission_policy
 from .permission import extract_user_urls as extract_user_urls
 from .permission import filter_permitted_tools as filter_permitted_tools
@@ -164,6 +165,7 @@ from .tools import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
 from .tools import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL
 from .tools import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .tools import WEB_FETCH_TOOL as WEB_FETCH_TOOL
+from .tools import WEB_SEARCH_TOOL as WEB_SEARCH_TOOL
 from .tools import WRITE_FILE_TOOL as WRITE_FILE_TOOL
 from .tools import bash_tool as bash_tool
 from .tools import delete_file_tool as delete_file_tool
@@ -176,6 +178,7 @@ from .tools import local_time_tool as local_time_tool
 from .tools import memory_tools as memory_tools
 from .tools import read_file_tool as read_file_tool
 from .tools import web_fetch_tool as web_fetch_tool
+from .tools import web_search_tool as web_search_tool
 from .tools import web_tools as web_tools
 from .tools import workspace_read_tools as workspace_read_tools
 from .tools import workspace_tools as workspace_tools
