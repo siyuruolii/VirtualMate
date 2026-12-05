@@ -847,7 +847,7 @@ class EvalV2ReportsCalibDraftTest(unittest.TestCase):
                     final_reply=(
                         "Failed reading /home/bob/private.env with Bearer tok_secret9876543210"
                     ),
-                    tool_name="read",
+                    tool_name="read_file",
                     tool_error=True,
                 )
                 meta_only_trace = _make_trace(

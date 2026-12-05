@@ -297,10 +297,10 @@ test(
             "archive_memory",
             "list_dir",
             "glob",
-            "read",
+            "read_file",
             "grep",
-            "write",
-            "edit",
+            "write_file",
+            "edit_file",
             "delete_file",
             "web_fetch",
             "bash",
@@ -550,12 +550,12 @@ test(
       await send(page, "读取 seed.txt 后写出到工作区外");
       const t1 = await model.accept();
       t1.start();
-      t1.tool("r-seed", "read", { path: "seed.txt" });
+      t1.tool("r-seed", "read_file", { path: "seed.txt" });
       t1.finish("tool_calls");
 
       const t2 = await model.accept();
       t2.start();
-      t2.tool("w-outside", "write", {
+      t2.tool("w-outside", "write_file", {
         path: outsideFile,
         content: "outside-v1",
       });
@@ -599,7 +599,7 @@ test(
       await send(page, "修改白名单目录中的 note.txt");
       const t4 = await model.accept();
       t4.start();
-      t4.tool("e-allowed", "edit", {
+      t4.tool("e-allowed", "edit_file", {
         path: outsideFile,
         edits: [{ oldText: "outside-v1", newText: "outside-v2" }],
       });

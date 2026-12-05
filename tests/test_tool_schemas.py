@@ -50,7 +50,7 @@ from virtualmate.messages import ToolCallContent, ToolResult, message_text
 
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_CAMEL_CASE_ALLOWLIST = frozenset({("edit", "oldText"), ("edit", "newText")})
+_CAMEL_CASE_ALLOWLIST = frozenset({("edit_file", "oldText"), ("edit_file", "newText")})
 _FORBIDDEN_SCHEMA_KEYS = frozenset(
     {"title", "$defs", "$ref", "anyOf", "oneOf", "allOf"}
 )
@@ -355,7 +355,7 @@ class ToolSchemaContractTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             tools = {t.definition.name: t for t in _collect_all_14_tools(Path(tmp))}
             save_model = tools["save_memory"].input_model
-            edit_model = tools["edit"].input_model
+            edit_model = tools["edit_file"].input_model
             bash_model = tools["bash"].input_model
             assert save_model and edit_model and bash_model
 
@@ -445,7 +445,7 @@ class ToolSchemaContractTests(unittest.TestCase):
             self.assertLess(len(msg_key_scrub), 220)
 
             # Multi-key object containing unexpected _raw_arguments reports real field errors
-            read_model = tools["read"].input_model
+            read_model = tools["read_file"].input_model
             assert read_model is not None
             msg_multi_raw = format_validation_error(
                 _capture_validation_error(
@@ -474,7 +474,7 @@ class ToolSchemaContractTests(unittest.TestCase):
 
             # Flattened optional nullable fields still accept explicit None at runtime
             allow_read, _ = evaluate_decision(
-                "read",
+                "read_file",
                 "c1",
                 {"path": "note.txt", "limit": None, "intent": None},
                 tools,
@@ -512,7 +512,7 @@ class ToolSchemaContractTests(unittest.TestCase):
             # Evaluator returns field-level invalid_args without leaking raw values
             secret_token = "sk-leak-check-12345"
             deny_decision, _ = evaluate_decision(
-                "read",
+                "read_file",
                 "c5",
                 {"path": "", "offset": 0, "extra": secret_token},
                 tools,
@@ -534,7 +534,7 @@ class ToolSchemaContractTests(unittest.TestCase):
                     async for step in execute_tool(
                         ToolCallContent(
                             tool_call_id="c6",
-                            name="edit",
+                            name="edit_file",
                             arguments={"path": "note.txt", "edits": []},
                         ),
                         tools,

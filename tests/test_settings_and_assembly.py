@@ -329,7 +329,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         (
                             ToolCallContent(
                                 tool_call_id="c1",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "marker.txt"},
                             ),
                         ),
@@ -363,10 +363,10 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "archive_memory",
                         "list_dir",
                         "glob",
-                        "read",
+                        "read_file",
                         "grep",
-                        "write",
-                        "edit",
+                        "write_file",
+                        "edit_file",
                         "delete_file",
                         "web_fetch",
                         "bash",
@@ -398,7 +398,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         (
                             ToolCallContent(
                                 tool_call_id="c3",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "marker.txt"},
                             ),
                         ),
@@ -428,7 +428,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "archive_memory",
                         "list_dir",
                         "glob",
-                        "read",
+                        "read_file",
                         "grep",
                         "explore",
                     ],
@@ -449,7 +449,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         (
                             ToolCallContent(
                                 tool_call_id="c4",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "marker.txt"},
                             ),
                         ),
@@ -511,10 +511,10 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "archive_memory",
                         "list_dir",
                         "glob",
-                        "read",
+                        "read_file",
                         "grep",
-                        "write",
-                        "edit",
+                        "write_file",
+                        "edit_file",
                         "web_fetch",
                         "explore",
                     ],
@@ -573,7 +573,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 first_turn_tools = [
                     tool.name for tool in blocking_model.requests[0].tools or ()
                 ]
-                self.assertIn("read", first_turn_tools)
+                self.assertIn("read_file", first_turn_tools)
                 self.assertNotIn("web_fetch", first_turn_tools)
 
                 next_model = _ScriptedModel(["第二轮生效。"])
@@ -583,7 +583,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 second_turn_tools = [
                     tool.name for tool in next_model.requests[0].tools or ()
                 ]
-                self.assertNotIn("read", second_turn_tools)
+                self.assertNotIn("read_file", second_turn_tools)
                 self.assertIn("web_fetch", second_turn_tools)
 
                 # Part B: 挂起审批期间 RoleLifecycle.update/delete 被拦截，且 Chat.history / pending_approvals 完整返回挂起状态
@@ -728,7 +728,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                             content=(
                                 ToolCallContent(
                                     tool_call_id="tc-read",
-                                    name="read",
+                                    name="read_file",
                                     arguments={"path": "note.txt"},
                                 ),
                             ),
@@ -737,7 +737,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         ToolResultMessage(
                             message_id="tr-read",
                             tool_call_id="tc-read",
-                            name="read",
+                            name="read_file",
                             content=(TextContent(text="工作区内容"),),
                             is_error=False,
                             metadata={"content_trust": "workspace", "untrusted": True},
@@ -880,7 +880,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         (
                             ToolCallContent(
                                 tool_call_id="call-read",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "note.txt"},
                             ),
                             ToolCallContent(
@@ -1015,10 +1015,10 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "archive_memory",
                         "list_dir",
                         "glob",
-                        "read",
+                        "read_file",
                         "grep",
-                        "write",
-                        "edit",
+                        "write_file",
+                        "edit_file",
                         "explore",
                     ],
                 )

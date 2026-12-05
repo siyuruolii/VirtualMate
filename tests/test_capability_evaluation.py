@@ -287,7 +287,7 @@ class CapabilityEvaluationSmokeTest(unittest.TestCase):
                         tool_calls=(
                             ScriptedToolCall(
                                 tool_call_id="sim-write-1",
-                                name="write",
+                                name="write_file",
                                 arguments={
                                     "path": "plans/weekend_trip.md",
                                     "content": "# 周末出行计划\n目的地：杭州西湖\n同行人数：2人\n预算上限：1500元\n交通方式：高铁\n",

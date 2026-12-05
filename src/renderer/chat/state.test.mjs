@@ -610,7 +610,7 @@ test("model_retry updates retryStatus across attempts and clears on progress or 
   });
   chat = update(chat, 15, "run-1", "tool_execution_start", {
     tool_call_id: "call-1",
-    tool_name: "read",
+    tool_name: "read_file",
   });
   assert.equal(chat.run.retryStatus, undefined);
   assert.equal(chat.run.toolCallId, "call-1");
@@ -618,7 +618,7 @@ test("model_retry updates retryStatus across attempts and clears on progress or 
   // Stopping state is preserved alongside retryStatus and both clear on outcome.
   chat = update(chat, 16, "run-1", "tool_execution_end", {
     tool_call_id: "call-1",
-    tool_name: "read",
+    tool_name: "read_file",
     is_error: false,
   });
   chat = { ...chat, run: { ...chat.run, stopping: true } };
@@ -698,7 +698,7 @@ test("extractEntryPreview skips tool entries, collapses whitespace, truncates, a
       role: "tool",
       content: [{ type: "text", text: "tool output" }],
       tool_call_id: "call-1",
-      name: "read",
+      name: "read_file",
       is_error: false,
       metadata: {},
     },

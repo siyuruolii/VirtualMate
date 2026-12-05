@@ -135,7 +135,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
     def test_legacy_tool_result_message_defaults_to_empty_metadata(self) -> None:
         result = ToolResultMessage.model_validate_json(
             '{"role":"tool","message_id":"result","tool_call_id":"call",'
-            '"name":"write","content":[{"type":"text","text":"legacy"}],'
+            '"name":"write_file","content":[{"type":"text","text":"legacy"}],'
             '"is_error":false}'
         )
         self.assertEqual(result.metadata, {})
@@ -352,17 +352,20 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             model = ScriptedModel(
                 [
                     (
-                        file_call("create", "write", path=path, content="旧内容"),
+                        file_call("create", "write_file", path=path, content="旧内容"),
                         file_call(
-                            "overwrite", "write", path=path, content="甲\r\n乙\r\n丙"
+                            "overwrite",
+                            "write_file",
+                            path=path,
+                            content="甲\r\n乙\r\n丙",
                         ),
                         file_call(
                             "edit",
-                            "edit",
+                            "edit_file",
                             path=path,
                             edits=[{"oldText": "乙", "newText": "新内容"}],
                         ),
-                        file_call("read", "read", path=path, offset=2, limit=1),
+                        file_call("read", "read_file", path=path, offset=2, limit=1),
                     ),
                     "Done.",
                 ]
@@ -380,7 +383,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([item.is_error for item in tool_results], [False] * 4)
             self.assertEqual(
                 [item.name for item in model.requests[0].tools],
-                ["get_local_time", "read", "write", "edit", "bash"],
+                ["get_local_time", "read_file", "write_file", "edit_file", "bash"],
             )
             self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
             self.assertIn("     2→新内容", message_text(tool_results[-1]))
@@ -434,16 +437,19 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                 [
                     (
                         file_call(
-                            "parent", "write", path="../../outside.txt", content="no"
+                            "parent",
+                            "write_file",
+                            path="../../outside.txt",
+                            content="no",
                         ),
-                        file_call("env", "read", path=".env"),
-                        file_call("outside_read", "read", path=str(outside)),
+                        file_call("env", "read_file", path=".env"),
+                        file_call("outside_read", "read_file", path=str(outside)),
                         file_call(
-                            "ads", "write", path="notes.txt:stream", content="no"
+                            "ads", "write_file", path="notes.txt:stream", content="no"
                         ),
                         file_call(
                             "edit",
-                            "edit",
+                            "edit_file",
                             path="notes.txt",
                             edits=[
                                 {"oldText": "unique", "newText": "changed"},
@@ -524,11 +530,11 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             model = ScriptedModel(
                 [
                     (
-                        file_call("read_ok", "read", path="junction/notes.txt"),
-                        file_call("read_ssh", "read", path="ssh_link/id_rsa"),
+                        file_call("read_ok", "read_file", path="junction/notes.txt"),
+                        file_call("read_ssh", "read_file", path="ssh_link/id_rsa"),
                         file_call(
                             "write_ssh",
-                            "write",
+                            "write_file",
                             path="ssh_link/id_rsa",
                             content="overwritten",
                         ),
@@ -579,7 +585,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             project = Path(directory)
             tools = {tool.definition.name: tool for tool in workspace_tools(project)}
-            write, edit = tools["write"], tools["edit"]
+            write, edit = tools["write_file"], tools["edit_file"]
             path = "notes.txt"
             workspace = project.resolve() / ".virtualmate/workspace"
             initial = "original"
@@ -630,7 +636,11 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             target.write_bytes(b"original")
             model = ScriptedModel(
                 [
-                    (file_call("write", "write", path="notes.txt", content="new"),),
+                    (
+                        file_call(
+                            "write", "write_file", path="notes.txt", content="new"
+                        ),
+                    ),
                     "Done.",
                 ]
             )
@@ -649,7 +659,9 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(workspace.iterdir()), [target])
 
     async def test_unregistered_file_tool_is_not_declared_or_executed(self) -> None:
-        model = ScriptedModel([(file_call("read", "read", path="notes.txt"),), "Done."])
+        model = ScriptedModel(
+            [(file_call("read", "read_file", path="notes.txt"),), "Done."]
+        )
         events = [
             event
             async for event in run_turn(
@@ -1174,7 +1186,7 @@ class ToolExecutionLifecycleTest(unittest.IsolatedAsyncioTestCase):
             read_steps = [
                 step
                 async for step in execute_tool(
-                    file_call("r1", "read", path="note.txt"),
+                    file_call("r1", "read_file", path="note.txt"),
                     tools,
                     asyncio.Event(),
                     policy=policy,
@@ -1193,7 +1205,7 @@ class ToolExecutionLifecycleTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(read_outcome.message.metadata["untrusted"])
             self.assertTrue(read_outcome.security.tainted)
-            self.assertEqual(read_outcome.security.taint_sources, ("read",))
+            self.assertEqual(read_outcome.security.taint_sources, ("read_file",))
 
             # 2) Approved non-zero bash exit still marks tainted monotonically when output exists
             fail_cmd = (
@@ -1258,8 +1270,8 @@ class ToolExecutionLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
         fail_tool = Tool(
             definition=ToolDefinition(
-                name="read",
-                description="read",
+                name="read_file",
+                description="read_file",
                 parameters={
                     "type": "object",
                     "properties": {"path": {"type": "string"}},
@@ -1272,8 +1284,8 @@ class ToolExecutionLifecycleTest(unittest.IsolatedAsyncioTestCase):
         steps = [
             step
             async for step in execute_tool(
-                file_call("e1", "read", path="a.txt"),
-                {"read": fail_tool},
+                file_call("e1", "read_file", path="a.txt"),
+                {"read_file": fail_tool},
                 asyncio.Event(),
                 policy=RunPermissionPolicy(
                     enabled_domains=frozenset({"workspace_read"}),

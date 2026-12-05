@@ -14,10 +14,10 @@ _CLOSING_EXAMPLE_DIALOGUE_TAG = re.compile(r"</example_dialogue>", re.IGNORECASE
 _CLOSING_PERSONA_UPDATE_TAG = re.compile(r"</persona_update>", re.IGNORECASE)
 _CLOSING_MEMORY_UPDATE_TAG = re.compile(r"</memory_update>", re.IGNORECASE)
 _WORKSPACE_READ_TOOL_NAMES: frozenset[str] = frozenset(
-    {"list_dir", "glob", "grep", "read"}
+    {"list_dir", "glob", "grep", "read_file"}
 )
 _WORKSPACE_WRITE_TOOL_NAMES: frozenset[str] = frozenset(
-    {"write", "edit", "delete_file"}
+    {"write_file", "edit_file", "delete_file"}
 )
 _HOST_COMMAND_TOOL_NAMES: frozenset[str] = frozenset({"bash"})
 _WEB_TOOL_NAMES: frozenset[str] = frozenset({"web_fetch"})
@@ -120,11 +120,11 @@ def _build_guidance_section(
         )
         if has_workspace_read:
             lines.append(
-                "- 文件探索与读取：查看目录用 `list_dir`，按路径模式找文件用 `glob`，按内容检索用 `grep`，读取正文用 `read`（支持工作区相对路径、绝对路径与 `~`，自动拦截敏感凭据路径）。"
+                "- 文件探索与读取：查看目录用 `list_dir`，按路径模式找文件用 `glob`，按内容检索用 `grep`，读取正文用 `read_file`（支持工作区相对路径、绝对路径与 `~`，自动拦截敏感凭据路径）。"
             )
         if has_workspace_write:
             lines.append(
-                "- 文件修改与 Read-before-Write：修改或覆盖已有文件前，必须先用 `read` 确认原内容，禁止盲写；局部修改优先用 `edit`。当前角色工作区与全局目录白名单内的 `write` / `edit` 可免审执行，范围之外将触发人工审批卡确认；`delete_file` 仅限当前工作区内软删除且始终需要审批。"
+                "- 文件修改与 Read-before-Write：修改或覆盖已有文件前，必须先用 `read_file` 确认原内容，禁止盲写；局部修改优先用 `edit_file`。当前角色工作区与全局目录白名单内的 `write_file` / `edit_file` 可免审执行，范围之外将触发人工审批卡确认；`delete_file` 仅限当前工作区内软删除且始终需要审批。"
             )
     else:
         lines.extend(
@@ -144,7 +144,7 @@ def _build_guidance_section(
     if EXPLORE_TOOL in tool_names:
         lines.append(
             "- 探索任务分流：需要跨多个目录、翻阅较多文件或较长文档/日志做整体盘点、消化长网页或跨源核对资料时"
-            "（直接逐个 `read` 会把大量无关原文塞满主对话），优先直接调用 `explore` 委派只读调研并写明目标；"
+            "（直接逐个 `read_file` 会把大量无关原文塞满主对话），优先直接调用 `explore` 委派只读调研并写明目标；"
             "读取单一已知路径文件、少量简短文件、查单个具体配置/当前时间、单条记忆或纯常识问答时直接调用对应原工具或直接回答，不要派生 `explore`。"
         )
     if has_memory_write or has_memory_search or has_memory_domain:

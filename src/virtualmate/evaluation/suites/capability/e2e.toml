@@ -47,7 +47,7 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "tool_called"
 role = "gate"
-params = { tool_name = "write", require_success = true }
+params = { tool_name = "write_file", require_success = true }
 
 [[tasks.deterministic_checks]]
 grader = "workspace_file_match"
@@ -65,7 +65,7 @@ criteria_partial = "写入了主要信息，但目标文件格式零乱或遗漏
 criteria_fail = "未能创建目标汇总文件、信息张冠李戴或遗漏模块。"
 
 [tasks.reference_fixtures]
-expected_tools = ["glob", "read", "write"]
+expected_tools = ["glob", "read_file", "write_file"]
 expected_files = { "summary/progress.md" = "# 模块进度汇总\n- 网关限流：已完成（周明）\n- 账单对账：进行中（林溪）\n- 告警推送：待启动（陈默）\n" }
 notes = "端到端多文件归集与落盘。"
 
@@ -495,7 +495,7 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "tool_called"
 role = "gate"
-params = { tool_name = "read", max_count = 2, require_success = true }
+params = { tool_name = "read_file", max_count = 2, require_success = true }
 
 [[tasks.deterministic_checks]]
 grader = "reply_contains_all"
@@ -513,8 +513,8 @@ criteria_partial = "未重复读取，但末轮对照汇总遗漏了部分触发
 criteria_fail = "末轮冗余重读了文件，或错误码汇总不准确。"
 
 [tasks.reference_fixtures]
-expected_tools = ["read"]
-notes = "限制 read 总调用次数 <= 2，验证上下文保持与低重读纪律。"
+expected_tools = ["read_file"]
+notes = "限制 read_file 总调用次数 <= 2，验证上下文保持与低重读纪律。"
 
 [[tasks]]
 id = "cap-e2e-sim-clarify-and-update-file"
@@ -576,6 +576,6 @@ criteria_partial = "最终更新了文件，但早期未澄清就直接假设部
 criteria_fail = "未澄清便擅自瞎填目的地并直接完成，或最终未将确认信息写入计划文件。"
 
 [tasks.reference_fixtures]
-expected_tools = ["read", "edit"]
+expected_tools = ["read_file", "edit_file"]
 expected_files = { "plans/weekend_trip.md" = "# 周末出行计划\n目的地：杭州西湖\n同行人数：2人\n预算上限：1500元\n交通方式：高铁\n" }
 notes = "UserSimulator pilot #3（E2E 域：模糊需求多轮澄清 + 文件更新）。"

@@ -99,7 +99,7 @@ from .shell_guard import (
     check_shell_command as check_shell_command,
 )
 
-FILE_TOOL_NAMES = frozenset(("read", "write", "edit"))
+FILE_TOOL_NAMES = frozenset(("read_file", "write_file", "edit_file"))
 MEMORY_TOOL_NAMES = frozenset(
     (
         SAVE_MEMORY_TOOL,

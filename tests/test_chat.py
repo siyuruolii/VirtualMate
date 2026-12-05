@@ -980,7 +980,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={
                     "type": "object",
@@ -1005,7 +1005,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/a.log"},
                         )
                     )
@@ -1097,7 +1097,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={
                     "type": "object",
@@ -1123,7 +1123,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-a",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/a.log"},
                         )
                     )
@@ -1135,7 +1135,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-b",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/b.log"},
                         )
                     )
@@ -1225,7 +1225,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(turn3_tools), 2)
                 placeholder_a = message_text(turn3_tools[0])
                 self.assertIn("历史工具输出已省略", placeholder_a)
-                self.assertIn("tool=read", placeholder_a)
+                self.assertIn("tool=read_file", placeholder_a)
                 self.assertIn("path=logs/a.log", placeholder_a)
                 self.assertIn("next_offset=2401", placeholder_a)
                 self.assertIn("original_chars=2400", placeholder_a)
@@ -1319,7 +1319,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={"type": "object", "properties": {}},
             ),
@@ -1341,7 +1341,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-curr",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/current.log"},
                         )
                     )
@@ -1431,7 +1431,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={"type": "object", "properties": {}},
             ),
@@ -1461,7 +1461,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                             yield ProviderToolCallEvent(
                                 tool_call=ToolCallContent(
                                     tool_call_id="tc-warn",
-                                    name="read",
+                                    name="read_file",
                                     arguments={"path": "logs/warn.log"},
                                 )
                             )
@@ -1569,7 +1569,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool_stub = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={
                     "type": "object",
@@ -1608,14 +1608,14 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-a",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/a.log"},
                             )
                         )
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-b",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/b.log"},
                             )
                         )
@@ -1727,14 +1727,14 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-a",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/a.log"},
                             )
                         )
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-b",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/b.log"},
                             )
                         )
@@ -1843,7 +1843,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool_stub = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={"type": "object", "properties": {}},
             ),
@@ -1867,7 +1867,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-err",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/err.log"},
                         )
                     )
@@ -1968,7 +1968,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取文件",
                 parameters={
                     "type": "object",
@@ -1983,7 +1983,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         )
         write_tool = Tool(
             definition=ToolDefinition(
-                name="write",
+                name="write_file",
                 description="写入文件",
                 parameters={
                     "type": "object",
@@ -2035,7 +2035,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-r",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "docs/spec.md"},
                         )
                     )
@@ -2050,7 +2050,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-w",
-                            name="write",
+                            name="write_file",
                             arguments={"path": "src/main.py", "content": "print(1)"},
                         )
                     )

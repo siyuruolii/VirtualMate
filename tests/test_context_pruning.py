@@ -30,7 +30,7 @@ def _tool_turn(
     turn_id: str,
     *,
     user_text: str = "请帮我查一下",
-    tool_name: str = "read",
+    tool_name: str = "read_file",
     tool_text: str,
     is_error: bool = False,
     metadata: dict[str, object] | None = None,
@@ -99,7 +99,7 @@ class TokenEstimationTest(unittest.TestCase):
                 TextContent(text="查看"),
                 ToolCallContent(
                     tool_call_id="c1",
-                    name="read",
+                    name="read_file",
                     arguments={"path": "笔记.md"},
                 ),
             ),
@@ -108,12 +108,12 @@ class TokenEstimationTest(unittest.TestCase):
         args_json = '{"path": "笔记.md"}'
         self.assertEqual(
             estimate_message_chars(assistant),
-            len("查看") + len("read") + len(args_json),
+            len("查看") + len("read_file") + len(args_json),
         )
         self.assertEqual(
             estimate_message_token_units(assistant),
             text_token_units("查看")
-            + text_token_units("read")
+            + text_token_units("read_file")
             + text_token_units(args_json),
         )
 
@@ -303,14 +303,14 @@ class PruningPolicyAndFormatTest(unittest.TestCase):
         plain = ToolResultMessage(
             message_id="t1",
             tool_call_id="c1",
-            name="read",
+            name="read_file",
             content=(TextContent(text="SECRET_BODY " * 60),),
             is_error=False,
         )
         formatted_plain = format_pruned_tool_result(plain)
         self.assertEqual(
             formatted_plain,
-            f"[历史工具输出已省略 | tool=read | status=ok | original_chars={len('SECRET_BODY ' * 60)} | 如需核对细节可重新调用工具]",
+            f"[历史工具输出已省略 | tool=read_file | status=ok | original_chars={len('SECRET_BODY ' * 60)} | 如需核对细节可重新调用工具]",
         )
         self.assertNotIn("| |", formatted_plain)
         self.assertNotIn("SECRET_BODY", formatted_plain)
@@ -348,7 +348,7 @@ class PruningPolicyAndFormatTest(unittest.TestCase):
         noisy = ToolResultMessage(
             message_id="t3",
             tool_call_id="c3",
-            name="read",
+            name="read_file",
             content=(TextContent(text="Y" * 600),),
             is_error=False,
             metadata={
@@ -365,7 +365,7 @@ class PruningPolicyAndFormatTest(unittest.TestCase):
         )
         self.assertEqual(
             format_pruned_tool_result(noisy),
-            "[历史工具输出已省略 | tool=read | status=ok | original_chars=600 | 如需核对细节可重新调用工具]",
+            "[历史工具输出已省略 | tool=read_file | status=ok | original_chars=600 | 如需核对细节可重新调用工具]",
         )
 
 
@@ -583,7 +583,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
             content=(
                 ToolCallContent(
                     tool_call_id="call-cur",
-                    name="read",
+                    name="read_file",
                     arguments={"path": "src/current.py"},
                 ),
             ),
@@ -592,7 +592,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         current_result = ToolResultMessage(
             message_id="t-current",
             tool_call_id="call-cur",
-            name="read",
+            name="read_file",
             content=(TextContent(text="Z" * 5000),),
             is_error=False,
         )
@@ -825,7 +825,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
             content=(
                 ToolCallContent(
                     tool_call_id="c-b1",
-                    name="read",
+                    name="read_file",
                     arguments={"path": "logs/1.log"},
                 ),
             ),
@@ -834,7 +834,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         batch1_res = ToolResultMessage(
             message_id="t-b1",
             tool_call_id="c-b1",
-            name="read",
+            name="read_file",
             content=(TextContent(text="X" * 4000),),
             is_error=False,
             metadata={"path": "logs/1.log"},
@@ -844,7 +844,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
             content=(
                 ToolCallContent(
                     tool_call_id="c-b2",
-                    name="read",
+                    name="read_file",
                     arguments={"path": "logs/2.log"},
                 ),
             ),
@@ -853,7 +853,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         batch2_res = ToolResultMessage(
             message_id="t-b2",
             tool_call_id="c-b2",
-            name="read",
+            name="read_file",
             content=(TextContent(text="Y" * 4000),),
             is_error=False,
             metadata={"path": "logs/2.log"},
@@ -863,7 +863,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
             content=(
                 ToolCallContent(
                     tool_call_id="c-b3",
-                    name="read",
+                    name="read_file",
                     arguments={"path": "logs/3.log"},
                 ),
             ),
@@ -872,7 +872,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         batch3_res = ToolResultMessage(
             message_id="t-b3",
             tool_call_id="c-b3",
-            name="read",
+            name="read_file",
             content=(TextContent(text="Z" * 4000),),
             is_error=False,
             metadata={"path": "logs/3.log"},
@@ -928,7 +928,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         small_b1_res = ToolResultMessage(
             message_id="t-sb1",
             tool_call_id="c-b1",
-            name="read",
+            name="read_file",
             content=(TextContent(text="X" * 800),),
             is_error=False,
             metadata={"path": "logs/1.log"},
@@ -936,7 +936,7 @@ class PruneHistoricalToolResultsTest(unittest.TestCase):
         small_b2_res = ToolResultMessage(
             message_id="t-sb2",
             tool_call_id="c-b2",
-            name="read",
+            name="read_file",
             content=(TextContent(text="Y" * 800),),
             is_error=False,
             metadata={"path": "logs/2.log"},

@@ -12,14 +12,18 @@ from unittest.mock import patch
 from virtualmate.agent.tool import INTERRUPTED, ToolError
 from virtualmate.agent.tools._file_io import MAX_FILE_BYTES
 from virtualmate.agent.tools.delete_file import delete_file_tool
-from virtualmate.agent.tools.edit import MAX_DIFF_BYTES, MAX_DIFF_LINES, edit_tool
-from virtualmate.agent.tools.read import (
+from virtualmate.agent.tools.edit_file import (
+    MAX_DIFF_BYTES,
+    MAX_DIFF_LINES,
+    edit_file_tool,
+)
+from virtualmate.agent.tools.read_file import (
     MAX_LINE_CHARS_PER_PAGE,
     MAX_READ_BYTES,
     MAX_READ_LINES,
-    read_tool,
+    read_file_tool,
 )
-from virtualmate.agent.tools.write import write_tool
+from virtualmate.agent.tools.write_file import write_file_tool
 from virtualmate.messages import ToolResult
 
 
@@ -59,7 +63,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             empty = ws / "empty.txt"
             empty.write_text("", encoding="utf-8")
 
-            tool = read_tool(ws)
+            tool = read_file_tool(ws)
             empty_res = await tool.execute({"path": "empty.txt"}, _noop_progress, None)
             self.assertEqual(_result_text(empty_res), "文件为空。")
             self.assertEqual(
@@ -121,7 +125,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             budget_lines = [f"row-{i:03d}-" + ("a" * 400) for i in range(1, 201)]
             budget_file.write_text("\n".join(budget_lines) + "\n", encoding="utf-8")
 
-            tool = read_tool(ws)
+            tool = read_file_tool(ws)
             budget_res = await tool.execute(
                 {"path": "budget.txt"}, _noop_progress, None
             )
@@ -173,7 +177,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
                 f"{long_line}\nsecond-line\n", encoding="utf-8"
             )
 
-            tool = read_tool(ws)
+            tool = read_file_tool(ws)
             c0 = await tool.execute({"path": "minified.json"}, _noop_progress, None)
             c0_text = _result_text(c0)
             self.assertTrue(c0_text.startswith(f"{1:6}→{'A' * 10}"))
@@ -239,7 +243,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
 
             # Outside-workspace read works both with root=ws and root=None
             for read_root in (ws, None):
-                res = await read_tool(read_root).execute(
+                res = await read_file_tool(read_root).execute(
                     {"path": str(bad_utf8)}, _noop_progress, None
                 )
                 text = _result_text(res)
@@ -252,36 +256,42 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             with patch.dict(
                 os.environ, {"HOME": str(outside), "USERPROFILE": str(outside)}
             ):
-                home_res = await read_tool(None).execute(
+                home_res = await read_file_tool(None).execute(
                     {"path": "~/home_note.txt"}, _noop_progress, None
                 )
             self.assertIn("from-home", _result_text(home_res))
 
             # Relative path with root=None is rejected cleanly
             with self.assertRaises(ToolError) as no_ws_ctx:
-                await read_tool(None).execute({"path": "rel.txt"}, _noop_progress, None)
+                await read_file_tool(None).execute(
+                    {"path": "rel.txt"}, _noop_progress, None
+                )
             self.assertIn("工作区", str(no_ws_ctx.exception))
 
             # Binary detection: NUL byte and >30% control bytes
             zero_bin = ws / "zero.bin"
             zero_bin.write_bytes(b"PK\x03\x04\x00\x01\x02")
             with self.assertRaises(ToolError) as nul_ctx:
-                await read_tool(ws).execute({"path": "zero.bin"}, _noop_progress, None)
+                await read_file_tool(ws).execute(
+                    {"path": "zero.bin"}, _noop_progress, None
+                )
             self.assertIn("文本文件", str(nul_ctx.exception))
 
             ctrl_bin = ws / "ctrl.bin"
             ctrl_bin.write_bytes(b"\x01\x02\x03\x04\x05abc")
             with self.assertRaises(ToolError) as ctrl_ctx:
-                await read_tool(ws).execute({"path": "ctrl.bin"}, _noop_progress, None)
+                await read_file_tool(ws).execute(
+                    {"path": "ctrl.bin"}, _noop_progress, None
+                )
             self.assertIn("文本文件", str(ctrl_ctx.exception))
 
             # Sensitive path rejection & immediate stop signal
             (ws / ".env").write_text("SECRET=1", encoding="utf-8")
             with self.assertRaises(ToolError):
-                await read_tool(ws).execute({"path": ".env"}, _noop_progress, None)
+                await read_file_tool(ws).execute({"path": ".env"}, _noop_progress, None)
 
             with self.assertRaises(ToolError) as stop_ctx:
-                await read_tool(ws).execute(
+                await read_file_tool(ws).execute(
                     {"path": str(bad_utf8)},
                     _noop_progress,
                     _FlagStopSignal(set_immediately=True),
@@ -299,7 +309,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             )
 
             # 1) Outside-workspace edit with root=None: preserves BOM, pure CRLF, and outputs diff
-            res = await edit_tool(None).execute(
+            res = await edit_file_tool(None).execute(
                 {
                     "path": str(outside_file),
                     "edits": [
@@ -329,7 +339,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             # 2) replace_all=True replaces every non-overlapping match
             repeat_file = ws / "repeat.txt"
             repeat_file.write_text("foo x foo y foo\nkeep\n", encoding="utf-8")
-            rep_res = await edit_tool(ws).execute(
+            rep_res = await edit_file_tool(ws).execute(
                 {
                     "path": "repeat.txt",
                     "edits": [
@@ -347,7 +357,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
 
             # 3) Distinct error messages: 0 matches vs multiple matches
             with self.assertRaises(ToolError) as zero_ctx:
-                await edit_tool(ws).execute(
+                await edit_file_tool(ws).execute(
                     {
                         "path": "repeat.txt",
                         "edits": [{"oldText": "missing-text", "newText": "z"}],
@@ -360,7 +370,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("文件未修改", str(zero_ctx.exception))
 
             with self.assertRaises(ToolError) as multi_ctx:
-                await edit_tool(ws).execute(
+                await edit_file_tool(ws).execute(
                     {
                         "path": "repeat.txt",
                         "edits": [{"oldText": "bar", "newText": "baz"}],
@@ -375,7 +385,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             # 4) Overlapping spans across edits (including replace_all) are rejected atomically
             before_overlap = repeat_file.read_text(encoding="utf-8")
             with self.assertRaises(ToolError) as overlap_ctx:
-                await edit_tool(ws).execute(
+                await edit_file_tool(ws).execute(
                     {
                         "path": "repeat.txt",
                         "edits": [
@@ -397,7 +407,7 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             )
             old_block = "\n".join(f"old_line_{i:03d}_" + ("x" * 40) for i in range(150))
             new_block = "\n".join(f"new_line_{i:03d}_" + ("y" * 40) for i in range(150))
-            big_res = await edit_tool(ws).execute(
+            big_res = await edit_file_tool(ws).execute(
                 {
                     "path": "big_diff.txt",
                     "edits": [{"oldText": old_block, "newText": new_block}],
@@ -422,9 +432,9 @@ class ReadEditWriteToolsTest(unittest.IsolatedAsyncioTestCase):
             ws.mkdir()
             outside_target = root / "outside_dir" / "nested" / "note.txt"
 
-            writer = write_tool(None)
-            self.assertIn("read", writer.definition.description)
-            self.assertIn("edit", writer.definition.description)
+            writer = write_file_tool(None)
+            self.assertIn("read_file", writer.definition.description)
+            self.assertIn("edit_file", writer.definition.description)
             self.assertIn("审批", writer.definition.description)
 
             w_res = await writer.execute(

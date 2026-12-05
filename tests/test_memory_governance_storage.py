@@ -692,7 +692,7 @@ class HistorySearchAndLifecycleLockTest(unittest.TestCase):
                         content=(
                             ToolCallContent(
                                 tool_call_id="tc1",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "x.py"},
                             ),
                         ),
@@ -701,7 +701,7 @@ class HistorySearchAndLifecycleLockTest(unittest.TestCase):
                     ToolResultMessage(
                         message_id="t1",
                         tool_call_id="tc1",
-                        name="read",
+                        name="read_file",
                         content=(TextContent(text="工具日志包含接口密钥无关噪声"),),
                         is_error=False,
                     ),

@@ -329,9 +329,9 @@ def extract_workspace_file_tracks(
         path = msg.metadata.get("path")
         if not isinstance(path, str) or not path.strip():
             continue
-        if msg.name == "read":
+        if msg.name == "read_file":
             read_set.add(path)
-        elif msg.name in ("write", "edit"):
+        elif msg.name in ("write_file", "edit_file"):
             modified_set.add(path)
 
     return WorkspaceFileTracks(

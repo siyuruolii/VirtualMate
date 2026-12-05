@@ -31,6 +31,7 @@ MAX_READ_LINES = 400
 MAX_LINE_CHARS_PER_PAGE = 20_000
 _READ_PROBE_BYTES = 4096
 _STOP_CHECK_LINE_INTERVAL = 4096
+READ_FILE_TOOL = "read_file"
 
 
 class _ReadInput(PathInput):
@@ -169,7 +170,7 @@ def _read(
                 )
             if _looks_binary(head):
                 raise ToolError(
-                    "read 工具仅支持读取文本文件，检测到不可读的二进制内容。"
+                    "read_file 工具仅支持读取文本文件，检测到不可读的二进制内容。"
                 )
 
             source.seek(0)
@@ -321,8 +322,8 @@ def _read(
     return ToolResult.from_text("\n".join(selected) + footer, metadata=metadata)
 
 
-def read_tool(root: Path | None) -> Tool:
-    """为调用方指定的可选工作区根目录创建 read 工具。"""
+def read_file_tool(root: Path | None) -> Tool:
+    """为调用方指定的可选工作区根目录创建 read_file 工具。"""
 
     async def execute(
         arguments: dict[str, JsonValue],
@@ -338,7 +339,7 @@ def read_tool(root: Path | None) -> Tool:
 
     return Tool(
         ToolDefinition(
-            "read",
+            READ_FILE_TOOL,
             "按行读取文本文件（支持工作区相对、绝对或 ~ 路径，单次上限 400 行 / 50 KiB，支持大文件流式续读与超长单行分页）；读文件优先于 bash。",
             build_tool_parameters(_ReadInput),
         ),

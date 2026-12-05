@@ -623,7 +623,7 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
                         # 1) read 产生输出 -> 立即将同轮标记为 tainted
                         ToolCallContent(
                             tool_call_id="r1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "readme.txt"},
                         ),
                         # 2) 用户原文提供的 URL（忽略 #fragment）在污点状态下仍自动放行
@@ -658,7 +658,7 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(reqs[0].tainted)
             self.assertIsNotNone(reqs[0].taint_warning)
             assert reqs[0].taint_warning is not None
-            self.assertIn("read", reqs[0].taint_warning)
+            self.assertIn("read_file", reqs[0].taint_warning)
 
             # Part B: Chat 中 bash 非零退出后中断，再 continue 仍保持 tainted=True
             with closing(connect(Path(directory) / "chat.sqlite3")) as connection:
@@ -870,7 +870,7 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
                     (
                         ToolCallContent(
                             tool_call_id="r1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "a.txt"},
                         ),
                     ),
@@ -895,7 +895,7 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
             ):
                 events.append(event)
 
-            expected_order = ("get_local_time", "read", "write", "edit")
+            expected_order = ("get_local_time", "read_file", "write_file", "edit_file")
             self.assertEqual(len(model.requests), 3)
             for req in model.requests:
                 self.assertEqual(

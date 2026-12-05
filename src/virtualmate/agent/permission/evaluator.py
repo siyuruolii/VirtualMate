@@ -37,9 +37,9 @@ WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
         "list_dir",
         "glob",
         "grep",
-        "read",
-        "write",
-        "edit",
+        "read_file",
+        "write_file",
+        "edit_file",
         "delete_file",
     }
 )
@@ -61,10 +61,10 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "archive_memory": 3,
     "list_dir": 0,
     "glob": 1,
-    "read": 2,
+    "read_file": 2,
     "grep": 3,
-    "write": 0,
-    "edit": 1,
+    "write_file": 0,
+    "edit_file": 1,
     "delete_file": 2,
     "web_fetch": 0,
     "bash": 0,
@@ -244,11 +244,11 @@ def _build_approval_display(
     if tool_name == "delete_file":
         path = str(normalized_args.get("path", ""))
         return f"软删除文件至恢复区：{path}", {"path": path}
-    if tool_name in ("write", "edit"):
+    if tool_name in ("write_file", "edit_file"):
         raw_path = str(normalized_args.get("path", ""))
         resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
         display_path = str(resolved_target) if resolved_target is not None else raw_path
-        verb = "写入工作区外文件" if tool_name == "write" else "编辑工作区外文件"
+        verb = "写入工作区外文件" if tool_name == "write_file" else "编辑工作区外文件"
         return f"{verb}：{display_path}", {"path": display_path}
     if tool_name == "web_fetch":
         url = str(normalized_args.get("url", ""))
@@ -440,7 +440,7 @@ def evaluate_decision(
     needs_approval = (
         tool.metadata.source == "external" or tool.metadata.requires_approval_always
     )
-    if not needs_approval and tool_name in ("write", "edit"):
+    if not needs_approval and tool_name in ("write_file", "edit_file"):
         raw_path = str(final_args.get("path", ""))
         resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
         if resolved_target is None or not is_in_trusted_write_zone(

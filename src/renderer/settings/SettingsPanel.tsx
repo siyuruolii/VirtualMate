@@ -167,7 +167,7 @@ export function SettingsPanel({
             )}
             <p className="field-hint">
               位于「当前角色有效工作区」或「全局信任目录白名单」内的{" "}
-              <code>write</code> / <code>edit</code>{" "}
+              <code>write_file</code> / <code>edit_file</code>{" "}
               自动放行；落在此范围之外的写入将触发人工确认。
               <code>delete_file</code> 始终严格限制在角色工作区内。
             </p>
@@ -183,7 +183,7 @@ export function SettingsPanel({
               checked={workspaceReadEnabled}
               onChange={(e) => setWorkspaceReadEnabled(e.target.checked)}
             />
-            <span>允许文件读取（list_dir / glob / grep / read）</span>
+            <span>允许文件读取（list_dir / glob / grep / read_file）</span>
           </label>
           <p className="field-hint checkbox-hint">
             可在全机读取非敏感目录与文件（自动跳过凭据与恢复区，读取后触发本轮污点升级）。
@@ -195,12 +195,12 @@ export function SettingsPanel({
               checked={workspaceWriteEnabled}
               onChange={(e) => setWorkspaceWriteEnabled(e.target.checked)}
             />
-            <span>允许文件写入（write / edit / delete_file）</span>
+            <span>允许文件写入（write_file / edit_file / delete_file）</span>
           </label>
           <p className="field-hint checkbox-hint">
-            工作区或全局信任白名单内 <code>write</code> / <code>edit</code>{" "}
-            免审；区外路径触发人工审批；<code>delete_file</code>{" "}
-            仅限角色工作区内软删除并始终需人工确认。
+            工作区或全局信任白名单内 <code>write_file</code> /{" "}
+            <code>edit_file</code> 免审；区外路径触发人工审批；
+            <code>delete_file</code> 仅限角色工作区内软删除并始终需人工确认。
           </p>
 
           <label className="checkbox-row">

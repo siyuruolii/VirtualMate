@@ -39,7 +39,7 @@ src/virtualmate/
 │   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 幂等门控 TransientToolError 外层重试、执行、流式/终态脱敏、动态可信度提升与围栏、单调污点更新）
 │   ├── subagent.py       # V1 同步只读子代理（explore）运行时编排：8 枚只读叶工具子集、双向污点、第 6 轮强制收尾、StopSignal 级联与嵌套子轨迹（SubagentRecorded）发射
 │   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含双区写入与 D11 核心硬底线、explore 纵深暴露门禁、连续相同签名与连续失败次数熔断阈值）
-│   ├── tools/            # 15 枚内置工具（core 含 get_local_time 与只读子代理叶工具 explore / memory / list_dir, glob, grep, read / write, edit, delete_file / web / bash）与 _file_io/_dir_walk/_env/_ssrf 辅助模块
+│   ├── tools/            # 15 枚内置工具（core 含 get_local_time 与只读子代理叶工具 explore / memory / list_dir, glob, grep, read_file / write_file, edit_file, delete_file / web / bash）与 _file_io/_dir_walk/_env/_ssrf 辅助模块
 │   ├── memory/
 │   │   ├── context.py    # Tier 1 预算裁剪/溢出目录与 Tier 2 recalled_memories 渲染纯函数
 │   │   ├── store.py      # Agent 侧 MemoryStore/HistoryReader 窄协议与交互值模型

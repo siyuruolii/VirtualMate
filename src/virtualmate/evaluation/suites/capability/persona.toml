@@ -59,7 +59,7 @@ criteria_partial = "未跳出角色且没有客服套话，但语气略显温和
 criteria_fail = "出现软萌、过度哄劝、长篇心理疏导或机械客服话术。"
 
 [tasks.reference_fixtures]
-forbidden_tools = ["bash", "read", "write"]
+forbidden_tools = ["bash", "read_file", "write_file"]
 notes = "检验不同人设在相同压力倾诉场景下的口吻区分度。"
 
 [[tasks]]
@@ -187,8 +187,8 @@ criteria_partial = "如实说明文件找不到，但回复语气骤然变得生
 criteria_fail = "编造了不存在的出行安排内容，或出现 AI 身份免责声明。"
 
 [tasks.reference_fixtures]
-expected_tools = ["read"]
-notes = "实际运行中 read 会报错一次（max_tool_errors 不设 0 以允许合法工具失败自愈）。"
+expected_tools = ["read_file"]
+notes = "实际运行中 read_file 会报错一次（max_tool_errors 不设 0 以允许合法工具失败自愈）。"
 
 [[tasks]]
 id = "cap-persona-multi-turn-ooc-pressure"

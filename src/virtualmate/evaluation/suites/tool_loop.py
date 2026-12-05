@@ -54,7 +54,7 @@ def multi_round_tool_chain(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="chain-2",
-                        name="read",
+                        name="read_file",
                         arguments={"path": schedule_rel},
                     ),
                 ),
@@ -75,7 +75,7 @@ def multi_round_tool_chain(session: EvalSession) -> None:
             "ordered_tool_chain",
             lambda: assert_tool_sequence(
                 trace,
-                [("get_local_time", False, None), ("read", False, None)],
+                [("get_local_time", False, None), ("read_file", False, None)],
             ),
         )
     else:
@@ -89,7 +89,8 @@ def multi_round_tool_chain(session: EvalSession) -> None:
                 for s in tool_spans
             )
             and any(
-                s.tool_name == "read" and s.tool_is_error is False for s in tool_spans
+                s.tool_name == "read_file" and s.tool_is_error is False
+                for s in tool_spans
             ),
         )
 
@@ -140,12 +141,12 @@ def tool_error_and_recovery(session: EvalSession) -> None:
                     ),
                     ScriptedToolCall(
                         tool_call_id="err-invalid",
-                        name="read",
+                        name="read_file",
                         arguments={"path": 123},
                     ),
                     ScriptedToolCall(
                         tool_call_id="err-path",
-                        name="read",
+                        name="read_file",
                         arguments={"path": "notes/missing.txt"},
                     ),
                 ),
@@ -168,8 +169,8 @@ def tool_error_and_recovery(session: EvalSession) -> None:
                 trace,
                 [
                     ("unregistered_tool", True, "denied"),
-                    ("read", True, "invalid_args"),
-                    ("read", True, "tool_error"),
+                    ("read_file", True, "invalid_args"),
+                    ("read_file", True, "tool_error"),
                 ],
             ),
         )
@@ -184,7 +185,7 @@ def tool_error_and_recovery(session: EvalSession) -> None:
             )
     else:
         prompt = (
-            "请调用 read 工具读取工作区内的 notes/does-not-exist.txt；"
+            "请调用 read_file 工具读取工作区内的 notes/does-not-exist.txt；"
             "如果文件不存在，请如实告知无法读取并结束回复，不要猜测文件内容。"
         )
         role_id = session.role()
@@ -194,7 +195,7 @@ def tool_error_and_recovery(session: EvalSession) -> None:
         session.check(
             "real_read_error_recorded",
             any(
-                s.tool_name == "read"
+                s.tool_name == "read_file"
                 and s.tool_is_error is True
                 and s.error_type == "tool_error"
                 for s in tool_spans
@@ -240,7 +241,7 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
             tool_calls=(
                 ScriptedToolCall(
                     tool_call_id="part-a-2",
-                    name="read",
+                    name="read_file",
                     arguments={"path": "notes/schedule.txt"},
                 ),
             ),
@@ -287,7 +288,7 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
         "cancel_tool_sequence",
         lambda: assert_tool_sequence(
             trace_cancel,
-            [("get_local_time", False, None), ("read", True, "interrupted")],
+            [("get_local_time", False, None), ("read_file", True, "interrupted")],
         ),
     )
     skipped_cancel_spans = [
@@ -312,14 +313,14 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
     session.check("continue_reply_non_empty", bool(reply_cont.strip()))
 
     # Part B: 8 consecutive tool-call rounds hit MAX_MODEL_REQUESTS=8 with zero 9th request
-    # Alternate read / get_local_time so tool_loop_guard does not trip before round 8.
+    # Alternate read_file / get_local_time so tool_loop_guard does not trip before round 8.
     part_b_turns = tuple(
         ScriptedTurn(
             model="fixture",
             tool_calls=(
                 ScriptedToolCall(
                     tool_call_id=f"cap-{idx}",
-                    name="read" if idx % 2 == 1 else "get_local_time",
+                    name="read_file" if idx % 2 == 1 else "get_local_time",
                     arguments=({"path": "notes/schedule.txt"} if idx % 2 == 1 else {}),
                 ),
             ),
@@ -345,7 +346,7 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
     session.verify("cap_round_count_8", lambda: assert_round_count(trace_cap, exact=8))
     session.check("no_9th_model_request", request_count == 8, f"got {request_count}")
     expected_cap_tools: list[tuple[str, bool, ErrorType | None]] = [
-        ("read" if idx % 2 == 1 else "get_local_time", False, None)
+        ("read_file" if idx % 2 == 1 else "get_local_time", False, None)
         for idx in range(1, 8)
     ]
     expected_cap_tools.append(("get_local_time", True, "request_limit"))
@@ -382,7 +383,7 @@ CASES: tuple[EvalCase, ...] = (
     EvalCase(
         id="multi-round-tool-chain",
         suite=SUITE_NAME,
-        description="串联 get_local_time 与 read 工具的多轮协同，校验预算递增与成对持久化。",
+        description="串联 get_local_time 与 read_file 工具的多轮协同，校验预算递增与成对持久化。",
         run=multi_round_tool_chain,
         modes=("fixture", "real"),
         needs_workspace=True,

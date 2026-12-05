@@ -43,7 +43,7 @@ from virtualmate.agent import (
     build_subagent_policy,
     create_explore_tool,
     delete_file_tool,
-    edit_tool,
+    edit_file_tool,
     extract_user_urls,
     filter_permitted_tools,
     filter_subagent_tools,
@@ -53,12 +53,12 @@ from virtualmate.agent import (
     local_time_tool,
     max_content_trust,
     memory_tools,
-    read_tool,
+    read_file_tool,
     run_observed_turn,
     run_subagent,
     should_expose_explore,
     web_fetch_tool,
-    write_tool,
+    write_file_tool,
 )
 from virtualmate.agent.loop import run_agent_loop
 from virtualmate.agent.memory import (
@@ -261,10 +261,10 @@ def _all_parent_tools(
         *memory_tools(store, history),  # type: ignore[arg-type]
         list_dir_tool(ws),
         glob_tool(ws),
-        read_tool(ws),
+        read_file_tool(ws),
         grep_tool(ws),
-        write_tool(ws),
-        edit_tool(ws),
+        write_file_tool(ws),
+        edit_file_tool(ws),
         delete_file_tool(ws),
         web_fetch_tool(),
         bash_tool(ws),
@@ -345,7 +345,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "search_history",
                     "list_dir",
                     "glob",
-                    "read",
+                    "read_file",
                     "grep",
                     "web_fetch",
                 ],
@@ -353,7 +353,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
             self.assertEqual(set(sub_names), SUBAGENT_READ_ONLY_TOOLS)
             self.assertNotIn(EXPLORE_TOOL, sub_names)
             self.assertNotIn("bash", sub_names)
-            self.assertNotIn("write", sub_names)
+            self.assertNotIn("write_file", sub_names)
             self.assertNotIn("save_memory", sub_names)
             self.assertNotIn("ext_mcp", sub_names)
 
@@ -373,7 +373,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "search_history",
                     "list_dir",
                     "glob",
-                    "read",
+                    "read_file",
                     "grep",
                 ],
             )
@@ -488,10 +488,10 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "archive_memory",
                     "list_dir",
                     "glob",
-                    "read",
+                    "read_file",
                     "grep",
-                    "write",
-                    "edit",
+                    "write_file",
+                    "edit_file",
                     "delete_file",
                     "web_fetch",
                     "bash",
@@ -512,12 +512,12 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
     def test_instructions_and_assemble_turn_tools_exposure(self) -> None:
         role = RoleProfile(name="小岚", soul="温柔务实")
         without_explore = build_instructions(
-            role, tool_names=("get_local_time", "read", "web_fetch")
+            role, tool_names=("get_local_time", "read_file", "web_fetch")
         )
         self.assertNotIn("探索任务分流", without_explore)
 
         with_explore = build_instructions(
-            role, tool_names=("get_local_time", "read", "explore")
+            role, tool_names=("get_local_time", "read_file", "explore")
         )
         self.assertIn("探索任务分流", with_explore)
         self.assertIn("`explore`", with_explore)
@@ -653,7 +653,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                     (
                         ToolCallContent(
                             tool_call_id="r1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "notes.md"},
                         ),
                     ),
@@ -677,10 +677,14 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             msg_ws = outcomes_ws[0].message
             self.assertEqual(msg_ws.metadata.get("content_trust"), "workspace")
             self.assertIs(msg_ws.metadata.get("untrusted"), True)
-            self.assertEqual(msg_ws.metadata.get("taint_sources"), ["explore:read"])
+            self.assertEqual(
+                msg_ws.metadata.get("taint_sources"), ["explore:read_file"]
+            )
             self.assertNotIn("<untrusted_content", message_text(msg_ws))
             self.assertTrue(outcomes_ws[0].security.tainted)
-            self.assertEqual(outcomes_ws[0].security.taint_sources, ("explore:read",))
+            self.assertEqual(
+                outcomes_ws[0].security.taint_sources, ("explore:read_file",)
+            )
 
             # 同轮后续调用 bash 必须携带 taint_warning
             bash_dec, _ = evaluate_decision(
@@ -695,7 +699,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             assert isinstance(bash_dec, RequireApproval)
             self.assertTrue(bash_dec.details.tainted)
             assert bash_dec.details.taint_warning is not None
-            self.assertIn("explore:read", bash_dec.details.taint_warning)
+            self.assertIn("explore:read_file", bash_dec.details.taint_warning)
 
             # 3) 混用工作区与外部网页（含闭合标签注入逃逸）：单调升为 external 并包裹 <untrusted_content source="explore">
             ext_child = _ScriptedModel(
@@ -703,7 +707,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                     (
                         ToolCallContent(
                             tool_call_id="r2",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "notes.md"},
                         ),
                         ToolCallContent(
@@ -753,7 +757,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(msg_ext.metadata.get("untrusted"), True)
             self.assertEqual(
                 msg_ext.metadata.get("taint_sources"),
-                ["explore:read", "explore:web_fetch"],
+                ["explore:read_file", "explore:web_fetch"],
             )
             fenced_text = message_text(msg_ext)
             self.assertTrue(
@@ -763,7 +767,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(r"<\/untrusted_content>", fenced_text)
             self.assertEqual(
                 outcomes_ext[0].security.taint_sources,
-                ("explore:read", "explore:web_fetch"),
+                ("explore:read_file", "explore:web_fetch"),
             )
 
     async def test_parent_tainted_child_fail_closed_without_approval_gate(self) -> None:
@@ -922,7 +926,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                     (
                         ToolCallContent(
                             tool_call_id="sub-read",
-                            name="read",
+                            name="read_file",
                             arguments={
                                 "path": "secret_doc.md",
                                 "intent": "读取 secret_doc.md token=sk-proj-secret1234567890",
@@ -974,12 +978,12 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("\n", preview)
             self.assertTrue(any("<REDACTED>" in p for p in progress_texts))
 
-            # 2) 验证审批卡已被 explore:read 染污
+            # 2) 验证审批卡已被 explore:read_file 染污
             pending = chat.history(role.id).pending_approval
             assert pending is not None
             self.assertTrue(pending.tainted)
             assert pending.taint_warning is not None
-            self.assertIn("explore:read", pending.taint_warning)
+            self.assertIn("explore:read_file", pending.taint_warning)
 
             # 3) 中途停止主运行，核验主 DB 零子代理轮次写入、零 Compaction/Flush，且 explore 结果落盘 untrusted=True
             chat.stop(run_id)
@@ -1081,7 +1085,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("list_dir", all_text)
         self.assertIn("glob", all_text)
         self.assertIn("grep", all_text)
-        self.assertIn("read", all_text)
+        self.assertIn("read_file", all_text)
         self.assertIn("公开网页只读", all_text)
         self.assertIn("记忆与历史只读", all_text)
         self.assertIn("6000", all_text)
@@ -1211,7 +1215,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                         (
                             ToolCallContent(
                                 tool_call_id="sub-read-1",
-                                name="read",
+                                name="read_file",
                                 arguments={
                                     "path": "guide.md",
                                     "intent": f"读取含秘密 {secret_token} 的文件",
@@ -1293,7 +1297,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                 ]
                 self.assertEqual(len(sub_chats), 2)
                 self.assertEqual(len(sub_tools), 1)
-                self.assertEqual(sub_tools[0].name, "subagent_execute_tool:read")
+                self.assertEqual(sub_tools[0].name, "subagent_execute_tool:read_file")
                 for child_span in (*sub_chats, *sub_tools):
                     self.assertEqual(child_span.parent_span_id, explore_span.span_id)
                     self.assertGreater(child_span.sequence, explore_span.sequence)
@@ -1341,7 +1345,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
                     ),
                 ),
                 model=direct_model,
-                tools=(read_tool(ws), plain_explore),
+                tools=(read_file_tool(ws), plain_explore),
                 policy=parent_policy,
                 capture=TraceCaptureConfig(capture_content=True),
             )

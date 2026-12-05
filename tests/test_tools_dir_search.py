@@ -55,11 +55,11 @@ class DirAndSearchToolsUnitTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [t.definition.name for t in tools],
-            ["list_dir", "glob", "read", "grep"],
+            ["list_dir", "glob", "read_file", "grep"],
         )
         self.assertEqual(
             [t.definition.name for t in none_tools],
-            ["list_dir", "glob", "read", "grep"],
+            ["list_dir", "glob", "read_file", "grep"],
         )
         for tool in tools:
             if tool.definition.name in ("list_dir", "glob", "grep"):

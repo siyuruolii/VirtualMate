@@ -703,15 +703,15 @@ class EvalV2EngineAndJudgeTest(unittest.TestCase):
                     DeterministicCheckSpec(
                         grader="tool_called",
                         role="gate",
-                        params={"tool_name": "read"},
+                        params={"tool_name": "read_file"},
                     ),
                     DeterministicCheckSpec(
                         grader="tool_not_called",
                         role="gate",
-                        params={"tool_name": "read"},
+                        params={"tool_name": "read_file"},
                     ),
                 ),
-                reference_fixtures=ReferenceFixturesSpec(expected_tools=("read",)),
+                reference_fixtures=ReferenceFixturesSpec(expected_tools=("read_file",)),
             )
             report = verify_task_specs((bad_spec,))
             self.assertEqual(report.failed_tasks, 1)
