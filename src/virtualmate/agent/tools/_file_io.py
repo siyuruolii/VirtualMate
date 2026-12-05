@@ -159,6 +159,20 @@ def target(root: Path | None, raw: str, *, create_parents: bool = False) -> Path
     return resolved
 
 
+def resolve_existing_file(root: Path | None, raw: str) -> Path:
+    """解析并校验已存在的常规文件路径（支持工作区相对、绝对与 ~ 路径并双检敏感清单）。"""
+    resolved = target(root, raw, create_parents=False)
+    try:
+        entry = resolved.stat()
+    except OSError as error:
+        raise _translate_os_error(error, raw) from error
+    if stat.S_ISDIR(entry.st_mode):
+        raise ToolError("目标路径是目录，仅支持常规文件。")
+    if not stat.S_ISREG(entry.st_mode):
+        raise ToolError("只允许访问常规文件。")
+    return resolved
+
+
 def resolve_workspace_entry(
     root: Path | None, raw: str, *, allow_dot: bool = False
 ) -> tuple[str, Path]:
@@ -341,6 +355,25 @@ def _file_lock_for(root: Path | None, raw: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _file_locks[key] = lock
     return lock
+
+
+def truncate_utf8_by_bytes(text: str, max_bytes: int, *, min_chars: int = 0) -> str:
+    """在不超过 UTF-8 字节上限的前提下按字符边界截断文本。"""
+    if len(text.encode("utf-8")) <= max_bytes:
+        return text
+    lo, hi = 1, len(text)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = text[:mid]
+        if len(candidate.encode("utf-8")) <= max_bytes:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if not best and min_chars > 0 and text:
+        return text[:min_chars]
+    return best
 
 
 def read_text(target: Path, *, rel_path: str | None = None) -> str:

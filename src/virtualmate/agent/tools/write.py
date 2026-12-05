@@ -23,13 +23,13 @@ class _WriteInput(PathInput):
 
     path: str = Field(
         min_length=1,
-        description="工作区相对文件路径（如 'notes/summary.md'）。",
+        description="文件路径（支持工作区相对路径、绝对路径或 ~ 路径）。",
     )
     content: str = Field(description="要写入的完整 UTF-8 文件正文。")
 
 
-def write_tool(root: Path) -> Tool:
-    """为调用方指定的文件根目录创建write工具。"""
+def write_tool(root: Path | None) -> Tool:
+    """为调用方指定的可选工作区根目录创建 write 工具。"""
 
     async def execute(
         arguments: dict[str, JsonValue],
@@ -51,7 +51,7 @@ def write_tool(root: Path) -> Tool:
     return Tool(
         ToolDefinition(
             "write",
-            "创建新文件或完整覆盖工作区内 UTF-8 文件（自动创建父目录）；局部修改优先用 edit。",
+            "创建新文件或覆盖已有文件（自动建父目录）。写入已存在文件前必须先 read 确认原内容，禁止盲写；局部修改优先用 edit；工作区和白名单外路径将触发人工审批。",
             build_tool_parameters(_WriteInput),
         ),
         execute,
