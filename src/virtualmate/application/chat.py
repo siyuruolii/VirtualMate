@@ -5,7 +5,7 @@ import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, perf_counter
 from typing import Literal
@@ -36,9 +36,11 @@ from virtualmate.agent import (
     TraceObserver,
     TraceSink,
     default_permission_policy,
+    detect_dominant_language,
     estimate_message_token_units,
     estimate_text_tokens,
     extract_user_urls,
+    format_language_hint_section,
     format_memory_update_section,
     format_persona_update_section,
     memory_tools,
@@ -169,6 +171,7 @@ class Chat:
         compaction_policy: CompactionPolicy = CompactionPolicy(),
         memory_snapshot_ttl_seconds: float = 300.0,
         clock: Callable[[], float] = monotonic,
+        wall_clock: Callable[[], datetime] | None = None,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
@@ -203,6 +206,7 @@ class Chat:
         self.compaction_policy = compaction_policy
         self._memory_snapshot_ttl_seconds = float(memory_snapshot_ttl_seconds)
         self._clock = clock
+        self._wall_clock = wall_clock
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
@@ -210,6 +214,21 @@ class Chat:
         self._close_hooks: list[Callable[[], Awaitable[None]]] = []
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
+
+    def _wall_now(self) -> datetime:
+        """返回带时区的当前参考时间，未注入 wall_clock 时使用本机系统时间。"""
+        if self._wall_clock is None:
+            return datetime.now().astimezone()
+        current = self._wall_clock()
+        return current if current.tzinfo is not None else current.replace(tzinfo=UTC)
+
+    def _wall_now_iso(self) -> str:
+        """返回当前参考时间对应的 UTC ISO-8601 字符串。"""
+        return self._wall_now().astimezone(UTC).isoformat()
+
+    def _today_local(self) -> str:
+        """返回当前参考时间对应的本地 YYYY-MM-DD 日期字符串。"""
+        return self._wall_now().date().isoformat()
 
     @property
     def subagent_model(self) -> Model:
@@ -378,7 +397,11 @@ class Chat:
         if role_id in self.external_runs:
             raise ValueError("当前角色正在整理记忆，请等待结束。")
         role = self.roles.get(role_id)
-        expired_ids = self.memories.expire_stale_notes(role_id)
+        expired_ids = (
+            self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
+            if self._wall_clock is not None
+            else self.memories.expire_stale_notes(role_id)
+        )
         if expired_ids:
             self.emit_memory_update(role_id, memories_changed=True)
         timeline = self.conversations.timeline_for_role(role_id)
@@ -517,11 +540,21 @@ class Chat:
                         ]
                     )
                 )
-                recalled_rows = self.memories.recall_overflow(
-                    role_id,
-                    latest_user,
-                    exclude_ids=excluded_ids,
-                    limit=5,
+                recalled_rows = (
+                    self.memories.recall_overflow(
+                        role_id,
+                        latest_user,
+                        exclude_ids=excluded_ids,
+                        limit=5,
+                        now=self._wall_now_iso(),
+                    )
+                    if self._wall_clock is not None
+                    else self.memories.recall_overflow(
+                        role_id,
+                        latest_user,
+                        exclude_ids=excluded_ids,
+                        limit=5,
+                    )
                 )
                 recalled_memories = tuple(
                     _to_agent_memory(row) for row in recalled_rows
@@ -575,6 +608,18 @@ class Chat:
                     InlineUserNotice(target_message_id=target_id, content=notice_text)
                 )
 
+        latest_user_for_lang = text if text is not None else _latest_user_text(history)
+        if fallback_target_id is not None and latest_user_for_lang:
+            lang_hint = format_language_hint_section(
+                detect_dominant_language(latest_user_for_lang)
+            )
+            if lang_hint is not None:
+                inline_notices_list.append(
+                    InlineUserNotice(
+                        target_message_id=fallback_target_id, content=lang_hint
+                    )
+                )
+
         entry_ids_by_message_id: dict[str, str] = {
             entry.message.message_id: entry.entry_id
             for entry in timeline
@@ -594,15 +639,31 @@ class Chat:
                     default_source_entry_id = entry.entry_id
                     break
 
-        today_local = datetime.now().date().isoformat()
+        current_turn_position: int | None = (
+            user_entry.position if user_entry is not None else None
+        )
+        if current_turn_position is None:
+            for entry in reversed(timeline):
+                if isinstance(entry, MessageEntry) and isinstance(
+                    entry.message, UserMessage
+                ):
+                    current_turn_position = entry.position
+                    break
+
+        today_local = self._today_local()
         memory_store = _RoleMemoryStoreAdapter(
             self.memories,
             role_id,
             default_source_entry_id=default_source_entry_id,
             today_local=today_local,
+            now_iso=self._wall_now_iso if self._wall_clock is not None else None,
             on_mutated=lambda: self.emit_memory_update(role_id, memories_changed=True),
         )
-        history_reader = _RoleHistoryReaderAdapter(self.conversations, role_id)
+        history_reader = _RoleHistoryReaderAdapter(
+            self.conversations,
+            role_id,
+            before_position=current_turn_position,
+        )
         latest_user_prompt = text if text is not None else _latest_user_text(history)
         if self.settings is not None:
             assembled = assemble_turn_tools(
@@ -616,6 +677,7 @@ class Chat:
                 subagent_model=self.subagent_model,
                 on_subagent=hub.on_subagent,
                 trace_capture=self.capture,
+                wall_clock=self._wall_now if self._wall_clock is not None else None,
             )
             turn_tools = assembled.tools
             policy = assembled.policy

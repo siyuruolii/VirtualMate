@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from virtualmate.agent import (
@@ -144,6 +145,7 @@ def assemble_turn_tools(
     subagent_model: Model | None = None,
     on_subagent: Callable[[SubagentRecorded], None] | None = None,
     trace_capture: TraceCaptureConfig | None = None,
+    wall_clock: Callable[[], datetime] | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(global_settings, project_root)
@@ -158,7 +160,7 @@ def assemble_turn_tools(
 
     assembled: list[Tool] = []
     if "core" in enabled_domains:
-        assembled.append(local_time_tool())
+        assembled.append(local_time_tool(now=wall_clock))
     if "memory" in enabled_domains:
         assembled.extend(memory_tools(memory_store, history_reader))
     if "workspace_read" in enabled_domains and workspace_root is not None:

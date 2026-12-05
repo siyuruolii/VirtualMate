@@ -350,6 +350,7 @@ class EvalSession:
         needs_workspace: bool = False,
         fixture_server: ControlledFixtureServer | None = None,
         model_context_window: int | None = None,
+        reference_time_iso: str | None = None,
     ) -> None:
         """初始化试验目录、环境策略、判定列表与受控模型绑定。"""
         self.directory = directory
@@ -359,6 +360,7 @@ class EvalSession:
         self.needs_workspace = needs_workspace
         self._fixture_server = fixture_server
         self._model_context_window = model_context_window
+        self._reference_time_iso = reference_time_iso
         self._process: subprocess.Popen[str] | None = None
         self._request_id = 0
 
@@ -396,6 +398,12 @@ class EvalSession:
         if self._process is not None:
             self.restart()
 
+    def use_reference_time(self, iso_timestamp: str | None) -> None:
+        """配置或清除当前会话的参考时钟覆盖值（VIRTUALMATE_NOW_ISO），必要时重启后端生效。"""
+        self._reference_time_iso = iso_timestamp
+        if self._process is not None:
+            self.restart()
+
     def ensure_started(self) -> subprocess.Popen[str]:
         """按需启动桌面后端子进程并返回进程句柄。"""
         if self._process is None:
@@ -414,6 +422,9 @@ class EvalSession:
             environment["VIRTUALMATE_MODEL_CONTEXT_WINDOW"] = str(
                 self._model_context_window
             )
+        environment.pop("VIRTUALMATE_NOW_ISO", None)
+        if self._reference_time_iso is not None:
+            environment["VIRTUALMATE_NOW_ISO"] = self._reference_time_iso
         if self.needs_workspace:
             self.workspace_dir.mkdir(parents=True, exist_ok=True)
             environment["VIRTUALMATE_PROJECT_ROOT"] = str(self.project_root.resolve())

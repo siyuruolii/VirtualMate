@@ -1,5 +1,8 @@
 """公开纯函数的上下文 token 估算、Layer 1 工具结果裁剪与 Layer 2 压缩切分能力。"""
 
+from .language import DominantLanguage as DominantLanguage
+from .language import detect_dominant_language as detect_dominant_language
+from .language import detect_messages_language as detect_messages_language
 from .pruning import ToolResultPruningPolicy as ToolResultPruningPolicy
 from .pruning import ToolResultPruningResult as ToolResultPruningResult
 from .pruning import TriggerTokenSource as TriggerTokenSource

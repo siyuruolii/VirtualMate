@@ -142,48 +142,92 @@ def _dedupe_append(target: list[str], seen: set[str], value: str) -> None:
         target.append(value)
 
 
+def _strip_zh_stopwords(token: str) -> list[str]:
+    """按中文常用虚词切分连续 CJK 片段，返回非停用词子串列表。"""
+    sub_runs: list[str] = []
+    buf: list[str] = []
+    for char in token:
+        if char in _ZH_STOPWORDS:
+            if buf:
+                sub_runs.append("".join(buf))
+                buf.clear()
+        else:
+            buf.append(char)
+    if buf:
+        sub_runs.append("".join(buf))
+    return sub_runs
+
+
 def _build_search_query(
     segments: list[tuple[Literal["cjk", "ascii"], str]],
 ) -> tuple[str | None, str | None]:
-    """构建精准检索模式下的严格 AND 查询与多子句降级 OR 查询。"""
+    """构建精准检索模式下的精确 strict AND 查询与去停用词降级前缀 OR 查询。"""
     strict_clauses: list[str] = []
-    relaxed_terms: list[str] = []
+    relaxed_filtered: list[str] = []
+    relaxed_all: list[str] = []
     seen_strict: set[str] = set()
-    seen_relaxed: set[str] = set()
+    seen_filtered: set[str] = set()
+    seen_all: set[str] = set()
 
     for seg_kind, token in segments:
         if seg_kind == "ascii":
-            quoted = _escape_fts_term(token)
-            clause = f"{quoted}*" if len(token) >= 3 else quoted
-            _dedupe_append(strict_clauses, seen_strict, clause)
-            _dedupe_append(relaxed_terms, seen_relaxed, clause)
+            strict_clause = _escape_fts_term(token)
+            _dedupe_append(strict_clauses, seen_strict, strict_clause)
+            relaxed_term = f"{strict_clause}*" if len(token) >= 4 else strict_clause
+            _dedupe_append(relaxed_all, seen_all, relaxed_term)
+            if len(token) >= 2 and token.lower() not in _EN_STOPWORDS:
+                _dedupe_append(relaxed_filtered, seen_filtered, relaxed_term)
             continue
 
         length = len(token)
         if length == 1:
             clause = _escape_fts_term(token)
             _dedupe_append(strict_clauses, seen_strict, clause)
-            _dedupe_append(relaxed_terms, seen_relaxed, clause)
+            _dedupe_append(relaxed_all, seen_all, clause)
+            if token not in _ZH_STOPWORDS:
+                _dedupe_append(relaxed_filtered, seen_filtered, clause)
         elif length <= 4:
             clause = _escape_fts_term(" ".join(token))
             _dedupe_append(strict_clauses, seen_strict, clause)
-            _dedupe_append(relaxed_terms, seen_relaxed, clause)
+            _dedupe_append(relaxed_all, seen_all, clause)
+            for sub in _strip_zh_stopwords(token):
+                sub_clause = (
+                    _escape_fts_term(sub)
+                    if len(sub) == 1
+                    else _escape_fts_term(" ".join(sub))
+                )
+                _dedupe_append(relaxed_filtered, seen_filtered, sub_clause)
         else:
             bigrams: list[str] = []
             seen_bi: set[str] = set()
             for index in range(length - 1):
                 phrase = _escape_fts_term(f"{token[index]} {token[index + 1]}")
                 _dedupe_append(bigrams, seen_bi, phrase)
-                _dedupe_append(relaxed_terms, seen_relaxed, phrase)
+                _dedupe_append(relaxed_all, seen_all, phrase)
             joined = " OR ".join(bigrams)
             strict_clause = joined if len(segments) == 1 else f"({joined})"
             _dedupe_append(strict_clauses, seen_strict, strict_clause)
+            for sub in _strip_zh_stopwords(token):
+                if len(sub) == 1:
+                    _dedupe_append(
+                        relaxed_filtered, seen_filtered, _escape_fts_term(sub)
+                    )
+                else:
+                    for index in range(len(sub) - 1):
+                        phrase = _escape_fts_term(f"{sub[index]} {sub[index + 1]}")
+                        _dedupe_append(relaxed_filtered, seen_filtered, phrase)
 
     if not strict_clauses:
         return None, None
-    if len(strict_clauses) == 1:
-        return strict_clauses[0], None
-    return " AND ".join(strict_clauses), " OR ".join(relaxed_terms)
+    strict_expr = (
+        strict_clauses[0] if len(strict_clauses) == 1 else " AND ".join(strict_clauses)
+    )
+    relaxed_terms = relaxed_filtered if relaxed_filtered else relaxed_all
+    if not relaxed_terms:
+        return strict_expr, None
+    if len(relaxed_terms) == 1 and relaxed_terms[0] == strict_expr:
+        return strict_expr, None
+    return strict_expr, " OR ".join(relaxed_terms)
 
 
 def _build_recall_query(
@@ -200,21 +244,11 @@ def _build_recall_query(
             if len(token) < 2 or token.lower() in _EN_STOPWORDS:
                 continue
             quoted = _escape_fts_term(token)
-            term = f"{quoted}*" if len(token) >= 3 else quoted
+            term = f"{quoted}*" if len(token) >= 4 else quoted
             _dedupe_append(terms, seen, term)
             continue
 
-        sub_runs: list[str] = []
-        buf: list[str] = []
-        for char in token:
-            if char in _ZH_STOPWORDS:
-                if buf:
-                    sub_runs.append("".join(buf))
-                    buf.clear()
-            else:
-                buf.append(char)
-        if buf:
-            sub_runs.append("".join(buf))
+        sub_runs = _strip_zh_stopwords(token)
 
         for sub in sub_runs:
             if len(terms) >= _MAX_RECALL_TERMS:

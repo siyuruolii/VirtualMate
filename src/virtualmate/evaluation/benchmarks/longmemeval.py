@@ -36,7 +36,11 @@ from virtualmate.agent import (
     CompactionState,
     ConsolidationApplyResult,
     ConsolidationArchiveRequest,
+    ConsolidationMemoryItem,
+    ConsolidationMemoryStore,
     ConsolidationMergeRequest,
+    ConsolidationPlanPayload,
+    ConsolidationStepOutcome,
     ContextGovernor,
     Memory,
     MemorySaveResult,
@@ -44,8 +48,10 @@ from virtualmate.agent import (
     MemoryStore,
     Model,
     ToolResultPruningPolicy,
+    detect_messages_language,
     estimate_message_token_units,
     make_pre_compaction_memory_hook,
+    run_memory_consolidation,
     run_pre_compaction_flush,
     tokens_from_units,
 )
@@ -602,6 +608,65 @@ class _EvalRoleMemoryStore(MemoryStore):
         )
 
 
+class _EvalConsolidationStore(ConsolidationMemoryStore):
+    """将评测用 _EvalRoleMemoryStore 适配为 Stage-1 溢出整理所需的 ConsolidationMemoryStore。"""
+
+    def __init__(self, store: MemoryStore) -> None:
+        """绑定当前题目角色的评测 MemoryStore。"""
+        self._store = store
+
+    def list_active(self) -> Sequence[ConsolidationMemoryItem]:
+        """读取全部活跃记忆并投影为增量整理快照序列。"""
+        return tuple(
+            ConsolidationMemoryItem(
+                id=item.id,
+                category=item.category,
+                text=item.text,
+                keywords=item.keywords,
+                pinned=item.pinned,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+                expires_at=item.expires_at,
+            )
+            for item in self._store.list_active()
+        )
+
+    def apply_consolidation(
+        self, plan: ConsolidationPlanPayload, *, today_local: str
+    ) -> ConsolidationStepOutcome:
+        """委托底层评测 MemoryStore 在单事务内校验并应用增量整理计划。"""
+        del today_local
+        applied = self._store.apply_consolidation(
+            merges=tuple(
+                ConsolidationMergeRequest(
+                    replaces_ids=op.replaces_ids,
+                    text=op.text,
+                    category=op.category,
+                    keywords=op.keywords,
+                    pinned=op.pinned,
+                    expires_at=op.expires_at,
+                    ttl_days=op.ttl_days,
+                )
+                for op in plan.merges
+            ),
+            archives=tuple(
+                ConsolidationArchiveRequest(memory_id=op.memory_id)
+                for op in plan.archives
+            ),
+        )
+        return ConsolidationStepOutcome(
+            status="error" if applied.circuit_breaker_tripped else "ok",
+            merged_source_count=applied.merged_source_count,
+            created_count=applied.created_count,
+            archived_count=applied.archived_count,
+            created_ids=applied.created_ids,
+            archived_ids=applied.archived_ids,
+            circuit_breaker_tripped=applied.circuit_breaker_tripped,
+            message=applied.warning,
+            error_type="validation_error" if applied.circuit_breaker_tripped else None,
+        )
+
+
 def _build_longmemeval_role_soul(question_date: str) -> str:
     """构造注入题面时间锚点与诚实记忆检索准则的角色系统设定。"""
     date_note = (
@@ -688,6 +753,12 @@ def synthesize_longmemeval_task(record: LongMemEvalRecord) -> TaskSpec:
     if record.is_abstention:
         tags.append("abstention")
 
+    reference_time_iso = (
+        _parse_longmemeval_datetime(record.question_date).isoformat()
+        if record.question_date.strip()
+        else None
+    )
+
     return TaskSpec(
         schema_version=2,
         id=safe_id,
@@ -712,6 +783,7 @@ def synthesize_longmemeval_task(record: LongMemEvalRecord) -> TaskSpec:
             enabled_domains=("core", "memory"),
             needs_workspace=False,
             capture_content=True,
+            reference_time_iso=reference_time_iso,
         ),
         turns=(ScriptedUserTurn(input=record.question, action="send"),),
         deterministic_checks=(
@@ -831,10 +903,32 @@ async def _run_memory_extraction_async(
         compaction_happened = False
         latest_compaction_state: CompactionState | None = None
 
+        async def _maybe_consolidate_overflow(
+            mem_store_arg: MemoryStore,
+            consolidation_model: Model,
+            turn_stop: asyncio.Event,
+            resolved_today: str,
+        ) -> None:
+            """在活跃记忆超阈值且距上次整理新增足够写入后，执行非阻塞增量整理。"""
+            maint = memories_repo.maintenance_state(role_id)
+            if maint.writes_since_consolidation < 10:
+                return
+            try:
+                await run_memory_consolidation(
+                    consolidation_model,
+                    turn_stop,
+                    store=_EvalConsolidationStore(mem_store_arg),
+                    today_local=resolved_today,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
         async def _dynamic_before_compaction(
             ctx: BeforeCompactionContext,
         ) -> BeforeCompactionResult | None:
-            """按当前压缩前缀的历史会话日期更新时钟并运行 Pre-Compaction Flush。"""
+            """按当前压缩前缀的历史会话日期更新时钟并运行 Pre-Compaction Flush 与溢出整理。"""
             chunk_today, chunk_iso = _resolve_chunk_clock(
                 ctx.prefix, message_clocks, fallback_today
             )
@@ -855,6 +949,7 @@ async def _run_memory_extraction_async(
                 memory_store=mem_store,
                 today_local=chunk_today,
                 entry_ids_by_message_id=entry_ids_by_msg_id,
+                on_overflow_consolidation=_maybe_consolidate_overflow,
             )
             return await hook(ctx)
 
@@ -894,7 +989,6 @@ async def _run_memory_extraction_async(
             min_prefix_tokens=1,
             min_gain_ratio=0.0,
             max_summary_input_tokens=41_600,
-            max_summary_output_tokens=1_500,
         )
         governor = ContextGovernor(
             pruning_policy=ToolResultPruningPolicy(),
@@ -925,7 +1019,12 @@ async def _run_memory_extraction_async(
                         stop=stop_event,
                         round_number=None,
                     )
-                    window = list(step.request.messages)
+                    if (
+                        step.attempt is not None
+                        and step.attempt.outcome == "compacted"
+                        and step.attempt.compaction_entry_id is not None
+                    ):
+                        window = list(step.request.messages)
             current_date_group = session_key
             window.append(entry.message)
 
@@ -938,7 +1037,6 @@ async def _run_memory_extraction_async(
                 min_prefix_tokens=1,
                 min_gain_ratio=0.0,
                 max_summary_input_tokens=41_600,
-                max_summary_output_tokens=1_500,
             )
             final_governor = ContextGovernor(
                 pruning_policy=ToolResultPruningPolicy(),
@@ -977,7 +1075,35 @@ async def _run_memory_extraction_async(
                 transcript=transcript,
                 today_local=chunk_today,
                 source_entry_id=entry_ids_by_msg_id.get(window[-1].message_id),
+                target_language=detect_messages_language(window),
             )
+
+        final_maint = memories_repo.maintenance_state(role_id)
+        if (
+            final_maint.active_count > 30
+            and final_maint.writes_since_consolidation >= 5
+        ):
+            final_today, final_iso = _resolve_chunk_clock(
+                tuple(entry.message for entry, _, _ in seeded),
+                message_clocks,
+                fallback_today,
+            )
+            mem_store.set_clock(
+                today_local=final_today,
+                now_iso=final_iso,
+                default_source_entry_id=seeded[-1][0].entry_id,
+            )
+            try:
+                await run_memory_consolidation(
+                    active_model,
+                    stop_event,
+                    store=_EvalConsolidationStore(mem_store),
+                    today_local=final_today,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
 
     if model is not None:
         await _run_with_model(model)

@@ -21,7 +21,9 @@ from virtualmate.adapters.provider import InlineUserNotice, ModelInput, ToolDefi
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     COMPACTION_INITIAL_SYSTEM_PROMPT,
+    COMPACTION_INITIAL_SYSTEM_PROMPT_EN,
     COMPACTION_UPDATE_SYSTEM_PROMPT,
+    COMPACTION_UPDATE_SYSTEM_PROMPT_EN,
     AgentEndEvent,
     AgentEvent,
     CompactionAttempt,
@@ -35,6 +37,8 @@ from virtualmate.agent import (
     ToolMetadata,
     ToolResultPruningPolicy,
     TurnEndEvent,
+    detect_dominant_language,
+    detect_messages_language,
     run_observed_turn,
     run_turn,
 )
@@ -126,6 +130,108 @@ class CompactionPromptsAndGovernorTest(unittest.TestCase):
         self.assertIn("<new_messages>", COMPACTION_UPDATE_SYSTEM_PROMPT)
         self.assertIn("第三人称", COMPACTION_INITIAL_SYSTEM_PROMPT)
         self.assertIn("严禁", COMPACTION_INITIAL_SYSTEM_PROMPT)
+
+    def test_language_detector_handles_en_zh_mixed_and_ignores_tool_logs(
+        self,
+    ) -> None:
+        self.assertEqual(
+            detect_dominant_language(
+                "How many pre-1920 American coins do I have in my collection?"
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_dominant_language("我昨天在客厅买了新地毯"),
+            "zh",
+        )
+        # Mixed Chinese sentence with English proper nouns stays "zh"
+        self.assertEqual(
+            detect_dominant_language("我在学习 FastAPI 和 Python，周末看看 Netflix。"),
+            "zh",
+        )
+        # Short / ambiguous / synthetic padding / encoded blobs / non-zh-en scripts return None
+        self.assertIsNone(detect_dominant_language("OK"))
+        self.assertIsNone(detect_dominant_language("A" * 600))
+        self.assertEqual(
+            detect_dominant_language("请帮我看看这个令牌 " + ("AbCdEfGh" * 10)),
+            "zh",
+        )
+        self.assertIsNone(detect_dominant_language("こんにちは、元気ですか"))
+        self.assertIsNone(detect_dominant_language("안녕하세요 반갑습니다"))
+
+        # Chinese prompts with URLs, file paths, code blocks, stack traces, or short quoted EN must NOT become "en"
+        self.assertNotEqual(
+            detect_dominant_language(
+                "读一下 src/virtualmate/evaluation/benchmarks/longmemeval.py"
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_dominant_language(
+                "帮我看下 https://docs.python.org/3/library/asyncio-task.html#creating-tasks"
+            ),
+            "zh",
+        )
+        self.assertNotEqual(
+            detect_dominant_language(
+                "翻译：The quick brown fox jumps over the lazy dog"
+            ),
+            "en",
+        )
+        self.assertNotEqual(
+            detect_dominant_language(
+                "帮改个 bug：TypeError: cannot unpack non-iterable NoneType object"
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_dominant_language(
+                "帮我解释这段代码 `def foo(bar_baz): return bar_baz` 的意思"
+            ),
+            "zh",
+        )
+        self.assertEqual(
+            detect_dominant_language(
+                "My friend calls me 小明 and we live in Seattle near Pike Place Market."
+            ),
+            "en",
+        )
+
+        # Chinese user turn + huge English ToolResultMessage must STILL detect "zh"
+        zh_with_en_tool: tuple[Message, ...] = (
+            _user("u1", "帮我看看这个报错日志是什么原因？"),
+            AssistantMessage(
+                message_id="a-call",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="tc1", name="read", arguments={"path": "app.log"}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="t1",
+                tool_call_id="tc1",
+                name="read",
+                content=(
+                    TextContent(
+                        text=(
+                            "ERROR Traceback in module service worker connection reset by peer "
+                            * 20
+                        )
+                    ),
+                ),
+                is_error=False,
+            ),
+            _assistant("a1", "这是连接重置异常，建议先检查服务端口监听状态。"),
+        )
+        self.assertEqual(detect_messages_language(zh_with_en_tool), "zh")
+
+        en_turns: tuple[Message, ...] = (
+            _user("u1", "I went to Hawaii with my family last April for a week."),
+            _assistant("a1", "That sounds wonderful! Which island did you visit?"),
+        )
+        self.assertEqual(detect_messages_language(en_turns), "en")
 
     def test_prepare_initial_context_wraps_summary_and_tracks_pruned_state(
         self,
@@ -979,8 +1085,8 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             model=TwoRoundModel(),
             tools=(tool,),
             pruning_policy=ToolResultPruningPolicy(
-                high_watermark_tokens=1_200,
-                low_watermark_tokens=1_000,
+                high_watermark_tokens=1_420,
+                low_watermark_tokens=1_220,
                 min_result_chars=500,
             ),
             compaction_policy=CompactionPolicy(
@@ -1093,6 +1199,178 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             overflow_step.request.inline_notices, (dropped_notice, kept_tail_notice)
         )
+
+    async def test_truncated_length_summary_is_rejected_and_preserves_usage(
+        self,
+    ) -> None:
+        from virtualmate.agent.compaction.summarizer import generate_compaction_summary
+        from virtualmate.agent.context import WorkspaceFileTracks
+        from virtualmate.messages import Usage
+
+        test_case = self
+
+        class LengthSummaryModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                test_case.assertIsNone(request.max_output_tokens)
+                yield ProviderResponseStartEvent(model="synthetic-model")
+                yield ProviderTextDeltaEvent(delta="### 互动近况与约定\n被服务端截断")
+                yield ProviderResponseEndEvent(
+                    finish_reason="length",
+                    message=AssistantSnapshot(
+                        usage=Usage(
+                            input_tokens=320, output_tokens=4096, cached_tokens=128
+                        )
+                    ),
+                )
+
+        result = await generate_compaction_summary(
+            prefix=(_user("u-1", "一" * 400), _assistant("a-1", "二" * 400)),
+            previous_summary=None,
+            previous_summary_token_units=0,
+            prefix_tokens=800,
+            tracks=WorkspaceFileTracks(),
+            policy=CompactionPolicy(
+                trigger_tokens=100,
+                keep_recent_tokens=10,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=10,
+            ),
+            trigger="watermark",
+            model=LengthSummaryModel(),
+            stop=asyncio.Event(),
+        )
+        self.assertFalse(result.cancelled)
+        self.assertEqual(result.rejected_reason, "truncated_summary")
+        self.assertEqual(result.input_tokens, 320)
+        self.assertEqual(result.output_tokens, 4096)
+        self.assertEqual(result.cached_tokens, 128)
+        self.assertEqual(result.resolved_model, "synthetic-model")
+
+    async def test_compaction_selects_english_prompts_for_english_turns_and_ignores_english_tool_logs(
+        self,
+    ) -> None:
+        from virtualmate.agent.compaction.summarizer import generate_compaction_summary
+        from virtualmate.agent.context import WorkspaceFileTracks
+
+        recorded: list[ModelInput] = []
+
+        class RecordingSummaryModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded.append(request)
+                yield ProviderResponseStartEvent(model="fixture-model")
+                yield ProviderTextDeltaEvent(
+                    delta="### Key Facts & User Decisions\n- Concise fact."
+                )
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop",
+                    message=AssistantSnapshot(
+                        usage=Usage(input_tokens=300, output_tokens=20)
+                    ),
+                )
+
+        policy = CompactionPolicy(
+            trigger_tokens=10,
+            keep_recent_tokens=5,
+            min_keep_complete_turns=1,
+            min_prefix_tokens=1,
+            min_gain_ratio=0.0,
+        )
+        en_prefix: tuple[Message, ...] = (
+            _user(
+                "u1",
+                "Last April I traveled to Hawaii with my family for a week and explored Maui. "
+                * 4,
+            ),
+            _assistant(
+                "a1",
+                "That sounds unforgettable! Which beaches or hikes stood out the most? "
+                * 4,
+            ),
+        )
+
+        model = RecordingSummaryModel()
+        res_init = await generate_compaction_summary(
+            prefix=en_prefix,
+            previous_summary=None,
+            previous_summary_token_units=0,
+            prefix_tokens=300,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_init.rejected_reason)
+        self.assertEqual(recorded[0].instructions, COMPACTION_INITIAL_SYSTEM_PROMPT_EN)
+
+        res_update = await generate_compaction_summary(
+            prefix=en_prefix,
+            previous_summary="### Key Facts & User Decisions\n- Prior baseline.",
+            previous_summary_token_units=20,
+            prefix_tokens=300,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_update.rejected_reason)
+        self.assertEqual(recorded[1].instructions, COMPACTION_UPDATE_SYSTEM_PROMPT_EN)
+
+        zh_with_en_tool: tuple[Message, ...] = (
+            _user("u1", "请帮我分析一下这份英文服务端异常堆栈日志"),
+            ToolResultMessage(
+                message_id="t1",
+                tool_call_id="c1",
+                name="read",
+                content=(
+                    TextContent(
+                        text=(
+                            "Traceback OperationalError database connection timeout in pool "
+                            * 15
+                        )
+                    ),
+                ),
+                is_error=True,
+            ),
+            _assistant("a1", "看起来是数据库连接池等待超时。"),
+        )
+        res_zh = await generate_compaction_summary(
+            prefix=zh_with_en_tool,
+            previous_summary=None,
+            previous_summary_token_units=0,
+            prefix_tokens=500,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_zh.rejected_reason)
+        self.assertEqual(recorded[2].instructions, COMPACTION_INITIAL_SYSTEM_PROMPT)
+
+        # Rolling compaction with short/ambiguous prefix falls back to previous_summary language ("en")
+        ambiguous_en_prefix: tuple[Message, ...] = (
+            _user("u2", "OK"),
+            _assistant("a2", "Done!"),
+        )
+        res_roll_en = await generate_compaction_summary(
+            prefix=ambiguous_en_prefix,
+            previous_summary="### Key Facts & User Decisions\n- User is planning a summer trip to Portland with friends.",
+            previous_summary_token_units=2000,
+            prefix_tokens=300,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_roll_en.rejected_reason)
+        self.assertEqual(recorded[3].instructions, COMPACTION_UPDATE_SYSTEM_PROMPT_EN)
 
 
 if __name__ == "__main__":

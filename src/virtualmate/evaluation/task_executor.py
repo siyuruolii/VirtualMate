@@ -373,6 +373,8 @@ def execute_task_spec(
         session.needs_workspace = True
     if task.setup.model_context_window is not None:
         session.use_model_context_window(task.setup.model_context_window)
+    if task.setup.reference_time_iso is not None:
+        session.use_reference_time(task.setup.reference_time_iso)
 
     role_id = ""
     initial_memories: tuple[MemoryRecordSnapshot, ...] = ()

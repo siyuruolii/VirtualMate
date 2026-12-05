@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from virtualmate.adapters.provider import Model, ModelInput
 from virtualmate.messages import TextContent, UserMessage
 
+from ..context import DominantLanguage, detect_dominant_language
 from ..provider_events import (
     AssistantDoneEvent,
     AssistantErrorEvent,
@@ -45,17 +46,41 @@ _CATEGORY_LABELS: dict[ConsolidationCategory, str] = {
     "project": "长期事项 (project)",
     "note": "近期便签 (note)",
 }
+_CATEGORY_LABELS_EN: dict[ConsolidationCategory, str] = {
+    "profile": "Profile Facts (profile)",
+    "preference": "Preferences (preference)",
+    "relationship": "Relationship & Conventions (relationship)",
+    "project": "Long-Term Projects (project)",
+    "note": "Recent Notes (note)",
+}
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
-_CONSOLIDATION_MAX_OUTPUT_TOKENS = 1500
+
+CONSOLIDATION_SYSTEM_PROMPT_EN_TEMPLATE = """You are a cautious, restrained character long-term memory consolidator. Output ONLY a strict JSON incremental consolidation plan; NEVER rewrite everything from scratch.
+Current local date: {today_local}
+
+Review the given active memories for these four tasks:
+1. Fragment Merging: Merge scattered memories on the same topic into one clear, concise memory and list the superseded old IDs in `replaces_ids`. Output language MUST be English for all merged `text` and `keywords` (preserving exact proper nouns and original terms).
+2. Cross-Category Conflict & Incremental Count Resolution: When resolving old/new conflicts or incremental updates (e.g., additions to a tracked count/collection/list or revised plans), compute and state the exact updated total and breakdown clearly (NEVER drop an existing count/number or rewrite it as a vague "N+" — e.g., merging 37 + 1 added item MUST explicitly state 38 and its breakdown), and preserve concrete calendar date anchors without degrading them to vague relative words.
+3. `note` Promotion & Cleanup: Promote `note` entries that represent durable facts/habits/projects to `profile`/`preference`/`project`/`relationship`; place clearly expired, completed, or one-off low-value items into `archives`.
+4. Keyword Enrichment: Add 2-8 concise English core/broader-category keywords for long-tail memories lacking search shims (by replacing single items via `merges`).
+
+Strict Constraints:
+- Output ONLY a single JSON object in the format: {{"merges": [...], "archives": [...]}} with NO prose or Markdown fences.
+- Each item in `merges` must include: `replaces_ids` (non-empty array of IDs), `text` (1-500 chars), `category` (`profile`/`preference`/`relationship`/`project`/`note`), `keywords` (optional, max 8), `pinned` (optional boolean), `expires_at` (optional `YYYY-MM-DD`, only for `note`) or `ttl_days` (optional integer `1..365`, only for `note`, mutually exclusive with `expires_at`).
+- Each item in `archives` must include: `memory_id`.
+- Any memory not named in `merges` or `archives` is preserved 100% verbatim in code.
+- Memories with `pinned: true` must NEVER be placed into `archives` alone; if included in `merges`, pinned status is automatically inherited.
+- NEVER write secrets, credentials, raw stack traces, or tool logs into `text` or `keywords`.
+- If no changes are needed, output: {{"merges": [], "archives": []}}."""
 
 CONSOLIDATION_SYSTEM_PROMPT_TEMPLATE = """你是一位谨慎、克制的角色长期记忆整理助手，只输出严格 JSON 增量操作计划，绝不全量重写。
 当前本地日期：{today_local}
 
 请围绕以下四项任务审视给定记忆：
-1. 碎片合并：将同一主题的多条零散记忆合并为更清晰精炼的一条，并在 `replaces_ids` 中列出被替换的旧记忆 ID。
-2. 跨区冲突消解：发现跨分类或同分类的新旧冲突时，演进合并为准确的新记忆（如保留前后变化）。
+1. 碎片合并：将同一主题的多条零散记忆合并为更清晰精炼的一条，并在 `replaces_ids` 中列出被替换的旧记忆 ID；合并时尊重原记忆与用户的语种和表达习惯，保留原文核心实体与术语，不得把英文记忆硬译成中文或丢失原文关键词。
+2. 跨区冲突消解与数量演进合并：发现同分类或跨分类的新旧冲突、增量更新（例如既有数量/藏品/次数后续又有新增或变动、方案调整）时，必须算明并保留准确的最新总量与构成明细（严禁在合并时丢弃原数值或改写为模糊的“N+”，如原有 37 + 新增 1 须明确写为 38 及构成），并保留具体年月/日期锚点，不得退化为模糊的相对时间词。
 3. `note` 升级与清理：将已沉淀为长期事实/习惯/项目的 `note` 升级至 `profile`/`preference`/`project`/`relationship`；将明确过期、已完成或无长期价值的一次性/过度泛化条目放入 `archives`。
-4. `keywords` 补强：为缺少检索词垫片的长尾记忆补充 2–8 个上位词或场景词（通过 `merges` 替换单条更新 `keywords`）。
+4. `keywords` 补强：为缺少检索词垫片的长尾记忆补充 2–8 个原语种及上位/场景 keywords（通过 `merges` 替换单条更新 `keywords`）。
 
 严格约束：
 - 仅输出一个 JSON 对象，格式为：{{"merges": [...], "archives": [...]}}，禁止输出任何解释文字或 Markdown。
@@ -185,7 +210,11 @@ def _build_consolidation_batches(
     return batches
 
 
-def _format_batch_prompt(batch: Sequence[ConsolidationMemoryItem]) -> str:
+def _format_batch_prompt(
+    batch: Sequence[ConsolidationMemoryItem],
+    *,
+    target_language: DominantLanguage | None = None,
+) -> str:
     """将单批活跃记忆按分类标题与结构化 JSON 行格式化为整理输入。"""
     grouped: dict[ConsolidationCategory, list[ConsolidationMemoryItem]] = {
         cat: [] for cat in _CATEGORY_ORDER
@@ -193,12 +222,18 @@ def _format_batch_prompt(batch: Sequence[ConsolidationMemoryItem]) -> str:
     for item in batch:
         grouped[item.category].append(item)
 
-    sections: list[str] = ["以下是需要你审查并生成增量整理计划的活跃记忆："]
+    labels = _CATEGORY_LABELS_EN if target_language == "en" else _CATEGORY_LABELS
+    header = (
+        "Review the following active memories and generate an incremental consolidation plan:"
+        if target_language == "en"
+        else "以下是需要你审查并生成增量整理计划的活跃记忆："
+    )
+    sections: list[str] = [header]
     for cat in _CATEGORY_ORDER:
         items = grouped[cat]
         if not items:
             continue
-        sections.append(f"\n### {_CATEGORY_LABELS[cat]}")
+        sections.append(f"\n### {labels[cat]}")
         for item in items:
             record: dict[str, object] = {
                 "id": item.id,
@@ -296,16 +331,25 @@ async def run_memory_consolidation(
                 cached_tokens=total_cached_tokens if has_cached_usage else None,
             )
 
+        batch_lang = detect_dominant_language("\n".join(item.text for item in batch))
+        batch_instructions = (
+            CONSOLIDATION_SYSTEM_PROMPT_EN_TEMPLATE.format(today_local=today_local)
+            if batch_lang == "en"
+            else system_prompt
+        )
         request = ModelInput(
-            instructions=system_prompt,
+            instructions=batch_instructions,
             messages=(
                 UserMessage(
                     message_id=uuid4().hex,
-                    content=(TextContent(text=_format_batch_prompt(batch)),),
+                    content=(
+                        TextContent(
+                            text=_format_batch_prompt(batch, target_language=batch_lang)
+                        ),
+                    ),
                 ),
             ),
             tools=(),
-            max_output_tokens=_CONSOLIDATION_MAX_OUTPUT_TOKENS,
         )
 
         terminal: AssistantSnapshot | None = None

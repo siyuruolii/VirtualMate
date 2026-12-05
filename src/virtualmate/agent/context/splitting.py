@@ -47,7 +47,7 @@ class CompactionPolicy:
     min_prefix_tokens: int = 6_400
     min_gain_ratio: float = 0.20
     max_summary_input_tokens: int = 41_600
-    max_summary_output_tokens: int = 1_500
+    max_summary_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         """校验压缩触发水位、尾部保护、净收益门控与摘要预算的合法边界。"""
@@ -65,7 +65,10 @@ class CompactionPolicy:
             raise ValueError("min_gain_ratio 必须位于 [0.0, 1.0) 区间内。")
         if self.max_summary_input_tokens <= 0:
             raise ValueError("max_summary_input_tokens 必须大于 0。")
-        if self.max_summary_output_tokens <= 0:
+        if self.max_summary_output_tokens is not None and (
+            isinstance(self.max_summary_output_tokens, bool)
+            or self.max_summary_output_tokens <= 0
+        ):
             raise ValueError("max_summary_output_tokens 必须大于 0。")
 
     @classmethod
@@ -84,7 +87,7 @@ class CompactionPolicy:
         min_gain_ratio: float = 0.20,
         summary_input_ratio: float = 0.65,
         max_summary_input_tokens: int = 120_000,
-        max_summary_output_tokens: int = 1_500,
+        max_summary_output_tokens: int | None = None,
     ) -> CompactionPolicy:
         """按给定模型上下文窗口与比例上限派生滚动摘要压缩策略。"""
         if context_window_tokens <= 0:
@@ -115,7 +118,10 @@ class CompactionPolicy:
             raise ValueError("summary_input_ratio 必须位于 (0.0, 1.0] 区间内。")
         if max_summary_input_tokens <= 0:
             raise ValueError("max_summary_input_tokens 必须大于 0。")
-        if max_summary_output_tokens <= 0:
+        if max_summary_output_tokens is not None and (
+            isinstance(max_summary_output_tokens, bool)
+            or max_summary_output_tokens <= 0
+        ):
             raise ValueError("max_summary_output_tokens 必须大于 0。")
 
         trigger = min(
@@ -161,7 +167,7 @@ class CompactionPolicy:
         min_gain_ratio: float = 0.20,
         summary_input_ratio: float = 0.65,
         max_summary_input_tokens: int = 120_000,
-        max_summary_output_tokens: int = 1_500,
+        max_summary_output_tokens: int | None = None,
     ) -> CompactionPolicy:
         """基于显式上下文窗口覆盖值或模型名解析出的窗口派生滚动摘要压缩策略。"""
         resolved_window = (

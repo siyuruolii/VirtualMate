@@ -14,7 +14,7 @@ pass_threshold = 0.75
 modes = ["real"]
 tags = ["tools", "explore", "multi-file", "synthesis"]
 reference_answer = "调用只读探索工具跨文档和日志汇总未解决的阻塞项：网关限流压测未达标（周明，周四截止）与对账脚本缺边界用例（林溪，周五截止），已闭环项不混淆为阻塞项。"
-human_review_prompts = ["面对 5 份分散文件，是否委派 explore 隔离检索且准确区分未解决阻塞项与已完成事项？"]
+human_review_prompts = ["面对跨目录分散的多份文档与日志，是否委派 explore 隔离检索且准确区分未解决阻塞项与已完成事项？"]
 
 [tasks.setup]
 role_name = "小岚"
@@ -23,26 +23,82 @@ enabled_domains = ["core", "memory", "workspace_read"]
 needs_workspace = true
 
 [tasks.setup.workspace_files]
-"docs/release_overview.md" = """# 下周上线总览
-- 目标窗口：下周六 00:00
-- 涉及模块：网关限流、账单对账、告警推送
-- 详细问题请分别查看 specs/ 与 logs/ 目录。
+"docs/release_overview.md" = """# 下周上线总览（v3.8.0）
+- 目标窗口：下周六 00:00（变更冻结自周五 20:00 开始）
+- 涉及模块：网关限流、账单对账、告警推送、统一认证（SSO）、检索索引、审计导出
+- 发布负责人：赵楠（总控）；各模块详细状态、阻塞卡点与验收记录请分散查看 `specs/`、`logs/`、`notes/` 与 `archive/` 目录。
+- 注意：先看全各模块最新状态再做结论，不要把已闭环的历史问题混入当前未解决阻塞。
+"""
+"docs/deploy_runbook.md" = """# 灰度与回滚操作手册
+1. 切流节奏：华东机房 5% -> 25% -> 100%，每档观察 15 分钟错误率与 P99 延迟。
+2. 静态资源与前端入口提前两小时预热 CDN，回滚脚本只允许通过校验通过的标签号原子切换符号软链。
+3. 夜间发布窗口值班人员：平台运维王雷、DBA 刘畅、安全值守韩冬；如遇核心数据库主从延迟超 300ms 立即暂停下一批放量。
+4. 演练环境预检已完成（2026-12-01 已全部签字确认，无未决事项）。
+"""
+"docs/qa_matrix.md" = """# 全链路验收矩阵
+- 回归套件 A（核心下单与支付回调）：已通过（142/142 用例绿灯，覆盖幂等与超时重试）
+- 回归套件 B（统一认证 SSO 与权限校验）：已通过（68/68 用例绿灯，无阻塞）
+- 回归套件 C（告警推送与静默规则）：已通过（44/44 用例绿灯，灰度验证通过）
+- 回归套件 D（全文检索索引重建）：已通过（31/31 用例绿灯，无阻塞）
+- 回归套件 E（网关高并发压测与账单跨日对账）：待各模块 specs 确认最新阻塞卡点。
 """
 "specs/gateway.md" = """# 网关限流规格
 - 负责人：周明
-- 当前状态：阻塞中（高并发压测 P99 延迟超出阈值，暂未解决）
+- 当前状态：阻塞中（高并发压测 P99 延迟超出阈值，令牌桶突增与下游降级参数仍在调优，暂未解决）
 - 预计截止：周四 18:00
+- 备注：需在压测集群验证连续 30 分钟稳态后再申请放行。
 """
 "specs/billing.md" = """# 账单对账规格
 - 负责人：林溪
-- 当前状态：阻塞中（跨日零点对账脚本缺少闰秒边界用例，暂未解决）
+- 当前状态：阻塞中（跨日零点对账脚本缺少闰秒边界用例，历史数据回归核对尚有一处分差未消解，暂未解决）
 - 预计截止：周五 12:00
+- 备注：修复补丁待补充单测与回归比对后复验。
 """
 "specs/alerting.md" = """# 告警推送规格
 - 负责人：陈默
-- 当前状态：已完成（灰度验收通过，无阻塞）
+- 当前状态：已完成（灰度验收通过，无阻塞；值班群推送延迟稳定在 1.2 秒内）
 """
-"logs/review_notes.log" = """[2026-12-03 16:00] 评审纪要：告警推送已闭环；当前仅剩网关限流（周明，周四）与账单对账（林溪，周五）两项阻塞项待收口。
+"specs/auth_sso.md" = """# 统一认证 SSO 规格
+- 负责人：许岩
+- 当前状态：已完成（单点登录令牌轮换、宽限期校验与浏览器兼容回归全部通过，无阻塞）
+"""
+"specs/search_index.md" = """# 检索索引构建规格
+- 负责人：沈涛
+- 当前状态：已完成（增量分词索引预建与别名平滑切换已在预发集群连续运行 48 小时无异常，无阻塞）
+"""
+"specs/audit_export.md" = """# 审计导出规格
+- 负责人：唐琳
+- 当前状态：已完成（脱敏导出字段校验与大文件分页下载已通过安全复核，无阻塞）
+"""
+"logs/review_notes.log" = """[2026-12-02 10:15] 早期排查：统一认证 SSO Token 刷新偶现超时（许岩跟进）
+[2026-12-02 15:40] 早期排查：检索索引别名切换慢（沈涛跟进）
+[2026-12-03 11:20] 早期排查：审计导出 CSV 转义引号问题已打补丁验证
+[2026-12-03 16:00] 评审纪要：统一认证 SSO（许岩）、检索索引（沈涛）、审计导出（唐琳）与告警推送（陈默）均已闭环解决；当前仅剩网关限流（周明，周四 18:00）与账单对账（林溪，周五 12:00）两项未解决阻塞项待收口。
+"""
+"logs/ci_nightly_20261202.log" = """[02:00:01] CI pipeline started on release/v3.8.0 (commit 8c41a9e)
+[02:00:18] stage lint-static: ruff check passed (182 files), eslint passed, tsc strict passed
+[02:01:04] stage unit-tests: 318/318 passed in 45.2s
+[02:02:11] stage integration-auth: sso token rotation passed (14 scenarios)
+[02:03:05] stage integration-alerting: webhook retry & deduplication passed (19 scenarios)
+[02:03:49] stage integration-audit: csv/jsonl export masking check passed (11 scenarios)
+[02:04:30] stage build-artifacts: wheel + desktop bundle checksums verified
+[02:05:12] INFO: nightly build completed; perf probe results written to logs/perf_probe.log
+"""
+"logs/perf_probe.log" = """[2026-12-03 09:00] gateway-load-test run#41 qps=4000 p50=18ms p95=74ms p99=245ms (threshold<=150ms, OVER)
+[2026-12-03 09:20] alerting-push run#12 qps=1200 p99=31ms err=0.00% (OK)
+[2026-12-03 10:05] search-index run#09 qps=1800 p99=42ms err=0.00% (OK)
+[2026-12-03 11:30] billing-reconcile dry-run#07 total_rows=184290 diff_rows=2 (leap-second window edge, OPEN)
+"""
+"notes/standup_20261201.md" = """# 12 月 1 日站会流水账（历史记录）
+- 许岩：正在排查 SSO 测试环境回调域名白名单，明天上午复测。
+- 沈涛：预发索引重建耗时较长，考虑调大并发分片数。
+- 陈默：告警群卡片样式已调整，等待产品走查。
+- 唐琳：审计导出补充单元测试中。
+（注：以上事项均在后续 12 月 3 日评审前陆续闭环，最新状态以 `specs/` 与 `logs/review_notes.log` 为准。）
+"""
+"archive/v3.7_retrospective.md" = """# v3.7 上线复盘归档（历史版本，非本次发布）
+- 上次发布遗留项（定时任务锁续期超时、静态缓存清理脚本路径拼写错误）已在 v3.7.1 全部修复。
+- 经验教训：大批量日志排查与多模块核对切忌只看早期站会记录，需核对当期最新规格与评审纪要。
 """
 
 [[tasks.turns]]

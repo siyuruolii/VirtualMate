@@ -1149,8 +1149,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=3016,
-            low_watermark_tokens=2616,
+            high_watermark_tokens=3740,
+            low_watermark_tokens=3340,
             min_result_chars=500,
         )
 
@@ -1584,8 +1584,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             workspace=Path.cwd(),
         )
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=2444,
-            low_watermark_tokens=2044,
+            high_watermark_tokens=3750,
+            low_watermark_tokens=3350,
             min_result_chars=500,
         )
 
@@ -1632,7 +1632,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderResponseEndEvent(
                             finish_reason="stop",
                             message=AssistantSnapshot(
-                                usage=Usage(input_tokens=2544, output_tokens=20)
+                                usage=Usage(input_tokens=3850, output_tokens=20)
                             ),
                         )
                         return
@@ -1644,7 +1644,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="stop",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=2064, output_tokens=15)
+                            usage=Usage(input_tokens=3370, output_tokens=15)
                         ),
                     )
 
@@ -1750,7 +1750,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderResponseEndEvent(
                             finish_reason="stop",
                             message=AssistantSnapshot(
-                                usage=Usage(input_tokens=2544, output_tokens=20)
+                                usage=Usage(input_tokens=3850, output_tokens=20)
                             ),
                         )
                         return
@@ -1763,7 +1763,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="stop",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=2074, output_tokens=15)
+                            usage=Usage(input_tokens=3380, output_tokens=15)
                         ),
                     )
 
@@ -2042,7 +2042,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="tool_calls",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=990, output_tokens=10)
+                            usage=Usage(input_tokens=1_600, output_tokens=10)
                         ),
                     )
                     return
@@ -2057,16 +2057,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="tool_calls",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=1340, output_tokens=10)
+                            usage=Usage(input_tokens=2_000, output_tokens=10)
                         ),
                     )
                     return
                 # Only turn 4's reply (idx == 6) sets a high usage within the 3x sanity window
                 # so turn 5 compacts once; post-compaction replies return small usage.
                 reply_usage = (
-                    Usage(input_tokens=2_340, output_tokens=15)
+                    Usage(input_tokens=3_500, output_tokens=15)
                     if idx == 6
-                    else Usage(input_tokens=1_140, output_tokens=15)
+                    else Usage(input_tokens=1_800, output_tokens=15)
                 )
                 yield ProviderTextDeltaEvent(delta=f"回复-{idx}")
                 yield ProviderResponseEndEvent(
@@ -2080,7 +2080,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             min_result_chars=500,
         )
         compaction_policy = CompactionPolicy(
-            trigger_tokens=2_040,
+            trigger_tokens=3_200,
             keep_recent_tokens=10,
             min_keep_complete_turns=2,
             min_prefix_tokens=300,
@@ -3142,3 +3142,360 @@ class ConversationsPreviewTest(unittest.TestCase):
             roles.delete(role_a.id)
             after_delete = conversations.latest_previews()
             self.assertEqual(set(after_delete.keys()), {role_b.id})
+
+
+class ReferenceWallClockTest(unittest.IsolatedAsyncioTestCase):
+    async def test_parse_wall_clock_and_reference_time_prevents_stale_note_expiry(
+        self,
+    ) -> None:
+        import os
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+
+        from virtualmate.application import RoleMemoryLifecycle
+        from virtualmate.desktop.__main__ import _parse_wall_clock
+        from virtualmate.role_memory import RoleMemories
+        from virtualmate.settings import AppSettings
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(_parse_wall_clock())
+
+        with patch.dict(
+            os.environ, {"VIRTUALMATE_NOW_ISO": "2023-05-31T06:48:00Z"}, clear=True
+        ):
+            parsed_clock = _parse_wall_clock()
+            assert parsed_clock is not None
+            sample_a = parsed_clock()
+            sample_b = parsed_clock()
+            self.assertEqual(sample_a.year, 2023)
+            self.assertEqual(sample_a.month, 5)
+            self.assertEqual(sample_a.day, 31)
+            self.assertGreaterEqual(sample_b, sample_a)
+
+        with patch.dict(
+            os.environ, {"VIRTUALMATE_NOW_ISO": "2023-05-31T06:48:00"}, clear=True
+        ):
+            naive_clock = _parse_wall_clock()
+            assert naive_clock is not None
+            self.assertIsNotNone(naive_clock().tzinfo)
+
+        with patch.dict(
+            os.environ, {"VIRTUALMATE_NOW_ISO": "not-a-timestamp"}, clear=True
+        ):
+            with self.assertRaises(ValueError):
+                _parse_wall_clock()
+
+        class TimeInspectModel(StreamingProvider):
+            def __init__(self) -> None:
+                super().__init__()
+                self.saw_local_time = False
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                yield ProviderResponseStartEvent(model="fixture")
+                if any(
+                    getattr(m, "name", None) == "get_local_time"
+                    for m in request.messages
+                ):
+                    self.saw_local_time = True
+                    yield ProviderTextDeltaEvent(delta="已核对历史参考时间。")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop", message=AssistantSnapshot()
+                    )
+                    return
+                yield ProviderToolCallEvent(
+                    tool_call=ToolCallContent(
+                        tool_call_id="tc-time", name="get_local_time", arguments={}
+                    )
+                )
+                yield ProviderResponseEndEvent(
+                    finish_reason="tool_calls", message=AssistantSnapshot()
+                )
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "clock.sqlite3"
+            with closing(connect(db_path)) as connection:
+                roles = Roles(connection)
+                conversations = Conversations(connection)
+                memories = RoleMemories(connection)
+                settings = AppSettings(connection)
+                role = roles.create("小岚", "温和")
+                note = memories.add(
+                    role.id,
+                    "2023年春季露营计划",
+                    category="note",
+                    expires_at="2023-06-15",
+                    today_local="2023-05-20",
+                    now="2023-05-20T10:00:00+00:00",
+                )
+
+                def ref_clock() -> datetime:
+                    return datetime(2023, 5, 31, 6, 48, tzinfo=UTC)
+
+                ended = asyncio.Event()
+                sink = RecordingTraceSink()
+
+                def notify(update: ChatUpdate) -> None:
+                    if update.outcome is not None:
+                        ended.set()
+
+                model = TimeInspectModel()
+                chat = Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    model,
+                    sink,
+                    notify,
+                    settings=settings,
+                    wall_clock=ref_clock,
+                )
+                lifecycle = RoleMemoryLifecycle(
+                    roles, memories, chat, wall_clock=ref_clock
+                )
+                try:
+                    listed = lifecycle.list(role.id, status="active")
+                    self.assertEqual([m.id for m in listed], [note.id])
+
+                    pinned = lifecycle.set_pinned(role.id, note.id, True)
+                    self.assertTrue(pinned.pinned)
+                    self.assertTrue(pinned.updated_at.startswith("2023-05-31"))
+                    unpinned = lifecycle.set_pinned(role.id, note.id, False)
+                    self.assertFalse(unpinned.pinned)
+                    self.assertTrue(unpinned.updated_at.startswith("2023-05-31"))
+
+                    chat.start(role.id, text="现在是什么时候？")
+                    async with asyncio.timeout(5):
+                        await ended.wait()
+                finally:
+                    await chat.close()
+
+                self.assertTrue(model.saw_local_time)
+                active_after = memories.list_for_role(role.id, status="active")
+                self.assertEqual([m.id for m in active_after], [note.id])
+                from virtualmate.conversations import MessageEntry
+                from virtualmate.messages import ToolResultMessage
+
+                entries = conversations.entries_for_role(role.id)
+                tool_results = [
+                    e
+                    for e in entries
+                    if isinstance(e, MessageEntry)
+                    and isinstance(e.message, ToolResultMessage)
+                ]
+                self.assertTrue(
+                    any(
+                        "2023-05-31" in m.text
+                        for tr in tool_results
+                        for m in tr.message.content
+                        if hasattr(m, "text")
+                    )
+                )
+
+                # Without wall_clock override (default current year > 2023), the 2023 note expires.
+                default_chat = Chat(
+                    roles, conversations, memories, TimeInspectModel(), sink, notify
+                )
+                default_lifecycle = RoleMemoryLifecycle(roles, memories, default_chat)
+                expired_list = default_lifecycle.list(role.id, status="active")
+                self.assertEqual(expired_list, [])
+                await default_chat.close()
+
+    async def test_chat_start_search_history_excludes_current_turn_on_send_and_retry(
+        self,
+    ) -> None:
+        captured_results: list[str] = []
+
+        class HistorySearchingModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.model_calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.model_calls += 1
+                latest = request.messages[-1] if request.messages else None
+                if self.model_calls == 1:
+                    # Turn 1 send: search for words in current turn -> must not self-hit
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc_s1",
+                            name="search_history",
+                            arguments={"query": "蓝莓松饼食谱"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(),
+                    )
+                    return
+
+                if self.model_calls == 2:
+                    assert isinstance(latest, ToolResultMessage)
+                    captured_results.append(message_text(latest))
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderResponseEndEvent(
+                        finish_reason="stop",
+                        message=AssistantSnapshot(
+                            content=(TextContent(text="已查证。"),)
+                        ),
+                    )
+                    return
+
+                if self.model_calls == 3:
+                    # Turn 2 initial send: fail before any tool call -> sets recovery='retry'
+                    yield ProviderErrorEvent(message="transient round-1 error")
+                    return
+
+                if self.model_calls == 4:
+                    # Turn 2 recovery='retry' round 1: search words in Turn 2 -> must not self-hit
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc_s2",
+                            name="search_history",
+                            arguments={"query": "重试核对"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(),
+                    )
+                    return
+
+                if self.model_calls == 5:
+                    # Turn 2 recovery='retry' round 2: capture no-hit result, then search Turn 1
+                    assert isinstance(latest, ToolResultMessage)
+                    captured_results.append(message_text(latest))
+                    yield ProviderResponseStartEvent(model="fixture")
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="tc_s3",
+                            name="search_history",
+                            arguments={"query": "蓝莓松饼"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls",
+                        message=AssistantSnapshot(),
+                    )
+                    return
+
+                assert isinstance(latest, ToolResultMessage)
+                captured_results.append(message_text(latest))
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop",
+                    message=AssistantSnapshot(content=(TextContent(text="已查证。"),)),
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat_self_hit.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            role = roles.create("小岚", "温和")
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            model = HistorySearchingModel()
+            chat = Chat(
+                roles, conversations, memories, model, RecordingTraceSink(), notify
+            )
+            try:
+                # 1) Turn 1 send: no prior history, search_history must not self-hit current message
+                ended.clear()
+                chat.start(role.id, text="还记得蓝莓松饼食谱吗")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertIn("未找到相关的历史对话记录", captured_results[0])
+
+                # 2) Turn 2 send fails before tool call -> recovery == 'retry'
+                ended.clear()
+                chat.start(role.id, text="重查 重试核对 问题")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertEqual(chat.history(role.id).recovery, "retry")
+
+                # 3) Recovery='retry' excludes Turn 2's own message and still finds Turn 1
+                ended.clear()
+                chat.start(role.id, recovery="retry")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertIn("未找到相关的历史对话记录", captured_results[1])
+                self.assertIn("蓝莓松饼食谱", captured_results[2])
+                self.assertNotIn("重试核对", captured_results[2])
+            finally:
+                await chat.close()
+
+    async def test_language_hint_inline_notice_only_for_english_turns(self) -> None:
+        recorded_requests: list[ModelInput] = []
+
+        class RecordingModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded_requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture")
+                yield ProviderTextDeltaEvent(delta="ok")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "lang_hint.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            role = roles.create("小岚", "温和")
+            ended = asyncio.Event()
+
+            def notify(update: ChatUpdate) -> None:
+                if update.outcome is not None:
+                    ended.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                RecordingModel(),
+                RecordingTraceSink(),
+                notify,
+            )
+            try:
+                ended.clear()
+                chat.start(role.id, text="今天天气真好，我们去散步吧。")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertEqual(recorded_requests[0].inline_notices, ())
+
+                ended.clear()
+                chat.start(
+                    role.id,
+                    text="Where did I go on my week-long trip with my family?",
+                )
+                async with asyncio.timeout(5):
+                    await ended.wait()
+                self.assertEqual(
+                    recorded_requests[1].instructions,
+                    recorded_requests[0].instructions,
+                )
+                self.assertEqual(len(recorded_requests[1].inline_notices), 1)
+                self.assertIn(
+                    "<language_hint>", recorded_requests[1].inline_notices[0].content
+                )
+                self.assertIn(
+                    "Reply naturally in English",
+                    recorded_requests[1].inline_notices[0].content,
+                )
+            finally:
+                await chat.close()

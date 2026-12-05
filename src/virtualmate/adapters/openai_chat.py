@@ -5,7 +5,7 @@ import json
 import math
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
@@ -80,6 +80,16 @@ _SAFETY_MESSAGE_PATTERNS = (
 _RETRY_AFTER_CAP_SECONDS = 30.0
 
 
+@dataclass
+class _PendingToolCall:
+    """在流式响应期间按索引累积单个函数工具调用的标识、名称与参数片段。"""
+
+    tool_call_id: str = ""
+    call_type: str | None = None
+    name: str = ""
+    arguments_parts: list[str] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class _ClassifiedProviderError:
     """封装供应商异常的受控分类、HTTP 状态码、可重试标记与 Retry-After 秒数。"""
@@ -141,6 +151,8 @@ def _parse_retry_after_seconds(headers: Mapping[str, str] | None) -> float | Non
 
 def _classify_provider_exception(exc: Exception) -> _ClassifiedProviderError:
     """将供应商异常分类为细粒度错误种类、可重试属性与退避秒数，绝不透传原始正文。"""
+    if isinstance(exc, openai.ContentFilterFinishReasonError):
+        return _ClassifiedProviderError(error_kind="content_safety", retryable=False)
     if isinstance(exc, (openai.APITimeoutError, TimeoutError)):
         return _ClassifiedProviderError(error_kind="timeout", retryable=True)
     if isinstance(exc, (openai.APIConnectionError, ConnectionError, OSError)):
@@ -365,7 +377,7 @@ class OpenAIChatModel(StreamingProvider):
             # DeepSeek thinking mode requires replaying reasoning across tool rounds.
             provider_options["thinking"] = {"type": "disabled"}
         try:
-            async with self.client.chat.completions.stream(
+            stream = await self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
                 max_tokens=(
@@ -373,39 +385,77 @@ class OpenAIChatModel(StreamingProvider):
                     if request.max_output_tokens is not None
                     else openai.omit
                 ),
-                extra_body=provider_options or None,
+                stream=True,
                 stream_options={"include_usage": True},
-            ) as stream:
-                started = False
-                async for event in stream:
-                    if event.type == "chunk" and not started:
+                extra_body=provider_options or None,
+            )
+            started = False
+            finish_reason: str | None = None
+            usage: CompletionUsage | None = None
+            pending_calls: dict[int, _PendingToolCall] = {}
+            async with stream:
+                async for chunk in stream:
+                    if not started:
                         started = True
-                        yield ProviderResponseStartEvent(model=event.chunk.model)
-                    elif event.type == "content.delta":
-                        yield ProviderTextDeltaEvent(delta=event.delta)
-                completion = await stream.get_final_completion()
-            choice = completion.choices[0]
-            if choice.finish_reason == "function_call" or choice.message.function_call:
-                raise ValueError("Legacy function calls have no tool call identifier.")
-            for call in choice.message.tool_calls or ():
-                if call.type != "function":
+                        yield ProviderResponseStartEvent(
+                            model=chunk.model or self.model
+                        )
+                    if chunk.usage is not None:
+                        usage = chunk.usage
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    delta = choice.delta
+                    if (
+                        delta.function_call is not None
+                        or choice.finish_reason == "function_call"
+                    ):
+                        raise ValueError(
+                            "Legacy function calls have no tool call identifier."
+                        )
+                    if delta.content:
+                        yield ProviderTextDeltaEvent(delta=delta.content)
+                    for tool_delta in delta.tool_calls or ():
+                        entry = pending_calls.get(tool_delta.index)
+                        if entry is None:
+                            entry = _PendingToolCall()
+                            pending_calls[tool_delta.index] = entry
+                        if tool_delta.type is not None:
+                            if tool_delta.type != "function":
+                                raise ValueError("Unsupported model tool call type.")
+                            entry.call_type = tool_delta.type
+                        if tool_delta.id:
+                            entry.tool_call_id += tool_delta.id
+                        if tool_delta.function is not None:
+                            if tool_delta.function.name:
+                                entry.name += tool_delta.function.name
+                            if tool_delta.function.arguments:
+                                entry.arguments_parts.append(
+                                    tool_delta.function.arguments
+                                )
+                    if choice.finish_reason is not None:
+                        finish_reason = choice.finish_reason
+
+            for index in sorted(pending_calls):
+                call = pending_calls[index]
+                if call.call_type not in (None, "function"):
                     raise ValueError("Unsupported model tool call type.")
+                raw_arguments = "".join(call.arguments_parts)
                 try:
-                    arguments = json.loads(call.function.arguments)
+                    arguments = json.loads(raw_arguments)
                 except json.JSONDecodeError:
                     arguments = None
                 if not isinstance(arguments, dict):
-                    arguments = {"_raw_arguments": call.function.arguments}
+                    arguments = {"_raw_arguments": raw_arguments}
                 yield ProviderToolCallEvent(
                     tool_call=ToolCallContent(
-                        tool_call_id=call.id,
-                        name=call.function.name,
+                        tool_call_id=call.tool_call_id,
+                        name=call.name,
                         arguments=arguments,
                     )
                 )
-            usage = completion.usage
             yield ProviderResponseEndEvent(
-                finish_reason=choice.finish_reason,
+                finish_reason=finish_reason,
                 message=AssistantSnapshot(
                     usage=Usage(
                         input_tokens=usage.prompt_tokens,

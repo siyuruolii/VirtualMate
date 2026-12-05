@@ -687,7 +687,7 @@ def grade_tool_called(
     traces: Sequence[RunTrace],
     params: Mapping[str, JsonValue],
 ) -> GraderResult:
-    """校验指定工具至少被调用期望次数（可选要求成功返回）。"""
+    """校验指定工具至少被调用期望次数（支持 match='all'/'any' 与可选成功要求）。"""
     targets = _str_list_param(params, "tool_names", "tool_name")
     if not targets:
         return _make_result(
@@ -695,12 +695,48 @@ def grade_tool_called(
             passed=False,
             reason="Missing required 'tool_name' or 'tool_names' parameter.",
         )
+    raw_match = _opt_str_param(params, "match")
+    match_mode = "all" if raw_match is None else raw_match.strip().lower()
+    if match_mode not in {"all", "any"}:
+        return _make_result(
+            "tool_called",
+            passed=False,
+            reason=f"Unsupported match mode {raw_match!r}; expected 'all' or 'any'.",
+        )
     min_count = _opt_int_param(params, "min_count")
     resolved_min = 1 if min_count is None else min_count
     max_count = _opt_int_param(params, "max_count")
     require_success = _opt_bool_param(params, "require_success") is True
 
     calls = _extract_executed_tools(outcome, traces)
+    if match_mode == "any":
+        target_set = set(targets)
+        matched = [
+            (name, is_err)
+            for name, is_err in calls
+            if name in target_set and (not require_success or not is_err)
+        ]
+        if len(matched) < resolved_min:
+            return _make_result(
+                "tool_called",
+                passed=False,
+                reason=(
+                    f"Expected at least {resolved_min} call(s) to any of {list(targets)!r}"
+                    f"{' without error' if require_success else ''}, "
+                    f"got {len(matched)}."
+                ),
+            )
+        if max_count is not None and len(matched) > max_count:
+            return _make_result(
+                "tool_called",
+                passed=False,
+                reason=(
+                    f"Expected at most {max_count} call(s) to any of {list(targets)!r}, "
+                    f"got {len(matched)}."
+                ),
+            )
+        return _make_result("tool_called", passed=True)
+
     for target in targets:
         matched = [
             (name, is_err)

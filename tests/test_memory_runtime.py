@@ -1718,3 +1718,138 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
                 )
             finally:
                 await chat.close()
+
+    async def test_flush_selects_english_prompt_and_ignores_tool_log_language(
+        self,
+    ) -> None:
+        from collections.abc import Sequence
+
+        from virtualmate.agent.memory import (
+            ConsolidationApplyResult,
+            ConsolidationArchiveRequest,
+            ConsolidationMergeRequest,
+            MemoryCategory,
+            MemorySaveResult,
+            MemorySearchItem,
+        )
+
+        class _NoopStore(MemoryStore):
+            def list_active(self) -> tuple[Memory, ...]:
+                return ()
+
+            def active_count(self) -> int:
+                return 0
+
+            def save(
+                self,
+                *,
+                text: str,
+                category: MemoryCategory,
+                keywords: Sequence[str] = (),
+                replaces_ids: Sequence[str] = (),
+                pinned: bool = False,
+                expires_at: str | None = None,
+                ttl_days: int | None = None,
+                source_entry_id: str | None = None,
+            ) -> MemorySaveResult:
+                del (
+                    text,
+                    keywords,
+                    replaces_ids,
+                    pinned,
+                    expires_at,
+                    ttl_days,
+                    source_entry_id,
+                )
+                return MemorySaveResult(
+                    action="created", memory_id="m_1", category=category
+                )
+
+            def archive(self, memory_id: str) -> str:
+                return memory_id
+
+            def search(
+                self,
+                query: str | None = None,
+                *,
+                category: MemoryCategory | None = None,
+                include_archived: bool = False,
+                limit: int = 5,
+            ) -> tuple[MemorySearchItem, ...]:
+                del query, category, include_archived, limit
+                return ()
+
+            def apply_consolidation(
+                self,
+                *,
+                merges: Sequence[ConsolidationMergeRequest],
+                archives: Sequence[ConsolidationArchiveRequest],
+            ) -> ConsolidationApplyResult:
+                del merges, archives
+                return ConsolidationApplyResult()
+
+        class RecordingFlushModel(StreamingProvider):
+            def __init__(self) -> None:
+                self.requests: list[ModelInput] = []
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.requests.append(request)
+                yield ProviderResponseStartEvent(model="mock-flush")
+                yield ProviderTextDeltaEvent(delta='{"operations": []}')
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        store = _NoopStore()
+        model = RecordingFlushModel()
+
+        en_transcript = (
+            "[用户] Last month I went to Hawaii with my family for a week and loved it.\n\n"
+            "[助手] That sounds wonderful! Which island did you visit?"
+        )
+        await run_pre_compaction_flush(
+            model,
+            asyncio.Event(),
+            memory_store=store,
+            active_memories=(),
+            transcript=en_transcript,
+            today_local="2023-05-22",
+        )
+        self.assertIn("Output language MUST be English", model.requests[0].instructions)
+        self.assertIn(
+            "Current local date: 2023-05-22",
+            message_text(model.requests[0].messages[0]),
+        )
+
+        zh_with_en_tool = (
+            "[用户] 帮我看看服务日志为什么超时了。\n\n"
+            "[工具结果 | tool=read | status=ok | path=app.log]\n"
+            + ("Connection timed out while waiting for upstream socket response.\n" * 6)
+            + "\n[助手] 日志显示上游连接超时。"
+        )
+        await run_pre_compaction_flush(
+            model,
+            asyncio.Event(),
+            memory_store=store,
+            active_memories=(),
+            transcript=zh_with_en_tool,
+            today_local="2023-05-22",
+        )
+        self.assertIn("长期记忆提取器", model.requests[1].instructions)
+
+        zh_with_tool_call_line = (
+            "[用户] 帮我查下这个文档\n\n"
+            '[助手] [调用工具 read({"path": "docs/long_english_guide.md", "query": "detailed operational guide for clusters"})]\n\n'
+            "[助手] 找到了。"
+        )
+        await run_pre_compaction_flush(
+            model,
+            asyncio.Event(),
+            memory_store=store,
+            active_memories=(),
+            transcript=zh_with_tool_call_line,
+            today_local="2023-05-22",
+        )
+        self.assertIn("长期记忆提取器", model.requests[2].instructions)

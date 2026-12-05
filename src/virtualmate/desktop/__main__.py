@@ -6,8 +6,11 @@ import json
 import os
 import sqlite3
 import sys
+from collections.abc import Callable
 from contextlib import AsyncExitStack, closing, suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Literal, assert_never
 
 from openai import AsyncOpenAI
@@ -109,6 +112,31 @@ def _parse_model_context_window() -> int | None:
     return value
 
 
+def _parse_wall_clock() -> Callable[[], datetime] | None:
+    """从 VIRTUALMATE_NOW_ISO 解析可选参考时钟，并按单调偏移推进以保证同轮时间戳递增。"""
+    raw = os.environ.get("VIRTUALMATE_NOW_ISO")
+    if raw is None or not raw.strip():
+        return None
+    stripped = raw.strip()
+    try:
+        normalized = (
+            f"{stripped[:-1]}+00:00" if stripped.endswith(("Z", "z")) else stripped
+        )
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError(
+            f"VIRTUALMATE_NOW_ISO 必须为合法 ISO-8601 时间字符串，当前值无效：{raw!r}。"
+        ) from exc
+    anchor = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    anchor_mono = monotonic()
+
+    def now() -> datetime:
+        """返回相对参考起点单调递增的带时区参考时间。"""
+        return anchor + timedelta(seconds=max(0.0, monotonic() - anchor_mono))
+
+    return now
+
+
 def _project_root_override(project_root: Path | None) -> str | None:
     """按 VIRTUALMATE_PROJECT_ROOT 解析覆盖工作区路径，未配置或不可用时返回 None。"""
     if project_root is None or not project_root.is_absolute():
@@ -190,6 +218,7 @@ async def serve(
     *,
     model_name: str | None = None,
     context_window_tokens: int | None = None,
+    wall_clock: Callable[[], datetime] | None = None,
 ) -> None:
     """按项目配置注册工具与模型自适应治理策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
     pruning_policy = ToolResultPruningPolicy.for_model(
@@ -227,6 +256,7 @@ async def serve(
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,
+                wall_clock=wall_clock,
             )
 
             def emit_consolidation(
@@ -250,6 +280,7 @@ async def serve(
                 on_consolidation=emit_consolidation,
                 on_consolidation_trace=chat.record_consolidation_trace,
                 on_invalidate_memory_snapshot=chat.invalidate_memory_snapshot,
+                wall_clock=wall_clock,
             )
             chat.register_close_hook(memory_lifecycle.close)
             role_lifecycle = RoleLifecycle(
@@ -457,6 +488,7 @@ async def run(data_dir: Path) -> None:
     """读取环境配置选择模型与上下文窗口，并管理真实模型客户端的生命周期。"""
     mode = os.environ.get("VIRTUALMATE_MODEL_MODE")
     context_window_tokens = _parse_model_context_window()
+    wall_clock = _parse_wall_clock()
     async with AsyncExitStack() as stack:
         model: Model
         model_name: str
@@ -493,6 +525,7 @@ async def run(data_dir: Path) -> None:
             Path(project_root) if project_root else None,
             model_name=model_name,
             context_window_tokens=context_window_tokens,
+            wall_clock=wall_clock,
         )
 
 

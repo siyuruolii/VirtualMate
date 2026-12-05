@@ -9,7 +9,13 @@ from .compaction import (
     COMPACTION_INITIAL_SYSTEM_PROMPT as COMPACTION_INITIAL_SYSTEM_PROMPT,
 )
 from .compaction import (
+    COMPACTION_INITIAL_SYSTEM_PROMPT_EN as COMPACTION_INITIAL_SYSTEM_PROMPT_EN,
+)
+from .compaction import (
     COMPACTION_UPDATE_SYSTEM_PROMPT as COMPACTION_UPDATE_SYSTEM_PROMPT,
+)
+from .compaction import (
+    COMPACTION_UPDATE_SYSTEM_PROMPT_EN as COMPACTION_UPDATE_SYSTEM_PROMPT_EN,
 )
 from .compaction import BeforeCompactionContext as BeforeCompactionContext
 from .compaction import BeforeCompactionHook as BeforeCompactionHook
@@ -24,8 +30,11 @@ from .context import CompactionPolicy as CompactionPolicy
 from .context import CompactionSplit as CompactionSplit
 from .context import CompactionState as CompactionState
 from .context import CompactionTrigger as CompactionTrigger
+from .context import DominantLanguage as DominantLanguage
 from .context import ToolResultPruningPolicy as ToolResultPruningPolicy
 from .context import WorkspaceFileTracks as WorkspaceFileTracks
+from .context import detect_dominant_language as detect_dominant_language
+from .context import detect_messages_language as detect_messages_language
 from .context import estimate_message_token_units as estimate_message_token_units
 from .context import estimate_text_tokens as estimate_text_tokens
 from .context import resolve_model_context_window as resolve_model_context_window
@@ -56,6 +65,9 @@ from .instructions import MemoryUpdateItem as MemoryUpdateItem
 from .instructions import PersonaUpdateField as PersonaUpdateField
 from .instructions import RoleProfile as RoleProfile
 from .instructions import build_instructions as build_instructions
+from .instructions import (
+    format_language_hint_section as format_language_hint_section,
+)
 from .instructions import (
     format_memory_update_section as format_memory_update_section,
 )
