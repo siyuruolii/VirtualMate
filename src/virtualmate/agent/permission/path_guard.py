@@ -106,14 +106,14 @@ def resolve_fs_path(
     if not allow_dot and normalized_raw.strip() in (".", "./"):
         return None, "请提供有效的文件路径。"
 
-    if raw.startswith("~"):
-        candidate = Path(raw).expanduser()
+    if normalized_raw.startswith("~"):
+        candidate = Path(normalized_raw).expanduser()
         if not candidate.is_absolute():
             return None, "无法展开用户主目录路径。"
     else:
-        candidate = Path(raw)
+        candidate = Path(normalized_raw)
 
-    invalid_reason = _has_invalid_ads_or_reserved(candidate, raw)
+    invalid_reason = _has_invalid_ads_or_reserved(candidate, normalized_raw)
     if invalid_reason is not None:
         return None, invalid_reason
 
