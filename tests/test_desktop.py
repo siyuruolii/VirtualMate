@@ -1788,6 +1788,10 @@ class DesktopTest(unittest.TestCase):
                         "workspace_write_enabled": True,
                         "web_enabled": True,
                         "host_command_enabled": False,
+                        "models": [],
+                        "active_chat_model_id": None,
+                        "reasoning_effort": "off",
+                        "vision_model_id": None,
                     },
                     "project_root_override": None,
                 },
@@ -1804,6 +1808,10 @@ class DesktopTest(unittest.TestCase):
                     "workspace_write_enabled": False,
                     "web_enabled": True,
                     "host_command_enabled": True,
+                    "models": [],
+                    "active_chat_model_id": None,
+                    "reasoning_effort": "off",
+                    "vision_model_id": None,
                 },
             )
             self.assertNotIn("capabilities", pure_role["result"])
