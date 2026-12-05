@@ -41,13 +41,9 @@ WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
         "write",
         "edit",
         "delete_file",
-        "find_files",
-        "search_files",
     }
 )
-_DOT_ALLOWED_TOOLS: frozenset[str] = frozenset(
-    {"list_dir", "glob", "grep", "find_files", "search_files"}
-)
+_DOT_ALLOWED_TOOLS: frozenset[str] = frozenset({"list_dir", "glob", "grep"})
 MAX_CONSECUTIVE_TOOL_FAILURES = 4
 _DOMAIN_ORDER: dict[CapabilityDomain, int] = {
     "core": 0,
@@ -64,10 +60,8 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "save_memory": 2,
     "archive_memory": 3,
     "list_dir": 0,
-    "find_files": 1,
     "glob": 1,
     "read": 2,
-    "search_files": 3,
     "grep": 3,
     "write": 0,
     "edit": 1,

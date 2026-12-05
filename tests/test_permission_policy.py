@@ -42,9 +42,10 @@ from virtualmate.agent.tool import with_intent_schema
 from virtualmate.agent.tools import (
     delete_file_tool,
     edit_tool,
-    find_files_tool,
+    glob_tool,
+    grep_tool,
+    list_dir_tool,
     read_tool,
-    search_files_tool,
     web_fetch_tool,
     workspace_read_tools,
     workspace_write_tools,
@@ -96,15 +97,16 @@ def _stub_tool(
     )
 
 
-def _all_13_tool_registry(workspace: Path) -> dict[str, Tool]:
+def _all_14_tool_registry(workspace: Path) -> dict[str, Tool]:
     builtin_9 = (
         local_time_tool(),
         *memory_tools(_DummyMemoryStore(), _DummyHistoryReader()),  # type: ignore[arg-type]
         *workspace_tools(workspace.parent.parent),
     )
     registry = {tool.definition.name: tool for tool in builtin_9}
-    registry["find_files"] = find_files_tool(workspace)
-    registry["search_files"] = search_files_tool(workspace)
+    registry["list_dir"] = list_dir_tool(workspace)
+    registry["glob"] = glob_tool(workspace)
+    registry["grep"] = grep_tool(workspace)
     registry["delete_file"] = delete_file_tool(workspace)
     registry["web_fetch"] = web_fetch_tool()
     return registry
@@ -172,7 +174,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             tools["mcp_tool"] = _stub_tool(
                 "mcp_tool",
                 ToolMetadata(
@@ -257,7 +259,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
                     {
@@ -317,8 +319,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             for name, args in (
                 ("get_local_time", {}),
                 ("save_memory", {"text": "偏好热茶", "category": "preference"}),
-                ("find_files", {"path": "."}),
-                ("search_files", {"query": "TODO"}),
+                ("list_dir", {"path": "."}),
+                ("glob", {"path": "."}),
+                ("grep", {"query": "TODO"}),
                 ("write", {"path": "a.txt", "content": "hi"}),
                 ("web_fetch", {"url": "https://example.com/page"}),
             ):
@@ -346,7 +349,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"workspace_read"}),
                 workspace_root=ws,
@@ -389,7 +392,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp).resolve()
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"workspace_read", "workspace_write"}),
                 workspace_root=ws,
@@ -431,8 +434,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 ("read", {}),
                 ("write", {"content": "x"}),
                 ("delete_file", {}),
-                ("find_files", {}),
-                ("search_files", {"query": "SECRET"}),
+                ("list_dir", {}),
+                ("glob", {}),
+                ("grep", {"query": "SECRET"}),
             ):
                 for raw_path in shared_blocked_paths:
                     with self.subTest(tool=tool_name, path=raw_path):
@@ -481,7 +485,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             outside_file = outside_dir / "ext.txt"
             outside_file.write_text("external", encoding="utf-8")
 
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"workspace_read", "workspace_write"}),
                 workspace_root=ws,
@@ -615,7 +619,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             sub.mkdir(parents=True)
             sample_file = ws / "file.txt"
             sample_file.write_text("hi", encoding="utf-8")
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"host_command"}),
                 workspace_root=ws,
@@ -761,7 +765,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             ws.mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
 
             user_urls = extract_user_urls(
                 "请帮我总结 https://Example.COM:443/docs?page=2#intro 和 http://example.org:80/a，谢谢！"
@@ -911,7 +915,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             project = Path(tmp)
             ws = project / ".virtualmate" / "workspace"
             (ws / "dir").mkdir(parents=True)
-            tools = _all_13_tool_registry(ws)
+            tools = _all_14_tool_registry(ws)
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
                     {"workspace_read", "workspace_write", "web", "host_command"}
@@ -934,18 +938,23 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                     assert isinstance(dec, Deny)
                     self.assertEqual(dec.code, "loop_guard")
 
-            # Omitted defaults vs explicit defaults on find_files still trigger loop_guard
-            sec_find = RunSecurityState()
-            find_variants: tuple[dict[str, JsonValue], ...] = (
+            # Omitted defaults vs explicit defaults on glob still trigger loop_guard
+            sec_glob = RunSecurityState()
+            glob_variants: tuple[dict[str, JsonValue], ...] = (
                 {},
                 {"path": "./"},
-                {"path": ".", "pattern": "*", "max_results": 200},
+                {
+                    "path": ".",
+                    "pattern": "*",
+                    "include_ignored": False,
+                    "max_results": 200,
+                },
             )
-            for idx, args in enumerate(find_variants, start=1):
-                dec, sec_find = evaluate_decision(
-                    "find_files", f"f-{idx}", args, tools, policy, sec_find
+            for idx, args in enumerate(glob_variants, start=1):
+                dec, sec_glob = evaluate_decision(
+                    "glob", f"f-{idx}", args, tools, policy, sec_glob
                 )
-                self.assertEqual(sec_find.consecutive_repeats, idx)
+                self.assertEqual(sec_glob.consecutive_repeats, idx)
                 if idx == 3:
                     self.assertIsInstance(dec, Deny)
                     assert isinstance(dec, Deny)
@@ -977,8 +986,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 read_tool(ws),
                 write_tool(ws),
                 edit_tool(ws),
-                find_files_tool(ws),
-                search_files_tool(ws),
+                list_dir_tool(ws),
+                glob_tool(ws),
+                grep_tool(ws),
                 delete_file_tool(ws),
             )
             for tool in file_tools:
@@ -992,7 +1002,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             no_ws_write = workspace_write_tools(None)
             self.assertEqual(
                 [t.definition.name for t in no_ws_read],
-                ["find_files", "read", "search_files"],
+                ["list_dir", "glob", "read", "grep"],
             )
             self.assertEqual(
                 [t.definition.name for t in no_ws_write],
