@@ -43,17 +43,40 @@ test("provider presets map labels and default base URLs cleanly", () => {
   assert.equal(getDefaultBaseUrl("custom"), "");
 });
 
-test("applyProviderPreset updates provider and auto-fills baseUrl", () => {
+test("applyProviderPreset updates provider, auto-fills baseUrl, and defaults vision for DeepSeek in create mode", () => {
   let draft = createEmptyModelDraft("deepseek");
   assert.equal(draft.baseUrl, "https://api.deepseek.com");
+  assert.equal(draft.supportsVision, true);
 
   draft = applyProviderPreset(draft, "openai");
   assert.equal(draft.provider, "openai");
   assert.equal(draft.baseUrl, "https://api.openai.com/v1");
+  assert.equal(draft.supportsVision, false);
+
+  draft = applyProviderPreset(draft, "deepseek");
+  assert.equal(draft.provider, "deepseek");
+  assert.equal(draft.baseUrl, "https://api.deepseek.com");
+  assert.equal(draft.supportsVision, true);
 
   draft = applyProviderPreset(draft, "custom");
   assert.equal(draft.provider, "custom");
   assert.equal(draft.baseUrl, "");
+  assert.equal(draft.supportsVision, false);
+
+  const editDraft = createEditModelDraft({
+    id: "m-edit",
+    name: "Custom",
+    provider: "custom",
+    base_url: "https://example.com/v1",
+    model_id: "m",
+    context_window: null,
+    supports_vision: false,
+    supports_reasoning: false,
+    has_api_key: false,
+    api_key_hint: null,
+  });
+  const switchedEdit = applyProviderPreset(editDraft, "deepseek");
+  assert.equal(switchedEdit.supportsVision, false);
 });
 
 test("extractHost and getModelBadgeText handle edge cases", () => {

@@ -12,6 +12,7 @@ export interface ProviderPresetOption {
   label: string;
   defaultBaseUrl: string;
   modelPlaceholder: string;
+  defaultSupportsVision: boolean;
 }
 
 export const PROVIDER_PRESETS: readonly ProviderPresetOption[] = [
@@ -19,37 +20,43 @@ export const PROVIDER_PRESETS: readonly ProviderPresetOption[] = [
     id: "deepseek",
     label: "DeepSeek",
     defaultBaseUrl: "https://api.deepseek.com",
-    modelPlaceholder: "deepseek-chat",
+    modelPlaceholder: "deepseek-flash",
+    defaultSupportsVision: true,
   },
   {
     id: "openai",
     label: "OpenAI",
     defaultBaseUrl: "https://api.openai.com/v1",
     modelPlaceholder: "gpt-4o",
+    defaultSupportsVision: false,
   },
   {
     id: "gemini",
     label: "Gemini",
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     modelPlaceholder: "gemini-2.5-flash",
+    defaultSupportsVision: false,
   },
   {
     id: "claude",
     label: "Claude",
     defaultBaseUrl: "https://api.anthropic.com/v1",
     modelPlaceholder: "claude-sonnet-4-20250514",
+    defaultSupportsVision: false,
   },
   {
     id: "qwen",
     label: "通义千问",
     defaultBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     modelPlaceholder: "qwen-plus",
+    defaultSupportsVision: false,
   },
   {
     id: "custom",
     label: "自定义",
     defaultBaseUrl: "",
     modelPlaceholder: "your-model-id",
+    defaultSupportsVision: false,
   },
 ] as const;
 
@@ -106,6 +113,7 @@ export function getModelBadgeText(name: string, modelId = ""): string {
 export function createEmptyModelDraft(
   provider: ProviderPreset = "deepseek",
 ): ModelFormDraft {
+  const preset = getProviderPreset(provider);
   return {
     mode: "create",
     editingId: null,
@@ -113,12 +121,12 @@ export function createEmptyModelDraft(
     existingKeyHint: null,
     provider,
     name: "",
-    baseUrl: getDefaultBaseUrl(provider),
+    baseUrl: preset.defaultBaseUrl,
     apiKey: "",
     apiKeyChange: "keep",
     modelId: "",
     contextWindowText: "",
-    supportsVision: false,
+    supportsVision: preset.defaultSupportsVision,
     supportsReasoning: false,
   };
 }
@@ -148,10 +156,15 @@ export function applyProviderPreset(
   draft: ModelFormDraft,
   provider: ProviderPreset,
 ): ModelFormDraft {
+  const preset = getProviderPreset(provider);
   return {
     ...draft,
     provider,
-    baseUrl: getDefaultBaseUrl(provider),
+    baseUrl: preset.defaultBaseUrl,
+    supportsVision:
+      draft.mode === "create"
+        ? preset.defaultSupportsVision
+        : draft.supportsVision,
   };
 }
 
