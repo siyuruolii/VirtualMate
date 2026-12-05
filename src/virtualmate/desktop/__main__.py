@@ -95,6 +95,21 @@ def _capture_content_enabled() -> bool:
     return raw.strip().lower() in ("1", "true")
 
 
+def parse_model_vision() -> bool:
+    """从环境变量 VIRTUALMATE_MODEL_VISION 解析模型视觉能力开关，默认关闭。"""
+    raw = os.environ.get("VIRTUALMATE_MODEL_VISION")
+    if raw is None or not raw.strip():
+        return False
+    normalized = raw.strip().lower()
+    if normalized in ("1", "true"):
+        return True
+    if normalized in ("0", "false"):
+        return False
+    raise ValueError(
+        f"VIRTUALMATE_MODEL_VISION 必须为布尔值（true/false/1/0），当前值无效：{raw!r}。"
+    )
+
+
 def _parse_model_context_window() -> int | None:
     """从环境变量解析可选正整数模型上下文窗口覆盖值，非法输入时抛出 ValueError。"""
     raw = os.environ.get("VIRTUALMATE_MODEL_CONTEXT_WINDOW")
@@ -256,6 +271,7 @@ async def serve(
     model_name: str | None = None,
     context_window_tokens: int | None = None,
     wall_clock: Callable[[], datetime] | None = None,
+    vision_enabled: bool = False,
 ) -> None:
     """按项目配置注册工具与模型自适应治理策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
     pruning_policy = ToolResultPruningPolicy.for_model(
@@ -296,6 +312,7 @@ async def serve(
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,
                 wall_clock=wall_clock,
+                vision_enabled=vision_enabled,
             )
 
             def emit_consolidation(
@@ -578,6 +595,7 @@ async def run(data_dir: Path) -> None:
     mode = os.environ.get("VIRTUALMATE_MODEL_MODE")
     context_window_tokens = _parse_model_context_window()
     wall_clock = _parse_wall_clock()
+    vision_enabled = parse_model_vision()
     async with AsyncExitStack() as stack:
         model: Model
         model_name: str
@@ -615,6 +633,7 @@ async def run(data_dir: Path) -> None:
             model_name=model_name,
             context_window_tokens=context_window_tokens,
             wall_clock=wall_clock,
+            vision_enabled=vision_enabled,
         )
 
 

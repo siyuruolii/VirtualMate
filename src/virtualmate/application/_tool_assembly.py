@@ -200,6 +200,7 @@ def assemble_turn_tools(
     on_subagent: Callable[[SubagentRecorded], None] | None = None,
     trace_capture: TraceCaptureConfig | None = None,
     wall_clock: Callable[[], datetime] | None = None,
+    vision_enabled: bool = False,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(
@@ -225,7 +226,9 @@ def assemble_turn_tools(
     if "memory" in enabled_domains:
         assembled.extend(memory_tools(memory_store, history_reader))
     if "workspace_read" in enabled_domains:
-        assembled.extend(workspace_read_tools(workspace_root))
+        assembled.extend(
+            workspace_read_tools(workspace_root, vision_enabled=vision_enabled)
+        )
     if "workspace_write" in enabled_domains:
         assembled.extend(workspace_write_tools(workspace_root))
     if "web" in enabled_domains:

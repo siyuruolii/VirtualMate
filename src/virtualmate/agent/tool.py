@@ -486,7 +486,7 @@ def format_validation_error(
 
 
 def tool_result(call: ToolCallContent, result: ToolResult) -> ToolResultMessage:
-    """为工具结果附加原调用标识，生成可保存和回送模型的消息。"""
+    """为工具结果附加原调用标识并剥离瞬态图片载荷，生成可保存和回送模型的消息。"""
     return ToolResultMessage(
         message_id=uuid4().hex,
         tool_call_id=call.tool_call_id,

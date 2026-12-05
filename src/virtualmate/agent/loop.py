@@ -1,7 +1,7 @@
 """流式消费模型轮次，串行执行工具并发布一次运行终态。"""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -10,6 +10,7 @@ from uuid import uuid4
 from virtualmate.adapters.provider import Model, ModelInput
 from virtualmate.messages import (
     AssistantMessage,
+    ImageAttachment,
     Message,
     ToolCallContent,
     ToolResult,
@@ -173,6 +174,22 @@ def _format_model_error_message(
     return "模型回复失败，请检查模型配置或稍后重试。"
 
 
+def _select_ephemeral_tool_images(
+    messages: Sequence[Message],
+    run_ephemeral_images: Mapping[str, tuple[ImageAttachment, ...]],
+) -> tuple[tuple[str, tuple[ImageAttachment, ...]], ...]:
+    """按消息序列中仍存在的 ToolResultMessage 筛选当前轮次有效的瞬态图片旁路。"""
+    if not run_ephemeral_images:
+        return ()
+    selected: list[tuple[str, tuple[ImageAttachment, ...]]] = []
+    for msg in messages:
+        if isinstance(msg, ToolResultMessage) and not msg.is_error:
+            images = run_ephemeral_images.get(msg.tool_call_id)
+            if images:
+                selected.append((msg.tool_call_id, images))
+    return tuple(selected)
+
+
 async def run_agent_loop(
     context: ModelInput,
     model: Model,
@@ -257,6 +274,9 @@ async def run_agent_loop(
             search_result_urls=initial_search_result_urls,
         )
         wrap_up_only = False
+        run_ephemeral_images: dict[str, tuple[ImageAttachment, ...]] = dict(
+            context.ephemeral_tool_images
+        )
         for number in range(1, max_model_requests + 1):
             if stop.is_set():
                 yield finish("cancelled")
@@ -294,7 +314,12 @@ async def run_agent_loop(
                     if step.event_status == "error":
                         yield finish("error", step.error or RUN_FAILURE)
                         return
-                    request = step.request
+                    request = replace(
+                        step.request,
+                        ephemeral_tool_images=_select_ephemeral_tool_images(
+                            step.request.messages, run_ephemeral_images
+                        ),
+                    )
 
             if (
                 final_round_wrap_up
@@ -380,7 +405,12 @@ async def run_agent_loop(
                     if step.event_status == "error":
                         yield finish("error", step.error or error)
                         return
-                    request = step.request
+                    request = replace(
+                        step.request,
+                        ephemeral_tool_images=_select_ephemeral_tool_images(
+                            step.request.messages, run_ephemeral_images
+                        ),
+                    )
                     continue
                 if status == "ok" and compactor is not None:
                     compactor.on_round_succeeded()
@@ -509,6 +539,10 @@ async def run_agent_loop(
                                     )
                                     visible_name_set.add(unlocked_name)
                                     tools_updated = True
+                    if outcome.ephemeral_images and not result.is_error:
+                        run_ephemeral_images[call.tool_call_id] = (
+                            outcome.ephemeral_images
+                        )
                     security = outcome.security.record_tool_outcome(
                         is_error=result.is_error,
                         error_type=_extract_tool_error_type(result),
@@ -561,9 +595,17 @@ async def run_agent_loop(
                 return
             if compactor is not None:
                 compactor.on_round_succeeded()
+            selected_images = _select_ephemeral_tool_images(
+                history, run_ephemeral_images
+            )
             if finalize_reason is not None:
                 wrap_up_only = True
-                request = replace(request, messages=tuple(history), tools=())
+                request = replace(
+                    request,
+                    messages=tuple(history),
+                    tools=(),
+                    ephemeral_tool_images=selected_images,
+                )
             elif tools_updated:
                 request = replace(
                     request,
@@ -571,9 +613,14 @@ async def run_agent_loop(
                     tools=tuple(
                         with_intent_schema(tool.definition) for tool in visible_tools
                     ),
+                    ephemeral_tool_images=selected_images,
                 )
             else:
-                request = replace(request, messages=tuple(history))
+                request = replace(
+                    request,
+                    messages=tuple(history),
+                    ephemeral_tool_images=selected_images,
+                )
     except Exception:
         yield finish("error", RUN_FAILURE)
 

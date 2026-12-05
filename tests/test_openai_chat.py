@@ -53,8 +53,10 @@ from virtualmate.desktop import __main__ as desktop_main
 from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.messages import (
     AssistantMessage,
+    ImageAttachment,
     TextContent,
     ToolCallContent,
+    ToolResultMessage,
     UserMessage,
     message_text,
 )
@@ -1614,3 +1616,152 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.assertRaises(ValueError):
                     parse_model_max_retries()
+
+    async def test_ephemeral_tool_images_project_synthetic_user_image_url_messages(
+        self,
+    ) -> None:
+        """验证含瞬态图片的连续工具批次后追加合成 user image_url 消息且保持 tool 消息纯文本。"""
+        sse = (
+            chunk({"role": "assistant", "content": "已查看图片。"})
+            + chunk({}, finish="stop")
+            + b"data: [DONE]\n\n"
+        )
+        requests: list[dict[str, object]] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            """捕获外发 JSON 请求并返回固定 SSE 文本流。"""
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=sse
+            )
+
+        img_a = ImageAttachment(
+            mime_type="image/png",
+            data_base64="iVBORw0KGgo=",
+            width=16,
+            height=16,
+            label="a.png",
+        )
+        img_b = ImageAttachment(
+            mime_type="image/jpeg",
+            data_base64="/9j/4AAQ",
+            width=32,
+            height=24,
+            label="b.jpg",
+        )
+
+        history = (
+            UserMessage(message_id="u1", content=(TextContent(text="请看这两张图"),)),
+            AssistantMessage(
+                message_id="a1",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="tc_img_1",
+                        name="read_file",
+                        arguments={"path": "a.png"},
+                    ),
+                    ToolCallContent(
+                        tool_call_id="tc_txt",
+                        name="read_file",
+                        arguments={"path": "note.txt"},
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="tr1",
+                tool_call_id="tc_img_1",
+                name="read_file",
+                content=(TextContent(text="[已读取图片文件 a.png]"),),
+                is_error=False,
+            ),
+            ToolResultMessage(
+                message_id="tr2",
+                tool_call_id="tc_txt",
+                name="read_file",
+                content=(TextContent(text="     1→hello"),),
+                is_error=False,
+            ),
+            AssistantMessage(
+                message_id="a2",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="tc_img_2",
+                        name="read_file",
+                        arguments={"path": "b.jpg"},
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="tr3",
+                tool_call_id="tc_img_2",
+                name="read_file",
+                content=(TextContent(text="[已读取图片文件 b.jpg]"),),
+                is_error=False,
+            ),
+        )
+        model_input = ModelInput(
+            instructions="sys",
+            messages=history,
+            ephemeral_tool_images=(
+                ("tc_img_1", (img_a,)),
+                ("tc_img_2", (img_b,)),
+            ),
+        )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model"
+                ).stream_response(model_input, asyncio.Event())
+            ]
+
+        self.assertEqual(events[-1].type, "done")
+        self.assertEqual(len(requests), 1)
+        sent = requests[0]["messages"]
+        assert isinstance(sent, list)
+        self.assertEqual(
+            [item["role"] for item in sent],
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "tool",
+                "user",
+                "assistant",
+                "tool",
+                "user",
+            ],
+        )
+        self.assertIsInstance(sent[3]["content"], str)
+        self.assertIsInstance(sent[4]["content"], str)
+        self.assertIsInstance(sent[7]["content"], str)
+
+        first_syn = sent[5]["content"]
+        assert isinstance(first_syn, list)
+        self.assertEqual(first_syn[0]["type"], "text")
+        self.assertIn("不可信", first_syn[0]["text"])
+        self.assertIn("a.png", first_syn[0]["text"])
+        self.assertEqual(
+            first_syn[1],
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+            },
+        )
+
+        second_syn = sent[8]["content"]
+        assert isinstance(second_syn, list)
+        self.assertEqual(
+            second_syn[1],
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"},
+            },
+        )

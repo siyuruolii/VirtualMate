@@ -35,6 +35,7 @@ from .context import ToolResultPruningPolicy as ToolResultPruningPolicy
 from .context import WorkspaceFileTracks as WorkspaceFileTracks
 from .context import detect_dominant_language as detect_dominant_language
 from .context import detect_messages_language as detect_messages_language
+from .context import estimate_image_tokens as estimate_image_tokens
 from .context import estimate_message_token_units as estimate_message_token_units
 from .context import estimate_text_tokens as estimate_text_tokens
 from .context import resolve_model_context_window as resolve_model_context_window

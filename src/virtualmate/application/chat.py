@@ -173,6 +173,7 @@ class Chat:
         memory_snapshot_ttl_seconds: float = 300.0,
         clock: Callable[[], float] = monotonic,
         wall_clock: Callable[[], datetime] | None = None,
+        vision_enabled: bool = False,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
@@ -209,6 +210,7 @@ class Chat:
         self._memory_snapshot_ttl_seconds = float(memory_snapshot_ttl_seconds)
         self._clock = clock
         self._wall_clock = wall_clock
+        self._vision_enabled = vision_enabled
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
@@ -683,6 +685,7 @@ class Chat:
                 on_subagent=hub.on_subagent,
                 trace_capture=self.capture,
                 wall_clock=self._wall_now if self._wall_clock is not None else None,
+                vision_enabled=self._vision_enabled,
             )
             turn_tools = assembled.tools
             policy = assembled.policy
