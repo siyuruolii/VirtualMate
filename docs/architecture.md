@@ -2,7 +2,7 @@
 
 Electron 管理窗口和本机 Python 后端的生命周期，React 负责界面。后端负责协调对话、保存业务数据和调用模型。部署与数据流见 [ADR 0001](adr/0001-local-single-user-desktop.md)。
 
-当前桌面应用支持持续角色聊天、统一消息、可中断流式回复、两层上下文治理（历史工具结果水位裁剪与长对话滚动摘要压缩）、可治理长期角色记忆（双级上下文注入、热窗缓存冻结、主动工具/冲刷写入与可控整理）、模型/工具错误弹性治理以及独立本机运行轨迹观测。设计取舍见[设计记录](data-model-redesign.md)、[ADR 0005](adr/0005-messages-entries-and-events.md)、[ADR 0006](adr/0006-continuous-role-chat.md)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md)、[ADR 0010](adr/0010-unified-conversation-entries.md)、[Trace 与 Eval 架构设计](design/trace-eval.md)、[历史工具结果裁剪设计](design/tool-result-pruning.md)、[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)、[记忆治理设计](design/memory-governance.md)、[记忆治理决策](decisions-memory-governance.md)、[System Prompt 分层装配与热窗缓存设计](design/prompt-cache-and-system-prompt.md)、[模型与运行弹性设计](design/resilience.md)与[弹性设计决策](decisions-resilience.md)。
+当前桌面应用支持持续角色聊天、统一消息、可中断流式回复、多模型配置与运行时动态切换（含独立识图模型中转）、两层上下文治理（历史工具结果水位裁剪与长对话滚动摘要压缩）、可治理长期角色记忆（双级上下文注入、热窗缓存冻结、主动工具/冲刷写入与可控整理）、模型/工具错误弹性治理以及独立本机运行轨迹观测。设计取舍见[设计记录](data-model-redesign.md)、[ADR 0005](adr/0005-messages-entries-and-events.md)、[ADR 0006](adr/0006-continuous-role-chat.md)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md)、[ADR 0010](adr/0010-unified-conversation-entries.md)、[模型设置设计决策](decisions-model-settings.md)、[模型设置与运行时动态切换架构设计](design/model-settings.md)、[Trace 与 Eval 架构设计](design/trace-eval.md)、[历史工具结果裁剪设计](design/tool-result-pruning.md)、[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)、[记忆治理设计](design/memory-governance.md)、[记忆治理决策](decisions-memory-governance.md)、[System Prompt 分层装配与热窗缓存设计](design/prompt-cache-and-system-prompt.md)、[模型与运行弹性设计](design/resilience.md)与[弹性设计决策](decisions-resilience.md)。
 
 ## Python 包布局
 
@@ -11,7 +11,7 @@ Electron 管理窗口和本机 Python 后端的生命周期，React 负责界面
 ```text
 src/virtualmate/
 ├── application/
-│   ├── chat.py           # 协调持续角色聊天门面、活动运行锁、纯内存 Tier 1 热窗冻结快照、历史读取、审批裁决、停止/关闭钩子与增量通知
+│   ├── chat.py           # 协调持续角色聊天门面、活动运行锁、纯内存 Tier 1 热窗冻结快照、runtime_resolver 轮次冻结快照、历史读取、审批裁决、停止/关闭钩子与增量通知
 │   ├── _approval.py      # _RunApprovalCoordinator：实现 ApprovalGate 窄协议的同步 Future 注册、等待与停止中断唤醒
 │   ├── _tool_assembly.py # 融合全局设置与工作区优先级投影 RunPermissionPolicy 与规范序内置工具，并在 continue 恢复初始污点
 │   ├── _timeline.py      # 统一会话时间线的活跃窗口投影（含 PersonaUpdatedEntry/MemoryUpdatedEntry 锚定分组）与恢复动作判定
@@ -19,7 +19,7 @@ src/virtualmate/
 │   ├── _observers.py     # 主轨迹观察者与额外运行订阅者的隔离扇出中心
 │   ├── _turn_runner.py   # 单次聊天运行的事件消费（即时转发审批事件）、批原子持久化与轨迹终态收口
 │   ├── memories.py       # RoleMemoryLifecycle：记忆 CRUD、软归档/恢复、可控异步整理调度与零正文轨迹记录
-│   ├── settings.py       # SettingsLifecycle：应用级全局能力开关与信任目录白名单配置的读写编排
+│   ├── settings.py       # SettingsLifecycle：全局能力开关、信任目录白名单、全局模型配置池 CRUD/切换及内存凭据同步编排
 │   └── roles.py          # 角色生命周期编排、运行中编辑/删除保护与头像/托管工作区清理
 ├── agent/
 │   ├── instructions.py   # RoleProfile 五层模块化系统指令装配、<persona_update> 与 <memory_update> 渲染
@@ -35,7 +35,8 @@ src/virtualmate/
 │   ├── loop.py           # 唯一 AgentEvent 生成点（含 ModelRetryEvent），编排模型、工具轮次、双保险循环熔断与轮前/轮间/超限治理（零 trace 依赖）
 │   ├── events.py         # 对应用层发布的 AgentEvent（含 ModelRetryEvent）
 │   ├── provider_events.py # Provider 交给 Agent 的助手流事件（含 12 类 ProviderErrorKind 与 AssistantRetryEvent）
-│   ├── tool.py           # 工具接口、ToolMetadata（含三态 idempotency 幂等性）、max_content_trust、tool_execution_scope / run_subagent_trace_scope 上下文作用域、TransientToolError 与调用结果构造（含 error_type 元数据）
+│   ├── tool.py           # 工具接口、ImageDescriber 窄协议、ToolMetadata（含三态 idempotency 幂等性）、max_content_trust、tool_execution_scope / run_subagent_trace_scope 上下文作用域、TransientToolError 与调用结果构造（含 error_type 元数据）
+│   ├── vision.py         # ModelImageDescriber：通过独立视觉模型为纯文本主对话转译本地图片客观描述（支持 StopSignal，零 Base64 落库）
 │   ├── tool_execution.py # 单次工具调用完整三段顺序生命周期（策略校验 → 顺序人工审批 → 幂等门控 TransientToolError 外层重试、执行、流式/终态脱敏、动态可信度提升与围栏、单调污点更新）
 │   ├── subagent.py       # V1 同步只读子代理（explore）运行时编排：9 枚只读叶工具子集、双向污点（含 local_tainted 与 search_result_urls）、第 6 轮强制收尾、StopSignal 级联与嵌套子轨迹（SubagentRecorded）发射
 │   ├── permission/       # 纯同步零 I/O 权限判定子包（models、path_guard、shell_guard、evaluator 含双区写入与 D11 核心硬底线、explore 纵深暴露门禁、tool_search 自动隐藏与 tool_not_loaded 门控、连续相同签名与连续失败次数熔断阈值）
@@ -52,7 +53,7 @@ src/virtualmate/
 │   └── _redaction.py     # 先脱敏后截断的纯函数（仅受控开启正文捕获时使用）
 ├── adapters/
 │   ├── provider.py       # 供应商无关的模型请求与流式接口
-│   ├── openai_chat.py    # OpenAI 请求、分段 httpx.Timeout、SDK 单层重试收口（max_retries=0）、12 类模型错误分类与 Retry-After 解析、user 层级摘要/Tier 2 召回注入
+│   ├── openai_chat.py    # OpenAI 请求、reasoning_effort 与 test_connection() 探针、分段 httpx.Timeout、SDK 单层重试收口（max_retries=0）、12 类模型错误分类与 Retry-After 解析、user 层级摘要/Tier 2 召回注入
 │   ├── _provider_events.py # 适配器内部的解析事件
 │   └── provider_stream.py # 归并解析事件，执行首字输出前可取消等幅抖动指数退避重试，管理流交接和停止
 ├── roles/                # 角色与纯粹角色卡模型、可选工作区及持久化
@@ -60,12 +61,13 @@ src/virtualmate/
 │   ├── repository.py     # 角色 SQLite CRUD 与 RETURNING 级联删除
 │   ├── workspaces.py     # 角色默认托管工作区目录（<data_dir>/workspaces/<role_id>/）创建与安全清理
 │   └── avatars.py        # 本机头像 Base64 校验、原子写入、删除与孤儿清理
-├── settings/             # 应用全局能力总开关与信任目录白名单配置（GlobalCapabilitySettings / AppSettings）
+├── settings/             # 应用全局能力总开关、信任目录白名单、ModelProfile 模型配置池、mask_api_key 与纯内存 SecretVault（GlobalCapabilitySettings / AppSettings）
 ├── conversations/        # 对话、统一只增 ConversationEntry 判别联合（含 PersonaUpdatedEntry 与 MemoryUpdatedEntry）与双视图/FTS5 检索仓储
 ├── messages/             # 统一消息与内容块
 ├── role_memory/          # 记忆模型（category/keywords/pinned/expires_at/source_entry_id/superseded_by）、准入与整理护栏及仓储（含 _helpers/_search/_writes 内部拆分）
 ├── storage/              # 业务库 virtualmate-v8.sqlite3（SCHEMA_VERSION = 8，含 app_settings 全局配置表与带可选 workspace_dir 的纯人设 roles 表）建表、_fts.py FTS5 索引与触发器、user_version 校验与外键级联
 ├── traces/               # 独立轨迹库 traces.sqlite3（WAL）建表、TraceStore、淘汰与导出 CLI
+├── desktop/              # 桌面 JSON-RPC 协议校验（protocol.py）、DesktopModelRuntimeManager 与模型/对话/记忆服务端入口（__main__.py）
 └── evaluation/           # 统一评估引擎、会话驱动、确定性断言、assets/ 报告静态资源与 suites/{memory,role,tool-loop,context,tools} 评估套件
 ```
 
@@ -93,6 +95,7 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
    - `Chat` 从 `conversation_entries` 的完整时间线（`timeline_for_role`）通过 `_project_runtime_timeline` 投影：提取完整 `full_history` 供 `recovery_for` 恢复判定，定位最新 `CompactionEntry` 及其 `first_kept_message_id` 切片出活跃模型窗口（`active_history`）与初始 `CompactionState`（含 `read_files`/`modified_files`），仅保留落于活跃切片内的 `ToolResultPrunedEntry` 作为 `already_pruned_ids`，将最新压缩点之后的 `PersonaUpdatedEntry` 与 `MemoryUpdatedEntry` 按后续首条活跃 `UserMessage` 稳定锚定投影为过渡分组（`persona_update` / `memory_updates`），并通过比对所有裁剪/压缩/过渡记录与有效 `AssistantMessage.usage` 的 `position` 隔离陈旧 `usage` 锚点（`allow_usage_anchor`）。
    - 界面与 `Chat.history` 始终通过 `entries_for_role`（`kind = 'message'`）读取 100% 原始消息，不在聊天流插入摘要卡片、人设提醒或记忆变更系统提示条。
    - `Chat` 维护纯内存 Tier 1 热窗冻结快照（`_FrozenMemorySnapshot`，默认 5 分钟滑动 TTL）：在连续热聊窗口内命中快照时复用已冻结的 `(core_memories, overflow_memories)`，使 `system` 保持前缀缓存稳定；冷启动首轮、超过空闲 TTL、待锚定人设修改（`roles.update`）、手动物理删除（`memories.delete`，单事务物理擦除同 `memory_id` 的历史 `MemoryUpdatedEntry`（`kind = 'memory_updated'`）原文并追加零正文删除提醒）、手动整理写入（`consolidate` 且 `memories_changed=True`）以及触发 Layer 2 摘要压缩后当轮均立即合拢刷新最新 Tier 1；模型工具自写（`save_memory`/`archive_memory`）与轮前 `note` 惰性过期保持冻结且不追加尾部提醒。
+   - `Chat` 通过可选 `runtime_resolver: Callable[[], ResolvedModelRuntime]`（桌面端由 `DesktopModelRuntimeManager.resolve` 提供）在 `Chat.start` 时将解析后的模型实例、上下文窗口、裁剪/压缩策略、视觉开关与可选 `image_describer` 冻结到 `_PreparedTurn` 中；进行中运行绝不受前端切换模型影响，新配置自下一轮自动生效，而 `Chat.context_stats` 与 `Chat.history` 实时读取最新上下文窗口供底栏 `ContextUsageBar` 即时刷新。当模型配置池为空时自动平滑回退到环境变量配置，在 `--fixture` 测试模式下始终隔离保持 `FixtureModel`。
    - `Chat` 协调[记忆生命周期](../src/virtualmate/application/memories.py)（`RoleMemoryLifecycle`）与同角色单活动运行锁（`register_external_run` / `unregister_external_run` / `register_close_hook`）：在 `Chat.start` 中先惰性清理过期 `note` 并按热窗状态选用或切片 Tier 1 记忆；存在溢出或新增未冻结记忆时调用 `self.memories.recall_overflow(..., limit=5)`（排除 `core_memories` 与活跃窗口 `<memory_update>` 中的 `memory_id`）传入运行链路，并将 `persona_update` 与 `memory_updates` 组装为统一 `inline_notices` 元组，同时保存新用户消息并生成 `user_persistence` 持久化事实；单轮以 `"ok"` 收敛后在 `Chat.drive` 刷新热窗滑动 TTL。
    - [角色生命周期](../src/virtualmate/application/roles.py)负责角色创建、查看、编辑与级联删除编排，活动运行期间（含异步记忆整理）拒绝编辑或删除、写入 `PersonaUpdatedEntry` 并失效内存快照，同时协调托管头像写入清理（删角仅作用于业务库，不删除轨迹库记录）。
 
@@ -103,7 +106,7 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
    - 完成轮前 L1 历史工具结果裁剪后通过 `on_context` 发出 `ContextPrepared`（含 `message_ids`、`memory_ids`、双级记忆计数与 `newly_pruned_tool_result_ids`）；若产生新增裁剪，`Chat` 在模型请求发出前追加持久化 `ToolResultPrunedEntry`（详见 [ADR 0010](adr/0010-unified-conversation-entries.md)），并由 `Chat` 注入基于 `role_memory/` 与 `conversations/`（FTS5）的 `MemoryStore` / `HistoryReader` 适配器，经 `_turn_runner.py` 传入 `on_refresh_memories` 至 `run_turn`（由 `harness.py` 适配为 `ContextGovernor(on_refresh_instructions=...)`）进入 `run_agent_loop`。
 
 3. **Loop 多轮编排、三处治理检查点与弹性熔断（[loop.py](../src/virtualmate/agent/loop.py)）**：
-   - `run_agent_loop`（唯一 `AgentEvent` 生成点，零 `trace` 依赖）在发出 `AgentStartEvent` 后进入最多 8 轮的模型与工具循环。内置工具除工作区文件/命令与 `web_search` / `web_fetch` 联网工具外，还提供 `save_memory`、`archive_memory`、`search_memories`、`search_history`、按需自动隐藏的延迟发现元工具 `tool_search` 以及专职上下文隔离的同步只读子代理工具 `explore`（各自独立文件位于 `agent/tools/`）：当且仅当全局有效域开启了有效工作区只读或联网能力时，应用层与 `permission/evaluator.py` 自动向主对话暴露置于内置域末尾槽位的 `explore`，内部经 `agent/subagent.py` 派生剥离人设与记忆、仅限 9 枚内置只读叶工具与 `approval_gate=None` 的内存隔离循环（最多 6 轮、第 6 轮剥离工具强制收敛、输出 `<= 6000` 字符、支持 `StopSignal` 级联中断），绝不写入主 `conversation_entries`，并单调继承/回传污点（`trusted < workspace < external`、`local_tainted` 隔离及纯联网 `search_result_urls` 白名单、`external` 输出包裹 `<untrusted_content source="explore">`）；`read_file` 在 `VIRTUALMATE_MODEL_VISION=true` 时经纯内存 `ephemeral_images` → `ModelInput.ephemeral_tool_images` 瞬态旁路向多模态适配器提供位图（零 Base64 落库）；记忆工具通过注入的 `MemoryStore` / `HistoryReader` 适配器调用 `role_memory/`、`storage/_fts.py` 与 `conversations/` 完成准入红线（拦截凭据/密钥并避免原样回显）、`ttl_days` 本地日期换算、`source_entry_id` 校验、语义近重去重更新与 `pinned` 保护，以及按 FTS5 召回已被摘要压缩折叠的 `conversation_entries` 原始消息。
+   - `run_agent_loop`（唯一 `AgentEvent` 生成点，零 `trace` 依赖）在发出 `AgentStartEvent` 后进入最多 8 轮的模型与工具循环。内置工具除工作区文件/命令与 `web_search` / `web_fetch` 联网工具外，还提供 `save_memory`、`archive_memory`、`search_memories`、`search_history`、按需自动隐藏的延迟发现元工具 `tool_search` 以及专职上下文隔离的同步只读子代理工具 `explore`（各自独立文件位于 `agent/tools/`）：当且仅当全局有效域开启了有效工作区只读或联网能力时，应用层与 `permission/evaluator.py` 自动向主对话暴露置于内置域末尾槽位的 `explore`，内部经 `agent/subagent.py` 派生剥离人设与记忆、仅限 9 枚内置只读叶工具与 `approval_gate=None` 的内存隔离循环（最多 6 轮、第 6 轮剥离工具强制收敛、输出 `<= 6000` 字符、支持 `StopSignal` 级联中断），绝不写入主 `conversation_entries`，并单调继承/回传污点（`trusted < workspace < external`、`local_tainted` 隔离及纯联网 `search_result_urls` 白名单、`external` 输出包裹 `<untrusted_content source="explore">`）；`read_file` 在主模型启用视觉且未指定独立识图模型时经纯内存 `ephemeral_images` → `ModelInput.ephemeral_tool_images` 瞬态旁路向多模态适配器提供位图（零 Base64 落库）；当主聊天模型为纯文本且用户在 `ModelPicker` 指定了支持视觉的 `vision_model_id` 时，由桌面运行时注入 `ModelImageDescriber`（实现 `ImageDescriber` 窄协议）流式调用独立视觉模型提取客观文字描述返回主对话（同样响应 `StopSignal` 且零 Base64 落库）；记忆工具通过注入的 `MemoryStore` / `HistoryReader` 适配器调用 `role_memory/`、`storage/_fts.py` 与 `conversations/` 完成准入红线（拦截凭据/密钥并避免原样回显）、`ttl_days` 本地日期换算、`source_entry_id` 校验、语义近重去重更新与 `pinned` 保护，以及按 FTS5 召回已被摘要压缩折叠的 `conversation_entries` 原始消息。
    - **模型侧错误分类与首字前重试**：[OpenAIChatModel](../src/virtualmate/adapters/openai_chat.py) 强制 `max_retries=0` 并将异常统一归类为 12 类 `ProviderErrorKind`（区分 `config_error`、`auth_error`、`content_safety`、`not_found`、`bad_request`、`context_overflow`、`rate_limit`、`server_error`、`timeout`、`network_error`、`empty_response` 与 `provider_error`），配置分段 `httpx.Timeout`（`connect<=15s`、`read` 默认 `90s`、`write=30s`、`pool=15s`）；[StreamingProvider](../src/virtualmate/adapters/provider_stream.py) 仅在**首字输出前**对可重试错误执行可受 `stop` 信号立即中断的等幅抖动指数退避重试（尊重钳位至 `30s` 的 `Retry-After`），并经 `AssistantRetryEvent` 由 `loop.py` 转发为 `ModelRetryEvent`，终态按受控 `(error_kind, status_code, retry_attempts)` 生成零正文泄露的中文可操作提示（详见[弹性架构设计](design/resilience.md)与[弹性设计决策](decisions-resilience.md)）。
    - **工具三态幂等重试与双保险循环熔断**：[tool.py](../src/virtualmate/agent/tool.py) 为工具定义三态 `ToolMetadata.idempotency`（`read_only` / `idempotent_write` / `non_idempotent`，默认 `non_idempotent`）与 `TransientToolError(side_effect_state=...)`；[tool_execution.py](../src/virtualmate/agent/tool_execution.py) 严格在 Stage 1 策略与 Stage 2 人工审批之后、Stage 3 执行外层按幂等性及副作用提交状态执行有界可取消退避重试（`read_only` 最多 2 次、`idempotent_write` 仅限 `"not_committed"`、`"non_idempotent"` 或 `"uncertain"` 永不自动重试）。每次工具调用终态后，`loop.py` 均通过 `RunSecurityState.record_tool_outcome` 更新连续失败计数（成功清零、`"interrupted"` 忽略），与既有**连续相同参数签名熔断**（[evaluator.py](../src/virtualmate/agent/permission/evaluator.py)：忽略 `intent`，第 3 次软警告、第 4 次熔断）形成双保险——当连续工具失败达到 `MAX_CONSECUTIVE_TOOL_FAILURES`（`4` 次）且未取消时，同样跳过同批剩余调用（填充 `veto_code="loop_guard"`、`loop_guard_triggered=True`），设置 `wrap_up_only=True` 并在下一轮剥离 `tools=()` 促使模型直接向用户总结说明。
    - `ContextGovernor` 在三处检查点协同治理：
@@ -122,6 +125,12 @@ Pydantic 校验结构与单个对象的不变量（如 `RunTrace.validate_invari
 角色记忆已演进为可控治理架构：支持用户手动增改删/置顶/归档与恢复（`memories.*`）、模型受控工具写入/检索与 `Pre-Compaction Flush` 自动提取，以及用户主动触发的可取消分批整理（`memories.consolidate` / `memories.consolidate_cancel`）。记忆更新、归档与整理均按角色 ID 和记忆 ID 隔离，并由代码级硬护栏兜底（凭据红线拦截、`pinned` 禁单独归档且合并继承、`>50%` 净减少/归档熔断零写入、未点名条原样保留、取消与报错零写入）。
 
 记忆与治理的产品及架构设计见 [ADR 0002](adr/0002-role-owned-memory.md)、[记忆治理设计](design/memory-governance.md)与[记忆治理决策](decisions-memory-governance.md)，运行与业务的分工见 [ADR 0003](adr/0003-agent-runtime-boundary.md)。`agent/tool.py` 定义工具接口和结果构造，`agent/tools/` 放具体工具，`agent/tool_execution.py` 执行单次调用并在执行前应用 `agent/permission/` 的权限判定；轮次由 `agent/loop.py` 编排。轮次上限、工具结果配对及恢复行为见 [ADR 0007](adr/0007-bounded-tool-loop.md)。
+
+## 模型配置、凭据隔离与桌面协议
+
+- **配置与密钥严格隔离**：`virtualmate-v8.sqlite3` 保持 `SCHEMA_VERSION = 8` 不变，非敏感 `ModelProfile` 列表（`extra="forbid"` 禁止 `api_key` 字段）、`active_chat_model_id`、`reasoning_effort` 与 `vision_model_id` 随 `GlobalCapabilitySettings` 存入 `app_settings` 单行 JSON。明文 API Key 绝不进入 SQLite、轨迹库、日志或任何渲染层响应：Electron 主进程通过 `src/desktop/secrets.cjs`（基于系统 `safeStorage`，不可用时回退本地 `plain_base64` 编码并在设置页给出提示）原子加密写入 `<dataDir>/model-secrets.json`，并在启动与变更时通过**仅限主进程内部调用**的 `models.hydrate_secrets` 注入 Python 纯内存 `SecretVault`。
+- **`models.*` IPC 协议**：`src/desktop/main.cjs` 向渲染进程开放 `models.state`、`models.create`、`models.update`、`models.delete`、`models.select` 与 `models.test`（`models.hydrate_secrets` 严禁进入渲染进程 IPC 白名单），返回值仅携带 `has_api_key` 与 `mask_api_key` 脱敏提示 `api_key_hint`（如 `sk-***1234`）。
+- **前端界面分区与底栏切换**：全局设置面板（`src/renderer/settings/SettingsPanel.tsx`）采用左侧二级导航，拆分为「模型」（`ModelSettingsTab.tsx`，支持 6 个供应商预设、显隐/清除密钥、连接测试探针、卡片与删除确认）与「能力与目录」；聊天输入区底栏（`src/renderer/chat/ModelPicker.tsx`）提供 `ModelPicker` 向上浮层，用于实时切换激活聊天模型、思考强度与独立识图模型并同步刷新 `ContextUsageBar`。
 
 ## 独立运行轨迹与隐私边界
 
