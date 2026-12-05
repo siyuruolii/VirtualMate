@@ -25,7 +25,7 @@ class _SearchMemoriesInput(BaseModel):
 
     query: str | None = Field(
         default=None,
-        description="关键词检索词；省略时按 category 浏览列表。",
+        description="关键词检索词（尽量使用 2–4 个与对话或记忆一致语种的核心词）；省略时按 category 浏览列表。",
     )
     category: MemoryCategory | None = Field(
         default=None,
@@ -95,8 +95,8 @@ def search_memories_tool(memory_store: MemoryStore) -> Tool:
         ToolDefinition(
             name=SEARCH_MEMORIES_TOOL,
             description=(
-                "检索当前角色未展开或已归档的记忆；与 search_history 区分，"
-                "本工具查结构化记忆而非聊天原文。"
+                "检索当前角色未展开或已归档的记忆（支持关键词检索或省略 query 按 category 浏览）；"
+                "与 search_history 区分，本工具查结构化记忆而非聊天原文。"
             ),
             parameters=build_tool_parameters(_SearchMemoriesInput),
         ),

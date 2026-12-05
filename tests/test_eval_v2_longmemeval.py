@@ -692,6 +692,164 @@ class TestEvalV2LongMemEval(unittest.TestCase):
                 )
                 self.assertEqual(flaky_model.compaction_calls, 3)
 
+    def test_memory_extract_triggers_overflow_consolidation_with_cooldown(self) -> None:
+        from virtualmate.agent.provider_events import AssistantStartEvent
+        from virtualmate.evaluation.benchmarks.longmemeval import (
+            LongMemEvalRecord,
+            LongMemEvalTurn,
+            synthesize_longmemeval_task,
+        )
+        from virtualmate.role_memory import RoleMemories
+
+        class _OverflowConsolidationModel:
+            def __init__(self) -> None:
+                self.flush_calls = 0
+                self.consolidation_calls = 0
+
+            async def stream_response(
+                self, request: ModelInput, stop: asyncio.Event
+            ) -> AsyncGenerator[AssistantMessageEvent]:
+                del stop
+                yield AssistantStartEvent(
+                    partial=AssistantSnapshot(
+                        model="mock-lme", content=(), finish_reason=None
+                    )
+                )
+                if '"operations"' in request.instructions:
+                    self.flush_calls += 1
+                    idx = self.flush_calls
+                    subjects = (
+                        ("alpaca", "wool", "knitting", "loom", "merino", "felting"),
+                        ("espresso", "arabica", "burr", "crema", "tamping", "roasting"),
+                        ("violin", "sonata", "rosin", "vibrato", "spiccato", "cello"),
+                        (
+                            "nebula",
+                            "telescope",
+                            "quasar",
+                            "pulsar",
+                            "aperture",
+                            "spectroscopy",
+                        ),
+                        ("stoneware", "kiln", "celadon", "porcelain", "glaze", "wheel"),
+                        (
+                            "orchid",
+                            "bromeliad",
+                            "moss",
+                            "terrarium",
+                            "sphagnum",
+                            "canopy",
+                        ),
+                    )
+                    row = subjects[(idx - 1) % len(subjects)]
+                    ops = [
+                        {
+                            "action": "save",
+                            "text": (
+                                f"Chunk-{idx} hobby-{i}: collects vintage {row[i]} specimens "
+                                f"and studies {row[(i + 1) % 6]} techniques weekly"
+                            ),
+                            "category": "preference",
+                            "keywords": [row[i], f"tag_{idx}_{i}"],
+                            "replaces_ids": [],
+                            "pinned": False,
+                            "ttl_days": None,
+                            "expires_at": None,
+                        }
+                        for i in range(6)
+                    ]
+                    text = json.dumps({"operations": ops}, ensure_ascii=False)
+                elif '"merges"' in request.instructions:
+                    self.consolidation_calls += 1
+                    import re
+
+                    from virtualmate.messages import message_text
+
+                    m = re.findall(
+                        r'"id":\s*"(m_[0-9a-f]+)"', message_text(request.messages[0])
+                    )
+                    if len(m) >= 2:
+                        text = json.dumps(
+                            {
+                                "merges": [
+                                    {
+                                        "replaces_ids": [m[0], m[1]],
+                                        "text": "Consolidated fact pair",
+                                        "category": "preference",
+                                        "keywords": ["consolidated"],
+                                        "pinned": False,
+                                    }
+                                ],
+                                "archives": [],
+                            },
+                            ensure_ascii=False,
+                        )
+                    else:
+                        text = '{"merges": [], "archives": []}'
+                else:
+                    text = "### 互动近况与约定\n无\n### 关键事实与用户决策\n已记录。\n### 工作区与工具状态\n无\n### 当前待续事项\n无"
+                yield AssistantDoneEvent(
+                    reason="stop",
+                    message=AssistantSnapshot(
+                        model="mock-lme",
+                        content=(TextContent(text=text),),
+                        finish_reason="stop",
+                    ),
+                )
+
+        def _session_turns(idx: int) -> tuple[LongMemEvalTurn, ...]:
+            return (
+                LongMemEvalTurn(
+                    role="user", content=f"Session {idx} topic " + ("alpha " * 35)
+                ),
+                LongMemEvalTurn(role="assistant", content="Understood."),
+                LongMemEvalTurn(
+                    role="user", content=f"More detail {idx} " + ("beta " * 35)
+                ),
+                LongMemEvalTurn(role="assistant", content="Noted."),
+            )
+
+        record = LongMemEvalRecord(
+            question_id="lme_consolidation_test",
+            question_type="knowledge-update",
+            question="What changed?",
+            answer="Consolidated",
+            question_date="2023/05/30 (Tue) 10:00",
+            haystack_session_ids=tuple(f"s{i}" for i in range(1, 8)),
+            haystack_dates=tuple(f"2023/05/0{i} (Mon) 09:00" for i in range(1, 8)),
+            haystack_sessions=tuple(_session_turns(i) for i in range(1, 8)),
+        )
+        task = synthesize_longmemeval_task(record)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset_dir = root / "ds"
+            dataset_dir.mkdir()
+            (dataset_dir / "longmemeval_s_cleaned.json").write_text(
+                json.dumps([record.model_dump()]), encoding="utf-8"
+            )
+            fake_model = _OverflowConsolidationModel()
+            adapter = LongMemEvalAdapter(
+                extraction_model=fake_model,
+                chunk_trigger_tokens=50,
+            )
+            snap = adapter.prepare_snapshot(
+                task,
+                1,
+                output=root / "prep",
+                ingest_strategy="memory_extract",
+                dataset_dir=dataset_dir,
+            )
+            assert snap.business_db_path is not None
+            self.assertGreaterEqual(fake_model.flush_calls, 6)
+            self.assertGreaterEqual(fake_model.consolidation_calls, 1)
+            self.assertLessEqual(fake_model.consolidation_calls, 3)
+            with closing(connect(Path(snap.business_db_path))) as conn:
+                role = Roles(conn).list()[0]
+                memories_repo = RoleMemories(conn)
+                archived = memories_repo.list_for_role(role.id, status="archived")
+                self.assertGreaterEqual(len(archived), 2)
+                maint = memories_repo.maintenance_state(role.id)
+                self.assertEqual(maint.writes_since_consolidation, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

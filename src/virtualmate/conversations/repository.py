@@ -1,7 +1,9 @@
 """持久化每个角色的单一对话与统一只增会话记录流，提供用户历史和完整时间线双视图。"""
 
 import json
+import re
 import sqlite3
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TypeGuard
@@ -150,12 +152,152 @@ def _message_search_text(message: Message) -> str:
     return ""
 
 
+_EN_EXCERPT_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "but",
+        "by",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "no",
+        "not",
+        "of",
+        "on",
+        "or",
+        "our",
+        "so",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "who",
+        "why",
+        "with",
+        "you",
+        "your",
+    }
+)
+_ZH_EXCERPT_STOPWORDS = frozenset("的了呢吗吧啊呀这那我你他她是在有和与")
+
+
 def _truncate_excerpt(text: str, *, max_chars: int = 400) -> str:
     """将单条历史消息摘录截断至指定字符上限。"""
     cleaned = text.strip()
     if len(cleaned) <= max_chars:
         return cleaned
     return f"{cleaned[: max_chars - 3]}..."
+
+
+def _extract_excerpt_terms(query: str) -> tuple[str, ...]:
+    """从查询串中提取用于定位命中窗口的实词片段，过滤高频停用词。"""
+    normalized = unicodedata.normalize("NFKC", query).strip()
+    raw_tokens = re.findall(
+        r"[A-Za-z0-9_@.-]+|[\u3400-\u9fff\uf900-\ufaff]+", normalized
+    )
+    meaningful: list[str] = []
+    seen: set[str] = set()
+    for token in raw_tokens:
+        if token.isascii():
+            cleaned = token.strip("._-")
+            if len(cleaned) < 2 or cleaned.lower() in _EN_EXCERPT_STOPWORDS:
+                continue
+            candidates: tuple[str, ...] = (cleaned,)
+        else:
+            candidates = tuple(
+                part
+                for part in re.split(
+                    f"[{re.escape(''.join(_ZH_EXCERPT_STOPWORDS))}]+", token
+                )
+                if len(part) >= 2 or (len(part) == 1 and len(raw_tokens) == 1)
+            )
+        for item in candidates:
+            key = item.casefold()
+            if key not in seen:
+                seen.add(key)
+                meaningful.append(item)
+    if meaningful:
+        return tuple(meaningful)
+    fallback: list[str] = []
+    for token in raw_tokens:
+        key = token.casefold()
+        if key not in seen:
+            seen.add(key)
+            fallback.append(token)
+    return tuple(fallback)
+
+
+def _centered_excerpt(text: str, terms: Sequence[str], *, max_chars: int = 600) -> str:
+    """围绕查询词出现簇居中截取不超过 max_chars 的命中消息摘录。"""
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars or not terms:
+        return _truncate_excerpt(cleaned, max_chars=max_chars)
+
+    hits: list[tuple[int, int, str]] = []
+    for term in terms:
+        for match in re.finditer(re.escape(term), cleaned, re.IGNORECASE):
+            hits.append((match.start(), match.end(), term.casefold()))
+    if not hits:
+        return _truncate_excerpt(cleaned, max_chars=max_chars)
+
+    hits.sort(key=lambda item: (item[0], item[1]))
+    usable = max(32, max_chars - 6)
+    best_center = (hits[0][0] + hits[0][1]) // 2
+    best_score = (-1, -1, 0)
+    for start, end, _ in hits:
+        center = (start + end) // 2
+        w_start = max(0, center - usable // 2)
+        w_end = min(len(cleaned), w_start + usable)
+        w_start = max(0, w_end - usable)
+        distinct: set[str] = set()
+        total = 0
+        for h_start, h_end, h_key in hits:
+            if h_end > w_start and h_start < w_end:
+                distinct.add(h_key)
+                total += 1
+        score = (len(distinct), total, -start)
+        if score > best_score:
+            best_score = score
+            best_center = center
+
+    win_start = max(0, best_center - max_chars // 2)
+    win_end = min(len(cleaned), win_start + max_chars)
+    win_start = max(0, win_end - max_chars)
+
+    if win_start == 0:
+        return f"{cleaned[: max_chars - 3]}..."
+    if win_end >= len(cleaned):
+        start_idx = max(0, len(cleaned) - (max_chars - 3))
+        return f"...{cleaned[start_idx:]}"
+    body_budget = max(1, max_chars - 6)
+    body_start = max(0, best_center - body_budget // 2)
+    body_end = min(len(cleaned), body_start + body_budget)
+    body_start = max(0, body_end - body_budget)
+    return f"...{cleaned[body_start:body_end]}..."
 
 
 def _extract_preview_text(message: Message) -> str | None:
@@ -448,8 +590,9 @@ class Conversations:
         *,
         limit: int = 5,
         context_window: int = 1,
+        before_position: int | None = None,
     ) -> list[HistorySearchHit]:
-        """基于 FTS5 检索角色完整历史对话（含已压缩前缀），合并邻近上下文窗口并截断单条摘录。"""
+        """基于 FTS5 检索角色完整历史对话（含已压缩前缀），按 BM25 块排序并居中摘录命中消息。"""
         if limit <= 0 or not query.strip():
             return []
         conv_row = self.connection.execute(
@@ -463,35 +606,55 @@ class Conversations:
         if strict_q is None:
             return []
 
-        match_sql = """
+        pos_filter_sql = " AND ce.position < ?" if before_position is not None else ""
+        match_sql = f"""
             SELECT ce.position
             FROM conversation_entries AS ce
             JOIN conversation_entries_fts ON conversation_entries_fts.rowid = ce.seq
             WHERE ce.conversation_id = ?
               AND ce.kind = 'message'
               AND ce.search_text != ''
+              {pos_filter_sql}
               AND conversation_entries_fts MATCH ?
             ORDER BY bm25(conversation_entries_fts), ce.position DESC
             LIMIT ?
         """
-        matched_rows = self.connection.execute(
-            match_sql, (conversation_id, strict_q, limit)
-        ).fetchall()
+        strict_params: tuple[object, ...] = (
+            (conversation_id, before_position, strict_q, limit)
+            if before_position is not None
+            else (conversation_id, strict_q, limit)
+        )
+        matched_rows = self.connection.execute(match_sql, strict_params).fetchall()
         if not matched_rows and relaxed_q is not None:
-            matched_rows = self.connection.execute(
-                match_sql, (conversation_id, relaxed_q, limit)
-            ).fetchall()
+            relaxed_params: tuple[object, ...] = (
+                (conversation_id, before_position, relaxed_q, limit)
+                if before_position is not None
+                else (conversation_id, relaxed_q, limit)
+            )
+            matched_rows = self.connection.execute(match_sql, relaxed_params).fetchall()
         if not matched_rows:
             return []
 
-        matched_positions = {int(row["position"]) for row in matched_rows}
-        dialogue_rows = self.connection.execute(
-            """SELECT entry_id, position, created_at, payload
-               FROM conversation_entries
-               WHERE conversation_id = ? AND kind = 'message'
-               ORDER BY position ASC""",
-            (conversation_id,),
-        ).fetchall()
+        matched_order = [int(row["position"]) for row in matched_rows]
+        rank_by_pos = {pos: idx for idx, pos in enumerate(matched_order)}
+        matched_positions = set(matched_order)
+
+        if before_position is not None:
+            dialogue_rows = self.connection.execute(
+                """SELECT entry_id, position, created_at, payload
+                   FROM conversation_entries
+                   WHERE conversation_id = ? AND kind = 'message' AND position < ?
+                   ORDER BY position ASC""",
+                (conversation_id, before_position),
+            ).fetchall()
+        else:
+            dialogue_rows = self.connection.execute(
+                """SELECT entry_id, position, created_at, payload
+                   FROM conversation_entries
+                   WHERE conversation_id = ? AND kind = 'message'
+                   ORDER BY position ASC""",
+                (conversation_id,),
+            ).fetchall()
 
         dialogue_items: list[
             tuple[str, int, str, UserMessage | AssistantMessage, str]
@@ -509,24 +672,48 @@ class Conversations:
             )
 
         window = max(0, context_window)
-        included_indices: set[int] = set()
+        raw_intervals: list[tuple[int, int, int]] = []
         for index, (_, pos, _, _, _) in enumerate(dialogue_items):
             if pos in matched_positions:
                 start = max(0, index - window)
                 end = min(len(dialogue_items), index + window + 1)
-                included_indices.update(range(start, end))
+                raw_intervals.append((start, end, rank_by_pos[pos]))
 
-        return [
-            HistorySearchHit(
-                entry_id=dialogue_items[index][0],
-                position=dialogue_items[index][1],
-                created_at=dialogue_items[index][2],
-                role=dialogue_items[index][3].role,
-                excerpt=_truncate_excerpt(dialogue_items[index][4]),
-                matched=dialogue_items[index][1] in matched_positions,
-            )
-            for index in sorted(included_indices)
-        ]
+        if not raw_intervals:
+            return []
+
+        raw_intervals.sort(key=lambda item: (item[0], item[1]))
+        merged_blocks: list[list[int]] = []
+        for start, end, rank in raw_intervals:
+            if merged_blocks and start <= merged_blocks[-1][1]:
+                merged_blocks[-1][1] = max(merged_blocks[-1][1], end)
+                merged_blocks[-1][2] = min(merged_blocks[-1][2], rank)
+            else:
+                merged_blocks.append([start, end, rank])
+
+        merged_blocks.sort(key=lambda block: (block[2], -block[1]))
+        excerpt_terms = _extract_excerpt_terms(query)
+        results: list[HistorySearchHit] = []
+        for start, end, _ in merged_blocks:
+            for index in range(start, end):
+                entry_id, pos, created_at, message, text = dialogue_items[index]
+                is_matched = pos in matched_positions
+                excerpt = (
+                    _centered_excerpt(text, excerpt_terms, max_chars=600)
+                    if is_matched
+                    else _truncate_excerpt(text, max_chars=400)
+                )
+                results.append(
+                    HistorySearchHit(
+                        entry_id=entry_id,
+                        position=pos,
+                        created_at=created_at,
+                        role=message.role,
+                        excerpt=excerpt,
+                        matched=is_matched,
+                    )
+                )
+        return results
 
     def append_tool_result_pruned(
         self, conversation_id: str, target_message_ids: Sequence[str]

@@ -347,10 +347,17 @@ class _OverflowConsolidationAdapter(ConsolidationMemoryStore):
 class _RoleHistoryReaderAdapter(HistoryReader):
     """按当前角色隔离的历史对话 FTS5 只读检索适配器。"""
 
-    def __init__(self, conversations: Conversations, role_id: str) -> None:
-        """绑定会话仓储与目标角色标识。"""
+    def __init__(
+        self,
+        conversations: Conversations,
+        role_id: str,
+        *,
+        before_position: int | None = None,
+    ) -> None:
+        """绑定会话仓储、目标角色标识与可选的当前轮次位置上界。"""
         self._conversations = conversations
         self._role_id = role_id
+        self._before_position = before_position
 
     def search_history(
         self,
@@ -359,13 +366,14 @@ class _RoleHistoryReaderAdapter(HistoryReader):
         limit: int = 5,
         context_window: int = 1,
     ) -> tuple[HistorySearchItem, ...]:
-        """检索当前角色完整历史消息及邻近上下文片段。"""
+        """检索当前角色完整历史消息及邻近上下文片段，排除当前轮次自身消息。"""
         with _translate_sqlite_errors():
             hits = self._conversations.search_history_for_role(
                 self._role_id,
                 query,
                 limit=limit,
                 context_window=context_window,
+                before_position=self._before_position,
             )
         return tuple(
             HistorySearchItem(

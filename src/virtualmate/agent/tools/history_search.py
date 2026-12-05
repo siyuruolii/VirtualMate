@@ -26,7 +26,7 @@ class _SearchHistoryInput(BaseModel):
 
     query: str = Field(
         min_length=1,
-        description="要回溯的历史对话关键词或短语。",
+        description="要回溯的历史对话关键词或短语（建议 2–4 个核心实词，尽量与原对话语种一致）。",
     )
     limit: int = Field(
         default=5,
@@ -115,7 +115,7 @@ def search_history_tool(history_reader: HistoryReader) -> Tool:
             name=SEARCH_HISTORY_TOOL,
             description=(
                 "只读检索当前角色的历史聊天原文（含已压缩早期对话），用于回溯具体讨论细节；"
-                "单次最多返回 2500 字符。"
+                "建议使用 2–4 个匹配原对话语种的核心实词检索（未命中时可换词重试），单次最多返回 2500 字符。"
             ),
             parameters=build_tool_parameters(_SearchHistoryInput),
         ),

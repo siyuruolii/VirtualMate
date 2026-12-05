@@ -33,7 +33,10 @@ class _SaveMemoryInput(BaseModel):
     text: str = Field(
         min_length=1,
         max_length=500,
-        description="简洁陈述的记忆正文（1–500 字），勿含密钥或密码。",
+        description=(
+            "简洁陈述的记忆正文（1–500 字），尊重用户所用语种与核心实体原文，"
+            "相对时间需结合当前日期写为具体日期，勿含密钥或密码。"
+        ),
     )
     category: MemoryCategory = Field(
         description=(
@@ -44,11 +47,11 @@ class _SaveMemoryInput(BaseModel):
     keywords: list[str] = Field(
         default_factory=list,
         max_length=8,
-        description="2–5 个检索关键词或上位场景词（最多 8 个），便于后续召回。",
+        description="2–8 个检索关键词或上位场景词（保留原文核心词），便于后续召回。",
     )
     replaces_ids: list[str] = Field(
         default_factory=list,
-        description="要取代或合并的旧记忆 ID 列表；更新旧记忆时填入，旧条目会自动归档。",
+        description="要取代或合并的旧记忆 ID 列表；涉及状态、数量增减或计划演进时填入并写出最新汇总状态，旧条目会自动归档。",
     )
     pinned: bool = Field(
         default=False,

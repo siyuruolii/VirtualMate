@@ -36,9 +36,11 @@ from virtualmate.agent import (
     TraceObserver,
     TraceSink,
     default_permission_policy,
+    detect_dominant_language,
     estimate_message_token_units,
     estimate_text_tokens,
     extract_user_urls,
+    format_language_hint_section,
     format_memory_update_section,
     format_persona_update_section,
     memory_tools,
@@ -606,6 +608,18 @@ class Chat:
                     InlineUserNotice(target_message_id=target_id, content=notice_text)
                 )
 
+        latest_user_for_lang = text if text is not None else _latest_user_text(history)
+        if fallback_target_id is not None and latest_user_for_lang:
+            lang_hint = format_language_hint_section(
+                detect_dominant_language(latest_user_for_lang)
+            )
+            if lang_hint is not None:
+                inline_notices_list.append(
+                    InlineUserNotice(
+                        target_message_id=fallback_target_id, content=lang_hint
+                    )
+                )
+
         entry_ids_by_message_id: dict[str, str] = {
             entry.message.message_id: entry.entry_id
             for entry in timeline
@@ -625,6 +639,17 @@ class Chat:
                     default_source_entry_id = entry.entry_id
                     break
 
+        current_turn_position: int | None = (
+            user_entry.position if user_entry is not None else None
+        )
+        if current_turn_position is None:
+            for entry in reversed(timeline):
+                if isinstance(entry, MessageEntry) and isinstance(
+                    entry.message, UserMessage
+                ):
+                    current_turn_position = entry.position
+                    break
+
         today_local = self._today_local()
         memory_store = _RoleMemoryStoreAdapter(
             self.memories,
@@ -634,7 +659,11 @@ class Chat:
             now_iso=self._wall_now_iso if self._wall_clock is not None else None,
             on_mutated=lambda: self.emit_memory_update(role_id, memories_changed=True),
         )
-        history_reader = _RoleHistoryReaderAdapter(self.conversations, role_id)
+        history_reader = _RoleHistoryReaderAdapter(
+            self.conversations,
+            role_id,
+            before_position=current_turn_position,
+        )
         latest_user_prompt = text if text is not None else _latest_user_text(history)
         if self.settings is not None:
             assembled = assemble_turn_tools(

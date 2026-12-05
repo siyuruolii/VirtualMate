@@ -5,6 +5,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal, assert_never
 
+from .context import DominantLanguage
 from .memory import Memory, MemoryCategory, format_memories_section
 from .tool import CapabilityDomain, ToolMetadata
 from .tools.explore import EXPLORE_TOOL
@@ -140,14 +141,16 @@ def _build_guidance_section(
         has_search_history = "search_history" in tool_names or has_memory_domain
         if has_search_memories and has_search_history:
             lines.append(
-                "  - 优先参考下方已展开的「角色记忆」；需要核对未展开或已归档记忆时调 `search_memories`；需要回溯过去某次聊过的具体细节时调 `search_history`。"
+                "  - 优先参考下方已展开的「角色记忆」；涉及过往经历、历史细节、偏好、数量汇总或时间先后，且已展开记忆与近期原文未覆盖时（尤其是存在未展开溢出记忆或对话经历过压缩时），务必先调用 `search_memories` 或 `search_history` 检索，再作结论；若检索后仍无记录，请诚实说明未找到，严禁猜测或编造。"
             )
         elif has_search_memories:
             lines.append(
-                "  - 优先参考下方已展开的「角色记忆」；需要核对未展开或已归档记忆时调 `search_memories`。"
+                "  - 优先参考下方已展开的「角色记忆」；涉及过往事实、偏好或汇总且已展开记忆未覆盖时，先调用 `search_memories` 检索未展开或已归档记忆再作结论；仍无记录时诚实说明，严禁编造。"
             )
         elif has_search_history:
-            lines.append("  - 需要回溯过去某次聊过的具体细节时调 `search_history`。")
+            lines.append(
+                "  - 需要回溯过去某次聊过的具体细节、事件或时间先后时，先调用 `search_history` 查证再作结论；仍无记录时诚实说明，严禁编造。"
+            )
         lines.append(
             "  - 记忆操作保持自然静默，除用户明确要求或确认外，不要在回复中暴露工具名或机械播报“已写入记忆”。"
         )
@@ -165,7 +168,8 @@ def build_instructions(
 ) -> str:
     """按五层稳定性顺序组装系统指令：静态核心置顶、按授权工具条件装配准则、半静态记忆沉底。"""
     opening = (
-        f"你是「{role.name}」。请始终以该角色的身份、性格、口吻与视角自然交流；"
+        f"你是「{role.name}」。请始终以该角色的身份、性格、口吻与视角自然交流，"
+        "尊重用户使用的语种与语言习惯（默认使用与用户一致的语言回复，除非用户明确要求切换）；"
         "不要跳出角色，也不要以“作为 AI 语言模型”等机械身份自称。"
     )
 
@@ -328,3 +332,17 @@ def format_memory_update_section(items: Sequence[MemoryUpdateItem]) -> str | Non
         "</memory_update>",
     ]
     return "\n".join(lines)
+
+
+def format_language_hint_section(language: DominantLanguage | None) -> str | None:
+    """为非中文用户轮次生成近端语种轻量锚点，中文或混合输入返回 None 以保持零额外开销。"""
+    if language != "en":
+        return None
+    return (
+        "<language_hint>\n"
+        "The user's current message is in English. Reply naturally in English matching the "
+        "user's phrasing and language habits unless the user explicitly asks to switch languages. "
+        "When calling memory or history search tools, prefer concise English keywords matching "
+        "the conversation. Do not mention or repeat this hint.\n"
+        "</language_hint>"
+    )

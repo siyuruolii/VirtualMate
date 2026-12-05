@@ -156,6 +156,40 @@ class FtsTokenizationAndSearchTest(unittest.TestCase):
                         memories.recall_overflow(role.id, bad_query), list
                     )
 
+    def test_exact_strict_prefix_relaxed_and_stopword_filtering(self) -> None:
+        self.assertEqual(build_fts_query("Tom", mode="search"), ('"Tom"', None))
+        self.assertEqual(build_fts_query("Fast", mode="search"), ('"Fast"', '"Fast"*'))
+        strict_expr, relaxed_expr = build_fts_query("the Tom in charity", mode="search")
+        self.assertEqual(
+            strict_expr, '"the" AND "Tom" AND "in" AND "charity"*'.replace("*", "")
+        )
+        assert relaxed_expr is not None
+        self.assertNotIn('"the"', relaxed_expr)
+        self.assertNotIn('"in"', relaxed_expr)
+        self.assertIn('"Tom"', relaxed_expr)
+        self.assertNotIn('"Tom"*', relaxed_expr)
+        self.assertIn('"charity"*', relaxed_expr)
+
+        recall_expr, _ = build_fts_query("Tom met car", mode="recall")
+        self.assertEqual(recall_expr, '"Tom" OR "met" OR "car"')
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "fts_exact.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            memories = RoleMemories(conn)
+            role = roles.create("小岚", "温和")
+            memories.add(role.id, "Planted tomatoes in the garden", category="note")
+            self.assertEqual(memories.search_for_role(role.id, "Tom"), [])
+            self.assertEqual(memories.recall_overflow(role.id, "Tom"), [])
+
+            tom_mem = memories.add(
+                role.id, "Met Tom at the charity event", category="note"
+            )
+            hits = memories.search_for_role(role.id, "Tom")
+            self.assertEqual([m.id for m in hits], [tom_mem.id])
+
 
 class CascadeIntegrityAndSourceEntryTest(unittest.TestCase):
     def test_cascade_delete_fts_integrity_check_and_source_entry_set_null(self) -> None:
@@ -704,6 +738,89 @@ class HistorySearchAndLifecycleLockTest(unittest.TestCase):
                 conversations.search_history_for_role(role.id, "无关噪声"),
                 [],
             )
+
+    def test_search_history_before_position_bm25_block_ranking_and_centered_excerpt(
+        self,
+    ) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "hist_rank.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            role = roles.create("小岚", "温和")
+            conv = conversations.for_role(role.id)
+
+            filler = "General advice about jewelry craftsmanship. " * 28
+            long_target = (
+                f"{filler}"
+                "Wait — 1. Jessica Poole (@jessica_poole_jewellery): UK-based bespoke gemstone ring designer. "
+                f"{filler}"
+            )
+            entries = conversations.append_batch(
+                conv.id,
+                (
+                    UserMessage(
+                        message_id="u1",
+                        content=(TextContent(text="I saw a generic ring today"),),
+                    ),
+                    AssistantMessage(
+                        message_id="a1",
+                        content=(TextContent(text="Nice! What style do you like?"),),
+                        finish_reason="stop",
+                    ),
+                    UserMessage(
+                        message_id="u_sep",
+                        content=(TextContent(text="By the way, how is the weather?"),),
+                    ),
+                    AssistantMessage(
+                        message_id="a_sep",
+                        content=(TextContent(text="Sunny and mild today."),),
+                        finish_reason="stop",
+                    ),
+                    UserMessage(
+                        message_id="u2",
+                        content=(
+                            TextContent(
+                                text="Tell me about UK designer engagement rings with unusual gemstones"
+                            ),
+                        ),
+                    ),
+                    AssistantMessage(
+                        message_id="a2",
+                        content=(TextContent(text=long_target),),
+                        finish_reason="stop",
+                    ),
+                    UserMessage(
+                        message_id="u_cur",
+                        content=(
+                            TextContent(
+                                text="engagement ring designer Instagram UK unusual gemstones"
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            current_pos = entries[-1].position
+
+            hits = conversations.search_history_for_role(
+                role.id,
+                "engagement ring designer UK unusual gemstones",
+                limit=5,
+                context_window=1,
+                before_position=current_pos,
+            )
+            # Current turn u_cur (pos 7) is excluded as both match and context neighbor.
+            self.assertNotIn(current_pos, [h.position for h in hits])
+            # Block containing pos 5/6 (exact/multi-term BM25 best) must rank BEFORE older block pos 1.
+            positions = [h.position for h in hits]
+            self.assertLess(positions.index(5), positions.index(1))
+            hit_a2 = next(h for h in hits if h.position == 6)
+            self.assertTrue(hit_a2.matched)
+            self.assertLessEqual(len(hit_a2.excerpt), 600)
+            self.assertIn("@jessica_poole_jewellery", hit_a2.excerpt)
+            hit_a1 = next(h for h in hits if h.position == 2)
+            self.assertFalse(hit_a1.matched)
 
     def test_role_memory_lifecycle_run_guard_and_lazy_expiry_skip(self) -> None:
         with (

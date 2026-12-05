@@ -21,7 +21,9 @@ from virtualmate.adapters.provider import InlineUserNotice, ModelInput, ToolDefi
 from virtualmate.adapters.provider_stream import StreamingProvider
 from virtualmate.agent import (
     COMPACTION_INITIAL_SYSTEM_PROMPT,
+    COMPACTION_INITIAL_SYSTEM_PROMPT_EN,
     COMPACTION_UPDATE_SYSTEM_PROMPT,
+    COMPACTION_UPDATE_SYSTEM_PROMPT_EN,
     AgentEndEvent,
     AgentEvent,
     CompactionAttempt,
@@ -35,6 +37,8 @@ from virtualmate.agent import (
     ToolMetadata,
     ToolResultPruningPolicy,
     TurnEndEvent,
+    detect_dominant_language,
+    detect_messages_language,
     run_observed_turn,
     run_turn,
 )
@@ -126,6 +130,70 @@ class CompactionPromptsAndGovernorTest(unittest.TestCase):
         self.assertIn("<new_messages>", COMPACTION_UPDATE_SYSTEM_PROMPT)
         self.assertIn("第三人称", COMPACTION_INITIAL_SYSTEM_PROMPT)
         self.assertIn("严禁", COMPACTION_INITIAL_SYSTEM_PROMPT)
+
+    def test_language_detector_handles_en_zh_mixed_and_ignores_tool_logs(
+        self,
+    ) -> None:
+        self.assertEqual(
+            detect_dominant_language(
+                "How many pre-1920 American coins do I have in my collection?"
+            ),
+            "en",
+        )
+        self.assertEqual(
+            detect_dominant_language("我昨天在客厅买了新地毯"),
+            "zh",
+        )
+        # Mixed Chinese sentence with English proper nouns stays "zh"
+        self.assertEqual(
+            detect_dominant_language("我在学习 FastAPI 和 Python，周末看看 Netflix。"),
+            "zh",
+        )
+        # Short / ambiguous / synthetic padding / encoded blobs / non-zh-en scripts return None
+        self.assertIsNone(detect_dominant_language("OK"))
+        self.assertIsNone(detect_dominant_language("A" * 600))
+        self.assertEqual(
+            detect_dominant_language("请帮我看看这个令牌 " + ("AbCdEfGh" * 10)),
+            "zh",
+        )
+        self.assertIsNone(detect_dominant_language("こんにちは、元気ですか"))
+        self.assertIsNone(detect_dominant_language("안녕하세요 반갑습니다"))
+
+        # Chinese user turn + huge English ToolResultMessage must STILL detect "zh"
+        zh_with_en_tool: tuple[Message, ...] = (
+            _user("u1", "帮我看看这个报错日志是什么原因？"),
+            AssistantMessage(
+                message_id="a-call",
+                content=(
+                    ToolCallContent(
+                        tool_call_id="tc1", name="read", arguments={"path": "app.log"}
+                    ),
+                ),
+                finish_reason="tool_calls",
+            ),
+            ToolResultMessage(
+                message_id="t1",
+                tool_call_id="tc1",
+                name="read",
+                content=(
+                    TextContent(
+                        text=(
+                            "ERROR Traceback in module service worker connection reset by peer "
+                            * 20
+                        )
+                    ),
+                ),
+                is_error=False,
+            ),
+            _assistant("a1", "这是连接重置异常，建议先检查服务端口监听状态。"),
+        )
+        self.assertEqual(detect_messages_language(zh_with_en_tool), "zh")
+
+        en_turns: tuple[Message, ...] = (
+            _user("u1", "I went to Hawaii with my family last April for a week."),
+            _assistant("a1", "That sounds wonderful! Which island did you visit?"),
+        )
+        self.assertEqual(detect_messages_language(en_turns), "en")
 
     def test_prepare_initial_context_wraps_summary_and_tracks_pruned_state(
         self,
@@ -1141,6 +1209,111 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.output_tokens, 4096)
         self.assertEqual(result.cached_tokens, 128)
         self.assertEqual(result.resolved_model, "synthetic-model")
+
+    async def test_compaction_selects_english_prompts_for_english_turns_and_ignores_english_tool_logs(
+        self,
+    ) -> None:
+        from virtualmate.agent.compaction.summarizer import generate_compaction_summary
+        from virtualmate.agent.context import WorkspaceFileTracks
+
+        recorded: list[ModelInput] = []
+
+        class RecordingSummaryModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                recorded.append(request)
+                yield ProviderResponseStartEvent(model="fixture-model")
+                yield ProviderTextDeltaEvent(
+                    delta="### Key Facts & User Decisions\n- Concise fact."
+                )
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop",
+                    message=AssistantSnapshot(
+                        usage=Usage(input_tokens=300, output_tokens=20)
+                    ),
+                )
+
+        policy = CompactionPolicy(
+            trigger_tokens=10,
+            keep_recent_tokens=5,
+            min_keep_complete_turns=1,
+            min_prefix_tokens=1,
+            min_gain_ratio=0.0,
+        )
+        en_prefix: tuple[Message, ...] = (
+            _user(
+                "u1",
+                "Last April I traveled to Hawaii with my family for a week and explored Maui. "
+                * 4,
+            ),
+            _assistant(
+                "a1",
+                "That sounds unforgettable! Which beaches or hikes stood out the most? "
+                * 4,
+            ),
+        )
+
+        model = RecordingSummaryModel()
+        res_init = await generate_compaction_summary(
+            prefix=en_prefix,
+            previous_summary=None,
+            previous_summary_token_units=0,
+            prefix_tokens=300,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_init.rejected_reason)
+        self.assertEqual(recorded[0].instructions, COMPACTION_INITIAL_SYSTEM_PROMPT_EN)
+
+        res_update = await generate_compaction_summary(
+            prefix=en_prefix,
+            previous_summary="### Key Facts & User Decisions\n- Prior baseline.",
+            previous_summary_token_units=20,
+            prefix_tokens=300,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_update.rejected_reason)
+        self.assertEqual(recorded[1].instructions, COMPACTION_UPDATE_SYSTEM_PROMPT_EN)
+
+        zh_with_en_tool: tuple[Message, ...] = (
+            _user("u1", "请帮我分析一下这份英文服务端异常堆栈日志"),
+            ToolResultMessage(
+                message_id="t1",
+                tool_call_id="c1",
+                name="read",
+                content=(
+                    TextContent(
+                        text=(
+                            "Traceback OperationalError database connection timeout in pool "
+                            * 15
+                        )
+                    ),
+                ),
+                is_error=True,
+            ),
+            _assistant("a1", "看起来是数据库连接池等待超时。"),
+        )
+        res_zh = await generate_compaction_summary(
+            prefix=zh_with_en_tool,
+            previous_summary=None,
+            previous_summary_token_units=0,
+            prefix_tokens=500,
+            tracks=WorkspaceFileTracks(),
+            policy=policy,
+            trigger="watermark",
+            model=model,
+            stop=asyncio.Event(),
+        )
+        self.assertIsNone(res_zh.rejected_reason)
+        self.assertEqual(recorded[2].instructions, COMPACTION_INITIAL_SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":

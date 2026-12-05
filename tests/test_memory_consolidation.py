@@ -517,3 +517,35 @@ class RoleMemoryLifecycleConsolidationTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(lifecycle.has_active_run(role.id))
             self.assertEqual(len(outcomes), 1)
             self.assertEqual(outcomes[0].status, "cancelled")
+
+    async def test_english_batch_selects_english_consolidation_prompt(self) -> None:
+        items = [
+            ConsolidationMemoryItem(
+                id="m_1",
+                category="preference",
+                text="Collects 37 pre-1920 American coins in albums.",
+                keywords=("coins", "collection"),
+            ),
+            ConsolidationMemoryItem(
+                id="m_2",
+                category="note",
+                text="Added a 1915-S Barber quarter to the American coin collection.",
+                keywords=("coins", "quarter"),
+            ),
+        ]
+        store = _InMemoryConsolidationStore(items)
+        model = _ScriptedConsolidationModel(['{"merges": [], "archives": []}'])
+        outcome = await run_memory_consolidation(
+            model,
+            asyncio.Event(),
+            store=store,
+            today_local="2023-05-31",
+        )
+        self.assertEqual(outcome.status, "ok")
+        self.assertEqual(len(model.requests), 1)
+        req = model.requests[0]
+        self.assertIn("Output language MUST be English", req.instructions)
+        self.assertIn("Current local date: 2023-05-31", req.instructions)
+        self.assertIn(
+            "Review the following active memories", message_text(req.messages[0])
+        )
