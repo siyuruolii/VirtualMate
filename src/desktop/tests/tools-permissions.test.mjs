@@ -122,6 +122,7 @@ async function enableHostCommandInSettings(page, { allowedDirectories } = {}) {
   await page.getByRole("button", { name: "全局设置", exact: true }).click();
   const panel = page.locator('section[aria-label="全局设置"]');
   await panel.waitFor();
+  await panel.getByTestId("settings-tab-capabilities").click();
   if (allowedDirectories !== undefined) {
     for (const dir of allowedDirectories) {
       await panel.getByTestId("allowed-dir-input").fill(dir);
@@ -423,6 +424,7 @@ test(
       await page.getByRole("button", { name: "全局设置", exact: true }).click();
       const settingsPanel = page.locator('section[aria-label="全局设置"]');
       await settingsPanel.waitFor();
+      await settingsPanel.getByTestId("settings-tab-capabilities").click();
       await settingsPanel
         .getByTestId("allowed-dir-list")
         .getByText(resolvedAllowedDir, { exact: false })
@@ -590,6 +592,7 @@ test(
       await page.getByRole("button", { name: "全局设置", exact: true }).click();
       const settingsPanel = page.locator('section[aria-label="全局设置"]');
       await settingsPanel.waitFor();
+      await settingsPanel.getByTestId("settings-tab-capabilities").click();
       await settingsPanel.getByTestId("allowed-dir-input").fill(outsideDir);
       await settingsPanel.getByTestId("add-allowed-dir").click();
       await settingsPanel

@@ -11,10 +11,13 @@ import type {
   ApprovalDetails,
   Content,
   ContextStats,
+  ModelSelectInput,
+  ModelsState,
   Role,
 } from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
 import { ContextUsageBar } from "./ContextUsageBar";
+import { ModelPicker } from "./ModelPicker";
 import type { ActiveRun, ChatState, RetryStatus } from "./state";
 import { formatMessageDividerTime, shouldShowTimeDivider } from "./timeFormat";
 import { computeChatUsageMetrics } from "./usage";
@@ -203,15 +206,21 @@ export function ChatPanel({
   role,
   chat,
   contextStats,
+  modelsState,
+  modelUpdating = false,
   busy,
   onSend,
   onStop,
   onRecover,
   onResolveApproval,
+  onSelectModels,
+  onManageModels,
 }: {
   role: Role;
   chat: ChatState;
   contextStats?: ContextStats | null;
+  modelsState: ModelsState | null;
+  modelUpdating?: boolean;
   busy: boolean;
   onSend: (text: string) => Promise<boolean>;
   onStop: (id: string) => void;
@@ -222,6 +231,8 @@ export function ChatPanel({
     decision: ApprovalDecision,
     reason?: string | null,
   ) => Promise<void>;
+  onSelectModels: (input: ModelSelectInput) => Promise<void>;
+  onManageModels: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const end = useRef<HTMLDivElement>(null);
@@ -390,7 +401,16 @@ export function ChatPanel({
           disabled={blocked}
         />
         <div className="composer-toolbar">
-          <ContextUsageBar metrics={usageMetrics} />
+          <div className="composer-tools">
+            <ModelPicker
+              modelsState={modelsState}
+              disabled={blocked}
+              updating={modelUpdating}
+              onSelectModels={onSelectModels}
+              onManageModels={onManageModels}
+            />
+            <ContextUsageBar metrics={usageMetrics} />
+          </div>
           <div className="composer-actions">
             {run ? (
               <button
