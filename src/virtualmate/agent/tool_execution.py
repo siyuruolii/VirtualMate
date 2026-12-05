@@ -4,6 +4,7 @@ import asyncio
 import math
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 
 from pydantic import JsonValue, ValidationError
@@ -443,6 +444,7 @@ async def execute_tool(
     security: RunSecurityState = RunSecurityState(),
     approval_gate: ApprovalGate | None = None,
     retry_sleep: RetrySleep | None = None,
+    loaded_tool_names: AbstractSet[str] | None = None,
 ) -> AsyncGenerator[ToolExecutionStep]:
     """执行完整三段单次工具调用生命周期（策略校验 -> 顺序异步审批 -> 脱敏/围栏执行）。"""
     if stop.is_set():
@@ -454,7 +456,13 @@ async def execute_tool(
         return
 
     decision, next_security = evaluate_decision(
-        call.name, call.tool_call_id, call.arguments, tools, policy, security
+        call.name,
+        call.tool_call_id,
+        call.arguments,
+        tools,
+        policy,
+        security,
+        loaded_tool_names=loaded_tool_names,
     )
     if isinstance(decision, Deny):
         deny_metadata: dict[str, JsonValue] = {

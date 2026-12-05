@@ -16,6 +16,7 @@ type DenyCode = Literal[
     "external_disabled",
     "workspace_unconfigured",
     "unknown_tool",
+    "tool_not_loaded",
     "invalid_args",
     "sensitive_path",
     "invalid_cwd",

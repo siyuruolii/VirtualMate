@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from virtualmate.agent import (
+    TOOL_SEARCH_TOOL,
     CapabilityDomain,
     HistoryReader,
     MemoryStore,
@@ -23,6 +24,8 @@ from virtualmate.agent import (
     local_time_tool,
     memory_tools,
     should_expose_explore,
+    should_expose_tool_search,
+    tool_search_tool,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
@@ -245,6 +248,19 @@ def assemble_turn_tools(
             ),
         )
     permitted_tools = filter_permitted_tools(merged, policy)
+    if should_expose_tool_search(permitted_tools):
+        if (
+            not any(
+                tool.definition.name == TOOL_SEARCH_TOOL for tool in permitted_tools
+            )
+            and "core" in policy.enabled_domains
+        ):
+            merged = _merge_turn_tools(merged, (tool_search_tool(),))
+            permitted_tools = filter_permitted_tools(merged, policy)
+    elif any(tool.definition.name == TOOL_SEARCH_TOOL for tool in permitted_tools):
+        permitted_tools = tuple(
+            tool for tool in permitted_tools if tool.definition.name != TOOL_SEARCH_TOOL
+        )
     initial_tainted, initial_local_tainted, initial_search_urls = (
         analyze_history_security_since_last_user(history)
     )
