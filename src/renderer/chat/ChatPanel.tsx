@@ -114,6 +114,10 @@ function ApprovalCard({
         </span>
       </div>
 
+      {approval.summary && (
+        <p className="approval-summary">{approval.summary}</p>
+      )}
+
       {approval.tainted && (
         <div className="approval-taint-warning" role="status">
           <strong>污点安全警示：</strong>

@@ -366,16 +366,16 @@ test("tool_execution_start records intent and preserves toolIntents across outco
   let chat = update(emptyChat, 1, "run-1", "agent_start");
   chat = update(chat, 2, "run-1", "tool_execution_start", {
     tool_call_id: "call-1",
-    tool_name: "find_files",
+    tool_name: "glob",
     intent: "查看工作区文件",
   });
-  assert.equal(chat.run.toolName, "find_files");
+  assert.equal(chat.run.toolName, "glob");
   assert.equal(chat.run.toolIntent, "查看工作区文件");
   assert.deepEqual(chat.toolIntents, { "call-1": "查看工作区文件" });
 
   chat = update(chat, 3, "run-1", "tool_execution_end", {
     tool_call_id: "call-1",
-    tool_name: "find_files",
+    tool_name: "glob",
     is_error: false,
   });
   assert.equal(chat.run.toolCallId, undefined);

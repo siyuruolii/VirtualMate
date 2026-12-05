@@ -191,7 +191,12 @@ def resolve_workspace_entry(
     if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode)):
         raise ToolError("只允许访问常规文件或目录。")
 
-    label = resolved.as_posix().rstrip("/")
+    posix = resolved.as_posix()
+    label = (
+        posix
+        if posix == "/" or (len(posix) == 3 and posix.endswith(":/"))
+        else posix.rstrip("/")
+    )
     if root is not None:
         try:
             resolved_root = root.resolve(strict=True)
@@ -337,12 +342,16 @@ def match_workspace_glob(rel_posix: str, start_rel: str, pattern: str) -> bool:
         return fnmatch.fnmatchcase(filename, normalized)
     if start_rel == ".":
         rel_to_start = rel_posix
+    elif start_rel == "":
+        rel_to_start = rel_posix.lstrip("/")
     elif rel_posix == start_rel:
         rel_to_start = rel_posix.rsplit("/", 1)[-1]
-    elif rel_posix.startswith(f"{start_rel}/"):
-        rel_to_start = rel_posix[len(start_rel) + 1 :]
     else:
-        rel_to_start = rel_posix
+        prefix = start_rel if start_rel.endswith("/") else f"{start_rel}/"
+        if rel_posix.startswith(prefix):
+            rel_to_start = rel_posix[len(prefix) :]
+        else:
+            rel_to_start = rel_posix
     return PurePosixPath(rel_to_start).full_match(normalized)
 
 

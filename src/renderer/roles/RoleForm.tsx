@@ -41,6 +41,9 @@ export function RoleForm({
   const [exampleDialogue, setExampleDialogue] = useState(
     isEdit ? (role?.example_dialogue ?? "") : "",
   );
+  const [workspaceDir, setWorkspaceDir] = useState(
+    isEdit ? (role?.workspace_dir ?? "") : "",
+  );
   const [avatarChange, setAvatarChange] = useState<AvatarChange>({
     kind: "keep",
   });
@@ -85,9 +88,16 @@ export function RoleForm({
     }
   }
 
+  async function handlePickWorkspace() {
+    if (!window.virtualmate.pickDirectory) return;
+    const picked = await window.virtualmate.pickDirectory();
+    if (picked) setWorkspaceDir(picked);
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (controlsDisabled) return;
+    const normalizedWorkspace = workspaceDir.trim() || null;
     if (isEdit) {
       if (!role || !onUpdate) return;
       await onUpdate({
@@ -98,6 +108,7 @@ export function RoleForm({
         relationship: normalizeOptional(relationship),
         example_dialogue: normalizeOptional(exampleDialogue),
         avatar: avatarChange,
+        workspace_dir: normalizedWorkspace,
       });
       return;
     }
@@ -110,6 +121,7 @@ export function RoleForm({
       example_dialogue: normalizeOptional(exampleDialogue),
       avatar_base64:
         avatarChange.kind === "replace" ? avatarChange.base64 : null,
+      workspace_dir: normalizedWorkspace,
     });
   }
 
@@ -253,6 +265,55 @@ export function RoleForm({
               onChange={(e) => setExampleDialogue(e.target.value)}
               placeholder="写下 1–3 句符合角色口吻的示范对话，用来定调语气与节奏。"
             />
+          </div>
+        </div>
+
+        <div className="role-profile-card">
+          <div className="field-group field-group-last">
+            <label htmlFor="role-workspace-dir">角色工作区目录（可选）</label>
+            {isEdit && role && (
+              <p
+                className="effective-workspace-row"
+                data-testid="role-effective-workspace"
+              >
+                <span>当前生效工作区：</span>
+                <code>{role.effective_workspace_dir}</code>
+              </p>
+            )}
+            <div className="path-picker-row">
+              <input
+                id="role-workspace-dir"
+                data-testid="role-workspace-input"
+                type="text"
+                value={workspaceDir}
+                disabled={controlsDisabled}
+                onChange={(e) => setWorkspaceDir(e.target.value)}
+                placeholder="留空则使用角色专属托管工作区"
+              />
+              {window.virtualmate.pickDirectory && (
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={controlsDisabled}
+                  onClick={() => void handlePickWorkspace()}
+                >
+                  选择目录
+                </button>
+              )}
+              {workspaceDir.trim() && (
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={controlsDisabled}
+                  onClick={() => setWorkspaceDir("")}
+                >
+                  恢复默认
+                </button>
+              )}
+            </div>
+            <p className="field-hint">
+              留空时将自动创建并使用该角色专属的托管默认工作区；若配置自定义外部目录，删除角色时绝不会触碰该目录。
+            </p>
           </div>
         </div>
 

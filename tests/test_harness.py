@@ -1207,7 +1207,7 @@ class BuildInstructionsTest(unittest.TestCase):
                 self.assertIn(
                     "- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时、被拒或受限时如实告知，"
                     "并继续用「小岚」的自然口吻衔接，不切回冰冷的条目式系统排障模板。"
-                    "大范围覆盖前先向用户确认；删除文件或执行命令可直接调工具走审批卡。",
+                    "工作区与全局白名单目录外写入、删除文件或执行命令可直接调工具走审批卡。",
                     instructions,
                 )
                 self.assertNotIn("`get_local_time`", instructions)

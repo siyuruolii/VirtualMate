@@ -305,7 +305,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
 
     def test_create_update_list_delete_and_persistence_across_reopen(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v7.sqlite3"
+            db_path = Path(directory) / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 first = roles.create(
@@ -580,7 +580,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
     ) -> None:
         entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v7.sqlite3"
+            db_path = Path(directory) / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)

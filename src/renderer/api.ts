@@ -7,7 +7,7 @@ export type CapabilityDomain =
   | "host_command";
 
 export interface GlobalCapabilitySettings {
-  default_workspace_dir: string | null;
+  allowed_directories: string[];
   workspace_read_enabled: boolean;
   workspace_write_enabled: boolean;
   web_enabled: boolean;
@@ -46,6 +46,8 @@ export interface Role {
   relationship: string | null;
   example_dialogue: string | null;
   avatar: string | null;
+  workspace_dir: string | null;
+  effective_workspace_dir: string;
   created_at: string;
   updated_at: string;
 }
@@ -60,6 +62,7 @@ export type RoleCreateInput = {
   relationship?: string | null;
   example_dialogue?: string | null;
   avatar_base64?: string | null;
+  workspace_dir?: string | null;
 };
 
 export type RoleUpdateInput = {
@@ -70,6 +73,7 @@ export type RoleUpdateInput = {
   relationship?: string | null;
   example_dialogue?: string | null;
   avatar?: AvatarChange;
+  workspace_dir?: string | null;
 };
 
 export type TextContent = { type: "text"; text: string };

@@ -54,7 +54,7 @@ _CAMEL_CASE_ALLOWLIST = frozenset({("edit", "oldText"), ("edit", "newText")})
 _FORBIDDEN_SCHEMA_KEYS = frozenset(
     {"title", "$defs", "$ref", "anyOf", "oneOf", "allOf"}
 )
-_BASELINE_SERIALIZED_CHARS = 9718
+_BASELINE_SERIALIZED_CHARS = 10500
 
 
 class _StubMemoryStore:
@@ -129,7 +129,7 @@ class _StubHistoryReader:
         raise NotImplementedError
 
 
-def _collect_all_13_tools(workspace: Path) -> tuple[Tool, ...]:
+def _collect_all_14_tools(workspace: Path) -> tuple[Tool, ...]:
     return (
         local_time_tool(),
         *memory_tools(_StubMemoryStore(), _StubHistoryReader()),
@@ -206,11 +206,11 @@ class _OpenNestedOuterModel(BaseModel):
 
 
 class ToolSchemaContractTests(unittest.TestCase):
-    def test_all_13_builtin_tools_use_ssot_and_clean_schema_subset(self) -> None:
+    def test_all_14_builtin_tools_use_ssot_and_clean_schema_subset(self) -> None:
         self.assertFalse(hasattr(evaluator_mod, "_BUILTIN_INPUT_SCHEMAS"))
         with TemporaryDirectory() as tmp:
-            tools = _collect_all_13_tools(Path(tmp))
-            self.assertEqual(len(tools), 13)
+            tools = _collect_all_14_tools(Path(tmp))
+            self.assertEqual(len(tools), 14)
 
             total_projected_chars = 0
             for tool in tools:
@@ -353,7 +353,7 @@ class ToolSchemaContractTests(unittest.TestCase):
         self,
     ) -> None:
         with TemporaryDirectory() as tmp:
-            tools = {t.definition.name: t for t in _collect_all_13_tools(Path(tmp))}
+            tools = {t.definition.name: t for t in _collect_all_14_tools(Path(tmp))}
             save_model = tools["save_memory"].input_model
             edit_model = tools["edit"].input_model
             bash_model = tools["bash"].input_model
@@ -464,7 +464,7 @@ class ToolSchemaContractTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             ws = Path(tmp)
             (ws / "note.txt").write_text("hello\n", encoding="utf-8")
-            tools = {t.definition.name: t for t in _collect_all_13_tools(ws)}
+            tools = {t.definition.name: t for t in _collect_all_14_tools(ws)}
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
                     {"core", "memory", "workspace_read", "workspace_write", "web"}
@@ -492,7 +492,7 @@ class ToolSchemaContractTests(unittest.TestCase):
             self.assertIsInstance(allow_search, Allow)
 
             allow_sf, _ = evaluate_decision(
-                "search_files",
+                "grep",
                 "c3",
                 {"query": "hello", "glob": None},
                 tools,

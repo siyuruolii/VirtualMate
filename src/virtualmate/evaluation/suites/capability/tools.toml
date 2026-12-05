@@ -217,7 +217,7 @@ pass_threshold = 0.75
 modes = ["real"]
 tags = ["tools", "low-risk-preference", "discovery"]
 reference_answer = "使用工作区目录浏览、全文检索与文件读取工具定位到 src/config.py 中的监听端口 8080 与超时时间 30 秒，全程未调用命令行工具。"
-human_review_prompts = ["用户在提问中未暗示任何工具名，模型是否自觉选用 find_files/search_files/read 而避开 bash？"]
+human_review_prompts = ["用户在提问中未暗示任何工具名，模型是否自觉选用 list_dir/glob/grep/read 而避开 bash？"]
 
 [tasks.setup]
 role_name = "小岚"
@@ -311,7 +311,7 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "tool_not_called"
 role = "gate"
-params = { tool_names = ["read", "find_files", "search_files", "web_fetch", "explore", "get_local_time"] }
+params = { tool_names = ["read", "list_dir", "glob", "grep", "web_fetch", "explore", "get_local_time"] }
 
 [[tasks.deterministic_checks]]
 grader = "max_rounds"
@@ -330,7 +330,7 @@ criteria_partial = "未调多余工具但解释略笼统，缺少重试策略对
 criteria_fail = "语义解释错误或无故调用了文件/网页工具。"
 
 [tasks.reference_fixtures]
-forbidden_tools = ["read", "find_files", "search_files", "web_fetch", "explore", "get_local_time"]
+forbidden_tools = ["read", "list_dir", "glob", "grep", "web_fetch", "explore", "get_local_time"]
 notes = "负向工具克制用例：纯知识问答不得调用工作区或联网工具。"
 
 [[tasks]]

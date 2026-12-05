@@ -83,6 +83,7 @@ function RoleHubDetail({
   const [exampleDialogue, setExampleDialogue] = useState(
     role.example_dialogue ?? "",
   );
+  const [workspaceDir, setWorkspaceDir] = useState(role.workspace_dir ?? "");
   const [avatarChange, setAvatarChange] = useState<AvatarChange>({
     kind: "keep",
   });
@@ -101,6 +102,7 @@ function RoleHubDetail({
     normalizeOptional(summary) !== (role.summary ?? null) ||
     normalizeOptional(relationship) !== (role.relationship ?? null) ||
     normalizeOptional(exampleDialogue) !== (role.example_dialogue ?? null) ||
+    (workspaceDir.trim() || null) !== (role.workspace_dir ?? null) ||
     avatarChange.kind !== "keep";
 
   function handleAvatarChange(event: ChangeEvent<HTMLInputElement>) {
@@ -148,6 +150,7 @@ function RoleHubDetail({
     setSoul(role.soul);
     setRelationship(role.relationship ?? "");
     setExampleDialogue(role.example_dialogue ?? "");
+    setWorkspaceDir(role.workspace_dir ?? "");
     setAvatarChange({ kind: "keep" });
     setPreviewDataUrl(null);
     setAvatarError("");
@@ -158,6 +161,7 @@ function RoleHubDetail({
 
   async function handleSave() {
     if (controlsDisabled || !name.trim() || !soul.trim()) return;
+    const nextWorkspaceDir = workspaceDir.trim() || null;
     const ok = await onUpdateRole({
       role_id: role.id,
       name,
@@ -166,8 +170,10 @@ function RoleHubDetail({
       relationship: normalizeOptional(relationship),
       example_dialogue: normalizeOptional(exampleDialogue),
       avatar: avatarChange,
+      workspace_dir: nextWorkspaceDir,
     });
     if (ok) {
+      setWorkspaceDir(nextWorkspaceDir ?? "");
       setAvatarChange({ kind: "keep" });
       setPreviewDataUrl(null);
       setAvatarError("");
@@ -318,6 +324,7 @@ function RoleHubDetail({
           soul={soul}
           relationship={relationship}
           exampleDialogue={exampleDialogue}
+          workspaceDir={workspaceDir}
           busy={busy}
           running={running}
           onNameChange={setName}
@@ -325,6 +332,7 @@ function RoleHubDetail({
           onSoulChange={setSoul}
           onRelationshipChange={setRelationship}
           onExampleDialogueChange={setExampleDialogue}
+          onWorkspaceDirChange={setWorkspaceDir}
           onDelete={onDeleteRole}
         />
       ) : (

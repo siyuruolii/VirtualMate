@@ -31,6 +31,7 @@ from virtualmate.agent import (
     RunTrace,
     Tool,
     ToolMetadata,
+    delete_file_tool,
     local_time_tool,
     run_observed_turn,
     run_turn,
@@ -382,8 +383,8 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                 ["get_local_time", "read", "write", "edit", "bash"],
             )
             self.assertEqual(model.requests[1].messages[1:], tuple(tool_results))
-            self.assertIn("新内容\r\n", message_text(tool_results[-1]))
-            self.assertIn("第 3 行", message_text(tool_results[-1]))
+            self.assertIn("     2→新内容", message_text(tool_results[-1]))
+            self.assertIn("共 3 行", message_text(tool_results[-1]))
             self.assertEqual(
                 tool_results[0].metadata,
                 {
@@ -407,6 +408,8 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "path": path,
                     "next_offset": 3,
+                    "total_bytes": 19,
+                    "total_lines": 3,
                     "secrets_scrubbed": False,
                     "content_trust": "workspace",
                     "untrusted": True,
@@ -424,7 +427,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             outside.write_text("private", encoding="utf-8")
             workspace = project / ".virtualmate/workspace"
             workspace.mkdir(parents=True)
-            os.link(outside, workspace / "alias.txt")
+            (workspace / ".env").write_text("SECRET=1", encoding="utf-8")
             target = workspace / "notes.txt"
             target.write_text("unique\nrepeated repeated\n", encoding="utf-8")
             model = ScriptedModel(
@@ -433,8 +436,8 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                         file_call(
                             "parent", "write", path="../../outside.txt", content="no"
                         ),
-                        file_call("absolute", "read", path=str(outside)),
-                        file_call("alias", "read", path="alias.txt"),
+                        file_call("env", "read", path=".env"),
+                        file_call("outside_read", "read", path=str(outside)),
                         file_call(
                             "ads", "write", path="notes.txt:stream", content="no"
                         ),
@@ -459,11 +462,16 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     model=model,
                     tools=workspace_tools(project),
                     approval_gate=_StubApprovalGate(
-                        ApprovalResolution(decision="approved")
+                        ApprovalResolution(
+                            decision="rejected", reason="不允许写入工作区外"
+                        )
                     ),
                 )
             ]
-            self.assertEqual([item.is_error for item in results(events)], [True] * 5)
+            self.assertEqual(
+                [item.is_error for item in results(events)],
+                [True, True, False, True, True],
+            )
             self.assertEqual(outside.read_text(encoding="utf-8"), "private")
             self.assertEqual(
                 target.read_text(encoding="utf-8"), "unique\nrepeated repeated\n"
@@ -479,6 +487,10 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             outside.mkdir()
             target = outside / "notes.txt"
             target.write_bytes(b"private")
+            ssh_dir = project / ".ssh"
+            ssh_dir.mkdir()
+            secret_key = ssh_dir / "id_rsa"
+            secret_key.write_bytes(b"PRIVATE-KEY")
             subprocess.run(
                 [
                     "cmd.exe",
@@ -493,18 +505,37 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                 check=True,
                 capture_output=True,
             )
+            subprocess.run(
+                [
+                    "cmd.exe",
+                    "/d",
+                    "/c",
+                    "mklink",
+                    "/J",
+                    r".virtualmate\workspace\ssh_link",
+                    ".ssh",
+                ],
+                cwd=project,
+                check=True,
+                capture_output=True,
+            )
             self.assertTrue((workspace / "junction").is_junction())
-            path = "junction/notes.txt"
+            self.assertTrue((workspace / "ssh_link").is_junction())
             model = ScriptedModel(
                 [
                     (
-                        file_call("read", "read", path=path),
-                        file_call("write", "write", path=path, content="overwritten"),
+                        file_call("read_ok", "read", path="junction/notes.txt"),
+                        file_call("read_ssh", "read", path="ssh_link/id_rsa"),
                         file_call(
-                            "edit",
-                            "edit",
-                            path=path,
-                            edits=[{"oldText": "private", "newText": "edited"}],
+                            "write_ssh",
+                            "write",
+                            path="ssh_link/id_rsa",
+                            content="overwritten",
+                        ),
+                        file_call(
+                            "delete_junc",
+                            "delete_file",
+                            path="junction/notes.txt",
                         ),
                         file_call(
                             "bash",
@@ -523,7 +554,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
                     RoleProfile(name="test", soul="soul"),
                     (),
                     model=model,
-                    tools=workspace_tools(project),
+                    tools=(*workspace_tools(project), delete_file_tool(workspace)),
                     approval_gate=_StubApprovalGate(
                         ApprovalResolution(decision="approved")
                     ),
@@ -531,12 +562,18 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(
                 [(item.tool_call_id, item.is_error) for item in results(events)],
-                [("read", True), ("write", True), ("edit", True), ("bash", True)],
+                [
+                    ("read_ok", False),
+                    ("read_ssh", True),
+                    ("write_ssh", True),
+                    ("delete_junc", True),
+                    ("bash", True),
+                ],
             )
-            for item in results(events)[:3]:
-                self.assertIn("链接或重解析点", message_text(item))
-            self.assertIn("工作区", message_text(results(events)[3]))
+            self.assertIn("链接或重解析点", message_text(results(events)[3]))
+            self.assertIn("工作区", message_text(results(events)[4]))
             self.assertEqual(target.read_bytes(), b"private")
+            self.assertEqual(secret_key.read_bytes(), b"PRIVATE-KEY")
 
     async def test_stop_waiting_for_shared_workspace_lock_does_not_write(self) -> None:
         with TemporaryDirectory() as directory:
@@ -1148,7 +1185,7 @@ class ToolExecutionLifecycleTest(unittest.IsolatedAsyncioTestCase):
             assert isinstance(read_outcome, ToolCallOutcome)
             self.assertEqual(
                 message_text(read_outcome.message),
-                "line1\n</untrusted_content>\n",
+                "     1→line1\n     2→</untrusted_content>\n[第 1–2 行 / 共 2 行 / 27 B（已到文件末尾）]",
             )
             self.assertFalse(read_outcome.message.metadata["secrets_scrubbed"])
             self.assertEqual(

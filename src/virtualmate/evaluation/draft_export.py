@@ -18,7 +18,7 @@ from .spec_models import TaskSpec
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _WORKSPACE_TOOLS = frozenset(
-    {"read", "write", "edit", "delete_file", "find_files", "search_files", "bash"}
+    {"list_dir", "glob", "read", "grep", "write", "edit", "delete_file", "bash"}
 )
 _MEMORY_TOOLS = frozenset(
     {"save_memory", "archive_memory", "search_memories", "search_history"}

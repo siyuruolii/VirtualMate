@@ -570,7 +570,7 @@ class EvalSession:
     def update_settings(
         self,
         *,
-        default_workspace_dir: str | None | object = _UNSET,
+        allowed_directories: Sequence[str] | object = _UNSET,
         workspace_read_enabled: bool | None = None,
         workspace_write_enabled: bool | None = None,
         web_enabled: bool | None = None,
@@ -578,8 +578,10 @@ class EvalSession:
     ) -> dict[str, Any]:
         """合并更新应用级全局能力配置并返回最新的 DesktopSettingsState 字典。"""
         current = dict(self.get_settings()["settings"])
-        if default_workspace_dir is not _UNSET:
-            current["default_workspace_dir"] = default_workspace_dir
+        if allowed_directories is not _UNSET and isinstance(
+            allowed_directories, Sequence
+        ):
+            current["allowed_directories"] = list(allowed_directories)
         if workspace_read_enabled is not None:
             current["workspace_read_enabled"] = workspace_read_enabled
         if workspace_write_enabled is not None:

@@ -1,4 +1,4 @@
-"""工作区新增工具（find_files/search_files/delete_file）、TOCTOU 回退拦截与 bash 最小环境单测。"""
+"""工作区工具（list_dir/glob/grep/delete_file）、TOCTOU 回退拦截与 bash 最小环境单测。"""
 
 import asyncio
 import os
@@ -14,9 +14,10 @@ from virtualmate.agent.tools import (
     bash_tool,
     delete_file_tool,
     edit_tool,
-    find_files_tool,
+    glob_tool,
+    grep_tool,
+    list_dir_tool,
     read_tool,
-    search_files_tool,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
@@ -55,7 +56,7 @@ class _FlagStopSignal:
 
 
 class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
-    """覆盖 find_files、search_files、delete_file、TOCTOU 底线与 bash 环境变量剥离。"""
+    """覆盖 list_dir、glob、grep、delete_file、TOCTOU 底线与 bash 环境变量剥离。"""
 
     def test_tool_group_factories_and_metadata(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -66,7 +67,7 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [tool.definition.name for tool in read_group],
-            ["find_files", "read", "search_files"],
+            ["list_dir", "glob", "read", "grep"],
         )
         self.assertEqual(
             [tool.definition.name for tool in write_group],
@@ -78,19 +79,22 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
             tool.definition.name: tool
             for tool in (*read_group, *write_group, *web_group)
         }
-        self.assertEqual(by_name["find_files"].metadata.domain, "workspace_read")
-        self.assertEqual(by_name["find_files"].metadata.risk_level, "L0")
-        self.assertEqual(by_name["find_files"].metadata.content_trust, "workspace")
-        self.assertEqual(by_name["search_files"].metadata.domain, "workspace_read")
-        self.assertEqual(by_name["search_files"].metadata.risk_level, "L0")
-        self.assertEqual(by_name["search_files"].metadata.content_trust, "workspace")
+        self.assertEqual(by_name["list_dir"].metadata.domain, "workspace_read")
+        self.assertEqual(by_name["list_dir"].metadata.risk_level, "L0")
+        self.assertEqual(by_name["list_dir"].metadata.content_trust, "workspace")
+        self.assertEqual(by_name["glob"].metadata.domain, "workspace_read")
+        self.assertEqual(by_name["glob"].metadata.risk_level, "L0")
+        self.assertEqual(by_name["glob"].metadata.content_trust, "workspace")
+        self.assertEqual(by_name["grep"].metadata.domain, "workspace_read")
+        self.assertEqual(by_name["grep"].metadata.risk_level, "L0")
+        self.assertEqual(by_name["grep"].metadata.content_trust, "workspace")
         self.assertEqual(by_name["delete_file"].metadata.domain, "workspace_write")
         self.assertEqual(by_name["delete_file"].metadata.risk_level, "L2")
         self.assertTrue(by_name["delete_file"].metadata.requires_approval_always)
         self.assertTrue(by_name["delete_file"].metadata.mutates_workspace)
         self.assertEqual(by_name["delete_file"].metadata.content_trust, "trusted")
 
-    async def test_find_files_sorts_filters_skips_sensitive_trash_links_and_truncates(
+    async def test_glob_bfs_sorts_filters_skips_sensitive_trash_ignored_and_truncates(
         self,
     ) -> None:
         with TemporaryDirectory() as tmp:
@@ -118,12 +122,12 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
                 "old", encoding="utf-8"
             )
 
-            # Hardlink escape attempt
+            # Hardlink inside workspace
             outside = root / "outside.py"
             outside.write_text("secret", encoding="utf-8")
             os.link(outside, ws / "hardlink.py")
 
-            tool = find_files_tool(ws)
+            tool = glob_tool(ws)
 
             all_res = await tool.execute({}, _noop_progress, None)
             self.assertFalse(all_res.is_error)
@@ -131,20 +135,26 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 all_lines,
                 [
-                    ".git/HEAD",
                     "a-file.txt",
-                    "a/nested/deep.py",
-                    "a/z.py",
                     "b.py",
+                    "hardlink.py",
+                    "a/z.py",
+                    "a/nested/deep.py",
                 ],
             )
             self.assertEqual(all_res.metadata["count"], 5)
             self.assertFalse(all_res.metadata["truncated"])
 
+            ignored_res = await tool.execute(
+                {"include_ignored": True}, _noop_progress, None
+            )
+            self.assertIn(".git/HEAD", _result_text(ignored_res).splitlines())
+            self.assertNotIn(".git/config", _result_text(ignored_res).splitlines())
+
             py_res = await tool.execute({"pattern": "*.py"}, _noop_progress, None)
             self.assertEqual(
                 _result_text(py_res).splitlines(),
-                ["a/nested/deep.py", "a/z.py", "b.py"],
+                ["b.py", "hardlink.py", "a/z.py", "a/nested/deep.py"],
             )
 
             sub_res = await tool.execute(
@@ -157,12 +167,17 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bounded.metadata["count"], 2)
             self.assertEqual(
                 _result_text(bounded).splitlines()[:2],
-                [".git/HEAD", "a-file.txt"],
+                ["a-file.txt", "b.py"],
             )
 
-            for bad_path in ("../outside", ".env", ".virtualmate_trash", "missing"):
+            for bad_path in (".env", ".virtualmate_trash", "missing"):
                 with self.subTest(bad_path=bad_path), self.assertRaises(ToolError):
                     await tool.execute({"path": bad_path}, _noop_progress, None)
+
+            list_res = await list_dir_tool(ws).execute({}, _noop_progress, None)
+            self.assertIn("a/", _result_text(list_res).splitlines())
+            self.assertNotIn(".env", _result_text(list_res).splitlines())
+            self.assertNotIn(".virtualmate_trash/", _result_text(list_res).splitlines())
 
             stop = _FlagStopSignal(set_immediately=True)
             with self.assertRaises(ToolError) as ctx:
@@ -170,7 +185,7 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(str(ctx.exception), INTERRUPTED)
 
     @unittest.skipUnless(os.name == "nt", "Windows directory junctions")
-    async def test_find_and_search_files_skip_windows_junction(self) -> None:
+    async def test_glob_and_grep_skip_windows_junction(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             ws = root / "ws"
@@ -186,17 +201,17 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
                 capture_output=True,
             )
 
-            found = await find_files_tool(ws).execute({}, _noop_progress, None)
+            found = await glob_tool(ws).execute({}, _noop_progress, None)
             self.assertEqual(_result_text(found).splitlines(), ["normal.txt"])
 
-            searched = await search_files_tool(ws).execute(
+            searched = await grep_tool(ws).execute(
                 {"query": "needle"}, _noop_progress, None
             )
             self.assertEqual(
                 _result_text(searched).splitlines(), ["normal.txt:1: needle-inside"]
             )
 
-    async def test_search_files_text_regex_caps_and_skips_binary_large_sensitive(
+    async def test_grep_text_regex_caps_and_skips_binary_large_sensitive(
         self,
     ) -> None:
         with TemporaryDirectory() as tmp:
@@ -216,7 +231,7 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
                 "TARGET_TOKEN", encoding="utf-8"
             )
 
-            tool = search_files_tool(ws)
+            tool = grep_tool(ws)
 
             literal = await tool.execute(
                 {"query": "TARGET_TOKEN", "glob": "*.py"}, _noop_progress, None

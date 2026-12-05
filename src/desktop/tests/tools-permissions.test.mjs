@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { on, once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -111,22 +118,28 @@ async function withDesktop(exercise, { workspace = false } = {}) {
   }
 }
 
-async function enableHostCommandInSettings(page, { defaultWorkspaceDir } = {}) {
+async function enableHostCommandInSettings(page, { allowedDirectories } = {}) {
   await page.getByRole("button", { name: "全局设置", exact: true }).click();
   const panel = page.locator('section[aria-label="全局设置"]');
   await panel.waitFor();
-  if (defaultWorkspaceDir !== undefined) {
-    await panel.getByLabel("全局默认工作区目录").fill(defaultWorkspaceDir);
+  if (allowedDirectories !== undefined) {
+    for (const dir of allowedDirectories) {
+      await panel.getByTestId("allowed-dir-input").fill(dir);
+      await panel.getByTestId("add-allowed-dir").click();
+    }
   }
   await panel.getByLabel("允许执行本机宿主命令（bash 总开关）").check();
   await panel.getByRole("button", { name: "保存设置", exact: true }).click();
   await panel.waitFor({ state: "detached" });
 }
 
-async function createRole(page, { name, soul } = {}) {
+async function createRole(page, { name, soul, workspaceDir } = {}) {
   await page.getByRole("button", { name: "创建角色", exact: true }).click();
   await page.getByLabel("角色名称").fill(name);
   await page.getByLabel("灵魂设定").fill(soul);
+  if (workspaceDir !== undefined) {
+    await page.getByTestId("role-workspace-input").fill(workspaceDir);
+  }
   await page
     .getByRole("button", { name: "创建角色", exact: true })
     .last()
@@ -282,9 +295,10 @@ test(
             "search_history",
             "save_memory",
             "archive_memory",
-            "find_files",
+            "list_dir",
+            "glob",
             "read",
-            "search_files",
+            "grep",
             "write",
             "edit",
             "delete_file",
@@ -384,17 +398,21 @@ test(
   { timeout: 60000 },
   () =>
     withDesktop(async ({ launch, close, model, dataDir }) => {
-      const globalWs = path.join(dataDir, "global-ws");
-      await mkdir(globalWs, { recursive: true });
-      const resolvedGlobalWs = await realpath(globalWs);
+      const allowedDir = path.join(dataDir, "allowed-dir");
+      const customRoleWs = path.join(dataDir, "role-ws");
+      await mkdir(allowedDir, { recursive: true });
+      await mkdir(customRoleWs, { recursive: true });
+      const resolvedAllowedDir = await realpath(allowedDir);
+      const resolvedRoleWs = await realpath(customRoleWs);
 
       let page = await launch();
       await enableHostCommandInSettings(page, {
-        defaultWorkspaceDir: globalWs,
+        allowedDirectories: [allowedDir],
       });
       await createRole(page, {
         name: "小岚",
-        soul: "使用全局工作区",
+        soul: "使用自定义角色工作区",
+        workspaceDir: customRoleWs,
       });
 
       await close();
@@ -404,10 +422,10 @@ test(
       await page.getByRole("button", { name: "全局设置", exact: true }).click();
       const settingsPanel = page.locator('section[aria-label="全局设置"]');
       await settingsPanel.waitFor();
-      assert.equal(
-        await settingsPanel.getByLabel("全局默认工作区目录").inputValue(),
-        globalWs,
-      );
+      await settingsPanel
+        .getByTestId("allowed-dir-list")
+        .getByText(resolvedAllowedDir, { exact: false })
+        .waitFor();
       assert.equal(
         await settingsPanel
           .getByLabel("允许执行本机宿主命令（bash 总开关）")
@@ -418,11 +436,14 @@ test(
         .getByRole("button", { name: "返回", exact: true })
         .click();
 
-      // Switch to role, enter pending approval, and verify role edit/delete locked
+      // Switch to role, verify effective workspace in profile, enter pending approval, and verify lock
       await selectRole(page, "小岚");
       const [activeRole] = await call(page, "roles.list");
-      await send(page, "检查全局工作区并锁定编辑");
-      const cmd = echoCmd("global-ws-ok");
+      assert.equal(activeRole.workspace_dir, customRoleWs);
+      assert.equal(activeRole.effective_workspace_dir, customRoleWs);
+
+      await send(page, "检查自定义工作区并锁定编辑");
+      const cmd = echoCmd("role-ws-ok");
       const first = await model.accept();
       first.start();
       first.tool("cmd-lock", "bash", {
@@ -436,12 +457,16 @@ test(
       await card.waitFor();
       await card
         .locator(".approval-raw-params")
-        .getByText(resolvedGlobalWs, { exact: false })
+        .getByText(resolvedRoleWs, { exact: false })
         .waitFor();
 
       await page.getByRole("button", { name: "角色卡", exact: true }).click();
       const detail = page.locator('section[aria-label="角色卡"]');
       await detail.waitFor();
+      await detail
+        .getByTestId("role-effective-workspace")
+        .getByText(customRoleWs, { exact: false })
+        .waitFor();
       await page
         .getByRole("status")
         .getByText("当前角色有待确认的工具审批，暂不可编辑或删除角色。", {
@@ -464,7 +489,7 @@ test(
         call(page, "roles.update", {
           role_id: activeRole.id,
           name: "小岚改",
-          soul: "使用全局工作区",
+          soul: "使用自定义角色工作区",
         }),
         /正在回复/,
       );
@@ -491,5 +516,102 @@ test(
           .isDisabled(),
         false,
       );
+    }),
+);
+
+test(
+  "outside-workspace write shows summary, path, and taint_warning; allowed_directories auto-allows",
+  { timeout: 60000 },
+  () =>
+    withDesktop(async ({ launch, model, dataDir }) => {
+      const outsideDir = path.join(dataDir, "outside-docs");
+      await mkdir(outsideDir, { recursive: true });
+      const resolvedOutsideDir = await realpath(outsideDir);
+      const outsideFile = path.join(outsideDir, "note.txt");
+      const resolvedOutsideFile = path.join(resolvedOutsideDir, "note.txt");
+
+      const page = await launch();
+      await createRole(page, {
+        name: "小岚",
+        soul: "协助整理文档",
+      });
+      const [role] = await call(page, "roles.list");
+      assert.equal(role.workspace_dir, null);
+      assert.ok(
+        role.effective_workspace_dir.endsWith(path.join("workspaces", role.id)),
+      );
+      await writeFile(
+        path.join(role.effective_workspace_dir, "seed.txt"),
+        "untrusted seed",
+        "utf8",
+      );
+
+      // Turn 1: read workspace file (marks run tainted), then write outside workspace -> HITL approval
+      await send(page, "读取 seed.txt 后写出到工作区外");
+      const t1 = await model.accept();
+      t1.start();
+      t1.tool("r-seed", "read", { path: "seed.txt" });
+      t1.finish("tool_calls");
+
+      const t2 = await model.accept();
+      t2.start();
+      t2.tool("w-outside", "write", {
+        path: outsideFile,
+        content: "outside-v1",
+      });
+      t2.finish("tool_calls");
+
+      const card = page.locator('section[aria-label="工具执行审批"]');
+      await card.waitFor();
+      await card
+        .locator(".approval-summary")
+        .getByText("写入工作区外文件：", { exact: false })
+        .waitFor();
+      await card
+        .locator(".approval-raw-params")
+        .getByText(resolvedOutsideFile, { exact: false })
+        .waitFor();
+      await card
+        .locator(".approval-taint-warning")
+        .getByText("污点安全警示：", { exact: false })
+        .waitFor();
+
+      await card.getByRole("button", { name: "批准本次", exact: true }).click();
+      const t3 = await model.accept();
+      assert.equal(t3.request.messages.at(-1).is_error, false);
+      t3.start();
+      t3.text("已写入工作区外文件。");
+      t3.finish();
+      await settled(page).getByText("已写入工作区外文件。").waitFor();
+      assert.equal(await readFile(outsideFile, "utf8"), "outside-v1");
+
+      // Add outsideDir to global allowed_directories -> edit runs without approval
+      await page.getByRole("button", { name: "全局设置", exact: true }).click();
+      const settingsPanel = page.locator('section[aria-label="全局设置"]');
+      await settingsPanel.waitFor();
+      await settingsPanel.getByTestId("allowed-dir-input").fill(outsideDir);
+      await settingsPanel.getByTestId("add-allowed-dir").click();
+      await settingsPanel
+        .getByRole("button", { name: "保存设置", exact: true })
+        .click();
+      await settingsPanel.waitFor({ state: "detached" });
+
+      await send(page, "修改白名单目录中的 note.txt");
+      const t4 = await model.accept();
+      t4.start();
+      t4.tool("e-allowed", "edit", {
+        path: outsideFile,
+        edits: [{ oldText: "outside-v1", newText: "outside-v2" }],
+      });
+      t4.finish("tool_calls");
+
+      const t5 = await model.accept();
+      assert.equal(t5.request.messages.at(-1).is_error, false);
+      t5.start();
+      t5.text("已在白名单目录中完成编辑。");
+      t5.finish();
+      await settled(page).getByText("已在白名单目录中完成编辑。").waitFor();
+      assert.equal(await readFile(outsideFile, "utf8"), "outside-v2");
+      assert.equal(await card.count(), 0);
     }),
 );

@@ -1,4 +1,4 @@
-VirtualMate is a local single-user role-centric desktop agent: `src/virtualmate/` (Python 3.13 backend, SQLite `v7`, OpenAI-compatible adapters) and `src/desktop/` + `src/renderer/` (Electron + React UI).
+VirtualMate is a local single-user role-centric desktop agent: `src/virtualmate/` (Python 3.13 backend, SQLite `v8`, OpenAI-compatible adapters) and `src/desktop/` + `src/renderer/` (Electron + React UI).
 
 ## Navigation
 

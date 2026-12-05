@@ -269,9 +269,10 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
             by_name,
             {
                 "get_local_time": "read_only",
+                "list_dir": "read_only",
+                "glob": "read_only",
                 "read": "read_only",
-                "find_files": "read_only",
-                "search_files": "read_only",
+                "grep": "read_only",
                 "search_memories": "read_only",
                 "search_history": "read_only",
                 "web_fetch": "read_only",

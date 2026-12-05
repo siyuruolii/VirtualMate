@@ -102,8 +102,8 @@ CREATE TABLE IF NOT EXISTS roles (
 
 ### 3.2 `evaluator.py` 权限与审批决策矩阵
 
-- `WORKSPACE_PATH_TOOLS` 覆盖：`list_dir`、`glob`、`grep`、`read`、`write`、`edit`、`delete_file`（Slice 1 过渡期间临时兼容尚未更名的 `find_files`/`search_files`）。
-- `_WORKSPACE_REQUIRED_DOMAINS` 收窄为 `frozenset({"host_command"})`；在单工具粒度中仅 `delete_file` 与 `bash` 强要求 `workspace_root is not None`（缺工作区时返回 `Deny(code="workspace_unconfigured")`）。
+- `WORKSPACE_PATH_TOOLS` 覆盖：`list_dir`、`glob`、`grep`、`read`、`write`、`edit`、`delete_file`。
+- `evaluator.py` 直接在单工具与域粒度检查 `delete_file` 与 `bash`（`host_command`）是否满足 `workspace_root is not None`（缺工作区时返回 `Deny(code="workspace_unconfigured")`）；读写工具不再强依赖工作区根目录。
 - `is_explore_permitted(policy)` 放宽为 `"workspace_read" in policy.enabled_domains or "web" in policy.enabled_domains`（不再因 `workspace_root is None` 隐藏 `explore`）。
 
 | 工具 | 前置硬底线（1B） | 路径范围 | 审批策略（1C） | 污点行为 |

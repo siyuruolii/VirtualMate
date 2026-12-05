@@ -321,7 +321,7 @@ class DesktopTest(unittest.TestCase):
             self.assertIn("error", missing_get)
 
             with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v7.sqlite3")
+                sqlite3.connect(Path(directory) / "virtualmate-v8.sqlite3")
             ) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0
@@ -882,7 +882,10 @@ class DesktopTest(unittest.TestCase):
                     for block in history_tool["content"]
                     if block["type"] == "text"
                 )
-                self.assertEqual(history_text, large_content)
+                self.assertEqual(
+                    history_text,
+                    f"     1→{large_content}\n[第 1–1 行 / 共 1 行 / {len(large_content.encode('utf-8'))} B（已到文件末尾）]",
+                )
 
     def test_desktop_compaction_events_preserve_full_history_and_support_cancel(
         self,
@@ -1748,7 +1751,7 @@ class DesktopTest(unittest.TestCase):
                 command("settings.get"),
                 command(
                     "settings.update",
-                    default_workspace_dir="relative/path",
+                    allowed_directories=["relative/path"],
                     workspace_read_enabled=True,
                     workspace_write_enabled=True,
                     web_enabled=True,
@@ -1761,7 +1764,7 @@ class DesktopTest(unittest.TestCase):
                 ),
                 command(
                     "settings.update",
-                    default_workspace_dir=str(global_ws),
+                    allowed_directories=[str(global_ws)],
                     workspace_read_enabled=True,
                     workspace_write_enabled=False,
                     web_enabled=True,
@@ -1780,7 +1783,7 @@ class DesktopTest(unittest.TestCase):
                 initial_settings["result"],
                 {
                     "settings": {
-                        "default_workspace_dir": None,
+                        "allowed_directories": [],
                         "workspace_read_enabled": True,
                         "workspace_write_enabled": True,
                         "web_enabled": True,
@@ -1790,12 +1793,13 @@ class DesktopTest(unittest.TestCase):
                 },
             )
             self.assertIn("error", bad_path_update)
+            self.assertIn("绝对路径", bad_path_update["error"])
             self.assertIn("error", bad_extra_update)
             self.assertIn("error", rejected_caps_role)
             self.assertEqual(
                 updated_settings["result"]["settings"],
                 {
-                    "default_workspace_dir": str(global_ws),
+                    "allowed_directories": [str(global_ws.resolve())],
                     "workspace_read_enabled": True,
                     "workspace_write_enabled": False,
                     "web_enabled": True,
@@ -1803,7 +1807,14 @@ class DesktopTest(unittest.TestCase):
                 },
             )
             self.assertNotIn("capabilities", pure_role["result"])
-            self.assertNotIn("workspace_dir", pure_role["result"])
+            self.assertIsNone(pure_role["result"]["workspace_dir"])
+            self.assertEqual(
+                pure_role["result"]["effective_workspace_dir"],
+                str(Path(data_dir) / "workspaces" / pure_role["result"]["id"]),
+            )
+            self.assertTrue(
+                Path(pure_role["result"]["effective_workspace_dir"]).is_dir()
+            )
 
             # Restart with VIRTUALMATE_PROJECT_ROOT set: settings persist and override shows up
             restarted_settings, updated_role = session(
@@ -1826,7 +1837,137 @@ class DesktopTest(unittest.TestCase):
                 str(project_root.resolve() / ".virtualmate" / "workspace"),
             )
             self.assertEqual(updated_role["result"]["name"], "小岚·改")
+            self.assertEqual(
+                updated_role["result"]["effective_workspace_dir"],
+                str(project_root.resolve() / ".virtualmate" / "workspace"),
+            )
             self.assertNotIn("capabilities", updated_role["result"])
+
+    def test_role_workspace_crud_clear_missing_and_preserve_external_dir(self) -> None:
+        """验证角色工作区配置、空串清空恢复默认、外部目录缺失容错及删角不误删外部目录。"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            data_dir = str(base / "data")
+            custom_ws = base / "custom_ws"
+            custom_ws.mkdir()
+            marker = custom_ws / "user_keep.txt"
+            marker.write_text("do-not-delete", encoding="utf-8")
+            missing_ws = base / "does_not_exist"
+
+            (
+                bad_rel,
+                bad_missing,
+                created_empty,
+                created_custom,
+                cleared_custom,
+            ) = session(
+                data_dir,
+                command(
+                    "roles.create",
+                    name="相对路径",
+                    soul="测试",
+                    workspace_dir="relative/ws",
+                ),
+                command(
+                    "roles.create",
+                    name="不存在目录",
+                    soul="测试",
+                    workspace_dir=str(missing_ws),
+                ),
+                command(
+                    "roles.create",
+                    name="空串默认",
+                    soul="温和",
+                    workspace_dir="   ",
+                ),
+                command(
+                    "roles.create",
+                    name="自定义目录",
+                    soul="务实",
+                    workspace_dir=str(custom_ws),
+                ),
+                command(
+                    "roles.update",
+                    role_id="missing-id-placeholder",
+                    name="x",
+                    soul="y",
+                ),
+            )
+            self.assertIn("绝对路径", bad_rel["error"])
+            self.assertIn("不存在", bad_missing["error"])
+            self.assertIn("error", cleared_custom)
+            self.assertIsNone(created_empty["result"]["workspace_dir"])
+            default_dir = Path(created_empty["result"]["effective_workspace_dir"])
+            self.assertTrue(default_dir.is_dir())
+            self.assertEqual(created_custom["result"]["workspace_dir"], str(custom_ws))
+            self.assertEqual(
+                created_custom["result"]["effective_workspace_dir"], str(custom_ws)
+            )
+
+            # Update keeping custom, clearing to default, then re-attaching and deleting external dir
+            kept, cleared, reattached = session(
+                data_dir,
+                command(
+                    "roles.update",
+                    role_id=created_custom["result"]["id"],
+                    name="自定义目录·改",
+                    soul="务实",
+                ),
+                command(
+                    "roles.update",
+                    role_id=created_custom["result"]["id"],
+                    name="自定义目录·改",
+                    soul="务实",
+                    workspace_dir="",
+                ),
+                command(
+                    "roles.update",
+                    role_id=created_custom["result"]["id"],
+                    name="自定义目录·改",
+                    soul="务实",
+                    workspace_dir=str(custom_ws),
+                ),
+            )
+            self.assertEqual(kept["result"]["workspace_dir"], str(custom_ws))
+            self.assertIsNone(cleared["result"]["workspace_dir"])
+            self.assertEqual(
+                cleared["result"]["effective_workspace_dir"],
+                str(Path(data_dir) / "workspaces" / created_custom["result"]["id"]),
+            )
+            self.assertTrue(Path(cleared["result"]["effective_workspace_dir"]).is_dir())
+            self.assertEqual(reattached["result"]["workspace_dir"], str(custom_ws))
+
+            # Deleting roles cleans managed default dir, never deletes external custom_ws
+            del_default, del_custom = session(
+                data_dir,
+                command("roles.delete", role_id=created_empty["result"]["id"]),
+                command("roles.delete", role_id=created_custom["result"]["id"]),
+            )
+            self.assertIsNone(del_default["result"])
+            self.assertIsNone(del_custom["result"])
+            self.assertFalse(default_dir.exists())
+            self.assertTrue(marker.is_file())
+
+            # External deletion of custom_ws does not crash roles.list / roles.get
+            temp_ws = base / "ephemeral_ws"
+            temp_ws.mkdir()
+            (ephemeral_role,) = session(
+                data_dir,
+                command(
+                    "roles.create",
+                    name="外部删除测试",
+                    soul="温和",
+                    workspace_dir=str(temp_ws),
+                ),
+            )
+            temp_ws.rmdir()
+            listed_after, fetched_after = session(
+                data_dir,
+                command("roles.list"),
+                command("roles.get", role_id=ephemeral_role["result"]["id"]),
+            )
+            self.assertEqual(len(listed_after["result"]), 1)
+            self.assertEqual(fetched_after["result"]["workspace_dir"], str(temp_ws))
 
     def test_desktop_approval_rpc_pending_history_reject_and_approve(self) -> None:
         """验证桌面子进程审批流：pending_approvals、chat.history、拒绝带理由与批准执行。"""
@@ -1906,7 +2047,7 @@ class DesktopTest(unittest.TestCase):
                             process.stdout,
                             1,
                             "settings.update",
-                            default_workspace_dir=None,
+                            allowed_directories=[],
                             workspace_read_enabled=True,
                             workspace_write_enabled=True,
                             web_enabled=True,

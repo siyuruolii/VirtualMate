@@ -180,6 +180,13 @@ test(
           "search_history",
           "save_memory",
           "archive_memory",
+          "list_dir",
+          "glob",
+          "read",
+          "grep",
+          "write",
+          "edit",
+          "delete_file",
           "web_fetch",
           "explore",
         ],
@@ -457,7 +464,7 @@ test(
       failedSave.text("会保存失败");
       await page.locator("[data-streaming]").getByText("会保存失败").waitFor();
       const database = new DatabaseSync(
-        path.join(dataDir, "virtualmate-v7.sqlite3"),
+        path.join(dataDir, "virtualmate-v8.sqlite3"),
       );
       try {
         database.exec("BEGIN IMMEDIATE");
