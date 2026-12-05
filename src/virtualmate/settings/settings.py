@@ -1,5 +1,6 @@
-"""定义应用级全局工具能力开关与默认工作区配置模型。"""
+"""定义应用级全局工具能力开关与全局目录白名单配置模型。"""
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
@@ -10,16 +11,16 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     ValidationInfo,
+    field_validator,
 )
 
+MAX_ALLOWED_DIRECTORIES = 32
 
-def _normalize_optional_dir(value: object) -> object:
-    """将空字符串或纯空白字符串归一化为 None，其余值保留原样以维持严格类型校验。"""
+
+def _strip_dir_str(value: object) -> object:
+    """若为字符串则去除首尾空白，保留非字符串值交由严格校验拦截。"""
     if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        return stripped
+        return value.strip()
     return value
 
 
@@ -30,39 +31,58 @@ def _should_check_dir_exists(info: ValidationInfo) -> bool:
     return True
 
 
-def _validate_existing_abs_dir(value: str | None, info: ValidationInfo) -> str | None:
-    """校验非空默认工作区路径为绝对路径，并在写入校验时要求目录已存在且可访问。"""
-    if value is None:
-        return None
+def _validate_allowed_dir(value: str, info: ValidationInfo) -> str:
+    """校验允许目录为绝对路径并规范化，写入时要求目录已存在且可访问。"""
+    if not value:
+        raise ValueError("目录白名单条目不能为空。")
     if "\0" in value:
-        raise ValueError("默认工作区目录路径不能包含空字符。")
+        raise ValueError("目录白名单路径不能包含空字符。")
     path = Path(value)
     if not path.is_absolute():
-        raise ValueError("默认工作区目录必须是绝对路径。")
+        raise ValueError("目录白名单条目必须是绝对路径。")
     if _should_check_dir_exists(info):
         try:
             resolved = path.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
-            raise ValueError("默认工作区目录不存在或不可访问。") from exc
+            raise ValueError("目录白名单条目不存在或不可访问。") from exc
         if not resolved.is_dir():
-            raise ValueError("默认工作区路径必须是目录。")
-    return str(path)
+            raise ValueError("目录白名单条目必须是目录。")
+        return str(resolved)
+    return os.path.normpath(str(path))
 
 
-type OptionalWorkspaceDir = Annotated[
-    str | None,
-    BeforeValidator(_normalize_optional_dir),
-    AfterValidator(_validate_existing_abs_dir),
+type AllowedDir = Annotated[
+    str,
+    BeforeValidator(_strip_dir_str),
+    AfterValidator(_validate_allowed_dir),
 ]
 
 
 class GlobalCapabilitySettings(BaseModel):
-    """应用级工具能力总开关与全局默认工作区配置。"""
+    """应用级工具能力总开关与全局信任目录白名单配置。"""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
-    default_workspace_dir: OptionalWorkspaceDir = None
+    allowed_directories: tuple[AllowedDir, ...] = ()
     workspace_read_enabled: bool = True
     workspace_write_enabled: bool = True
     web_enabled: bool = True
     host_command_enabled: bool = False
+
+    @field_validator("allowed_directories")
+    @classmethod
+    def _deduplicate_and_bound_allowed_directories(
+        cls, value: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        """按出现顺序去重并限制目录白名单最多 32 条。"""
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            key = os.path.normcase(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(item)
+        if len(deduped) > MAX_ALLOWED_DIRECTORIES:
+            raise ValueError(f"目录白名单最多支持 {MAX_ALLOWED_DIRECTORIES} 个目录。")
+        return tuple(deduped)

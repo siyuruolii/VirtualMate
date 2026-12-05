@@ -1,6 +1,7 @@
 """公开 Agent 内置工具并装配工作区、网页与角色记忆/历史回忆工具。"""
 
 from pathlib import Path
+from typing import cast
 
 from ..memory import HistoryReader, MemoryStore
 from ..tool import Tool
@@ -39,22 +40,26 @@ def workspace_tools(project_root: Path) -> tuple[Tool, ...]:
     return read_tool(root), write_tool(root), edit_tool(root), bash_tool(root)
 
 
-def workspace_read_tools(workspace_root: Path) -> tuple[Tool, ...]:
-    """按规范顺序装配绑定工作区根目录的三枚只读工具。"""
+def workspace_read_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定可选工作区根目录的三枚只读工具。"""
+    root = cast("Path", workspace_root)
     return (
-        find_files_tool(workspace_root),
-        read_tool(workspace_root),
-        search_files_tool(workspace_root),
+        find_files_tool(root),
+        read_tool(root),
+        search_files_tool(root),
     )
 
 
-def workspace_write_tools(workspace_root: Path) -> tuple[Tool, ...]:
-    """按规范顺序装配绑定工作区根目录的三枚写入/删除工具。"""
-    return (
-        write_tool(workspace_root),
-        edit_tool(workspace_root),
-        delete_file_tool(workspace_root),
-    )
+def workspace_write_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定可选工作区根目录的写入工具；无工作区时省略 delete_file。"""
+    root = cast("Path", workspace_root)
+    tools: list[Tool] = [
+        write_tool(root),
+        edit_tool(root),
+    ]
+    if workspace_root is not None:
+        tools.append(delete_file_tool(workspace_root))
+    return tuple(tools)
 
 
 def web_tools() -> tuple[Tool, ...]:

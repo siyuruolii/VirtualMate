@@ -51,7 +51,7 @@ from virtualmate.agent import (
 from virtualmate.conversations import CompactionEntry, Conversations, MessageEntry
 from virtualmate.messages import TextContent, UserMessage
 from virtualmate.role_memory import RoleMemories
-from virtualmate.roles import Roles
+from virtualmate.roles import Roles, WorkspaceStore
 from virtualmate.settings import AppSettings
 
 from ._approval import _RunApprovalCoordinator
@@ -165,6 +165,7 @@ class Chat:
         tools: tuple[Tool, ...] = (),
         settings: AppSettings | None = None,
         project_root: Path | None = None,
+        workspaces: WorkspaceStore | None = None,
         capture: TraceCaptureConfig = TraceCaptureConfig(),
         observer_factories: Sequence[ObserverFactory] = (),
         pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
@@ -199,6 +200,7 @@ class Chat:
         self.tools = tools
         self.settings = settings
         self.project_root = project_root
+        self.workspaces = workspaces
         self.trace_sink = trace_sink
         self.capture = capture
         self.observer_factories = tuple(observer_factories)
@@ -669,6 +671,9 @@ class Chat:
             assembled = assemble_turn_tools(
                 global_settings=self.settings.get(),
                 project_root=self.project_root,
+                role_id=role_id,
+                role_workspace_dir=role.workspace_dir,
+                workspaces=self.workspaces,
                 memory_store=memory_store,
                 history_reader=history_reader,
                 history=history,

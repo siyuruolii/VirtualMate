@@ -19,6 +19,7 @@ from ..permission.path_guard import (
     TRASH_DIR_NAME,
     check_workspace_path,
     is_sensitive_path,
+    resolve_fs_path,
 )
 from ..tool import INTERRUPTED, StopSignal, ToolError, TransientToolError
 
@@ -108,8 +109,10 @@ def _check_entry(path: Path, *, directory: bool, rel_path: str | None = None) ->
     return True
 
 
-def target(root: Path, raw: str, *, create_parents: bool = False) -> Path:
-    """从调用方指定的绝对根目录逐段校验路径，必要时创建普通父目录。"""
+def _strict_workspace_target(
+    root: Path, raw: str, *, create_parents: bool = False
+) -> Path:
+    """从工作区根目录逐段 lstat 校验常规文件，拒绝符号链接、重解析点与硬链接（供软删除专用）。"""
     parts = _parts(raw)
     if not root.is_absolute():
         raise ValueError("文件工具根目录必须是绝对路径。")
@@ -131,42 +134,61 @@ def target(root: Path, raw: str, *, create_parents: bool = False) -> Path:
     return destination
 
 
-def resolve_workspace_entry(
-    root: Path, raw: str, *, allow_dot: bool = False
-) -> tuple[str, Path]:
-    """逐段校验工作区起始目录或文件路径，拒绝符号链接、重解析点与敏感路径。"""
-    normalized, path_error = check_workspace_path(raw, allow_dot=allow_dot)
-    if path_error is not None or normalized is None:
-        raise ToolError(path_error or "请提供工作区内的有效相对路径。")
-    if not root.is_absolute():
+def target(root: Path | None, raw: str, *, create_parents: bool = False) -> Path:
+    """解析目标常规文件路径（支持工作区相对、绝对与 ~ 路径并双检敏感清单），必要时创建父目录。"""
+    if root is not None and not root.is_absolute():
         raise ValueError("文件工具根目录必须是绝对路径。")
-    parts = () if normalized == "." else tuple(normalized.split("/"))
-    current = Path(root.anchor)
-    for part in root.parts[1:]:
-        current = current / part
-        if not _check_entry(current, directory=True, rel_path=normalized):
-            raise ToolError("工作区目录不存在。")
-    for part in parts[:-1]:
-        current = current / part
-        if not _check_entry(current, directory=True, rel_path=normalized):
-            raise ToolError("目标路径不存在。")
-    if not parts:
-        return ".", current
-    resolved = current / parts[-1]
+    resolved, path_error = resolve_fs_path(raw, root, allow_dot=False)
+    if path_error is not None or resolved is None:
+        raise ToolError(path_error or "文件路径无效。")
+    if create_parents:
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise _translate_os_error(error, raw) from error
     try:
-        entry = resolved.lstat()
+        entry = resolved.stat()
+    except FileNotFoundError:
+        return resolved
+    except OSError as error:
+        raise _translate_os_error(error, raw) from error
+    if stat.S_ISDIR(entry.st_mode):
+        raise ToolError("目标路径是目录，仅支持常规文件。")
+    if not stat.S_ISREG(entry.st_mode):
+        raise ToolError("只允许访问常规文件。")
+    return resolved
+
+
+def resolve_workspace_entry(
+    root: Path | None, raw: str, *, allow_dot: bool = False
+) -> tuple[str, Path]:
+    """解析目录或常规文件入口路径（允许普通符号链接，双检敏感路径清单）。"""
+    if root is not None and not root.is_absolute():
+        raise ValueError("文件工具根目录必须是绝对路径。")
+    resolved, path_error = resolve_fs_path(raw, root, allow_dot=allow_dot)
+    if path_error is not None or resolved is None:
+        raise ToolError(path_error or "文件路径无效。")
+    try:
+        entry = resolved.stat()
     except FileNotFoundError as error:
         raise ToolError("目标路径不存在。") from error
     except OSError as error:
-        raise _translate_os_error(error, normalized) from error
-    if is_link_or_reparse(entry):
-        raise ToolError("工作区路径不能经过链接或重解析点。")
-    if not (
-        stat.S_ISDIR(entry.st_mode)
-        or (stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1)
-    ):
-        raise ToolError("只允许访问工作区内的常规文件或目录。")
-    return normalized, resolved
+        raise _translate_os_error(error, raw) from error
+    if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode)):
+        raise ToolError("只允许访问常规文件或目录。")
+
+    label = resolved.as_posix().rstrip("/")
+    if root is not None:
+        try:
+            resolved_root = root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            resolved_root = None
+        if resolved_root is not None:
+            if resolved == resolved_root:
+                label = "."
+            elif resolved.is_relative_to(resolved_root):
+                label = resolved.relative_to(resolved_root).as_posix()
+    return label, resolved
 
 
 def iter_workspace_files(
@@ -250,7 +272,7 @@ def delete_regular_file(root: Path, raw_path: str) -> tuple[str, str]:
     normalized, path_error = check_workspace_path(raw_path, allow_dot=False)
     if path_error is not None or normalized is None:
         raise ToolError(path_error or "请提供工作区内的相对文件路径。")
-    source = target(root, normalized, create_parents=False)
+    source = _strict_workspace_target(root, normalized, create_parents=False)
     try:
         entry = source.lstat()
     except FileNotFoundError as error:
@@ -279,7 +301,7 @@ def delete_regular_file(root: Path, raw_path: str) -> tuple[str, str]:
     trash_dest = trash_dir / trash_name
 
     # 在原子替换前最后一次复核源路径，缩窄 TOCTOU 窗口。
-    verified_source = target(root, normalized, create_parents=False)
+    verified_source = _strict_workspace_target(root, normalized, create_parents=False)
     try:
         os.replace(verified_source, trash_dest)
     except OSError as error:
@@ -310,7 +332,7 @@ def match_workspace_glob(rel_posix: str, start_rel: str, pattern: str) -> bool:
     return PurePosixPath(rel_to_start).full_match(normalized)
 
 
-def _file_lock_for(root: Path, raw: str) -> asyncio.Lock:
+def _file_lock_for(root: Path | None, raw: str) -> asyncio.Lock:
     """按标准化路径共享仍在使用的进程内锁，不永久保留历史路径。"""
     path = target(root, raw)
     key = os.path.normcase(str(path.resolve()))
@@ -338,7 +360,9 @@ def read_text(target: Path, *, rel_path: str | None = None) -> str:
         raise ToolError("文件不是有效的 UTF-8 文本。") from error
 
 
-def replace_text(root: Path, path: str, content: str, *, create_parents: bool) -> None:
+def replace_text(
+    root: Path | None, path: str, content: str, *, create_parents: bool
+) -> None:
     """先写完整的同目录临时文件，再替换目标；失败时不直接覆盖。"""
     payload = content.encode("utf-8")
     if len(payload) > MAX_FILE_BYTES:
@@ -364,7 +388,7 @@ def replace_text(root: Path, path: str, content: str, *, create_parents: bool) -
 
 @asynccontextmanager
 async def file_lock(
-    root: Path, path: str, signal: StopSignal | None
+    root: Path | None, path: str, signal: StopSignal | None
 ) -> AsyncIterator[None]:
     """等待共享文件锁时可停止；通过检查点后持锁直到操作收尾。"""
     if signal is not None and signal.is_set():
