@@ -36,25 +36,29 @@ from .write_file import WRITE_FILE_TOOL as WRITE_FILE_TOOL
 from .write_file import write_file_tool as write_file_tool
 
 
-def workspace_tools(project_root: Path) -> tuple[Tool, ...]:
+def workspace_tools(
+    project_root: Path, *, vision_enabled: bool = False
+) -> tuple[Tool, ...]:
     """用显式配置的项目工作区装配基础文件读写与命令工具（保持向后兼容）。"""
     if not project_root.is_absolute() or not project_root.is_dir():
         raise ValueError("VIRTUALMATE_PROJECT_ROOT 必须是已存在目录的绝对路径。")
     root = project_root.resolve(strict=True) / ".virtualmate" / "workspace"
     return (
-        read_file_tool(root),
+        read_file_tool(root, vision_enabled=vision_enabled),
         write_file_tool(root),
         edit_file_tool(root),
         bash_tool(root),
     )
 
 
-def workspace_read_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
-    """按规范顺序装配绑定可选工作区根目录的四枚只读工具。"""
+def workspace_read_tools(
+    workspace_root: Path | None, *, vision_enabled: bool = False
+) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定可选工作区根目录的四枚只读工具，可选开启 read_file 视觉读图。"""
     return (
         list_dir_tool(workspace_root),
         glob_tool(workspace_root),
-        read_file_tool(workspace_root),
+        read_file_tool(workspace_root, vision_enabled=vision_enabled),
         grep_tool(workspace_root),
     )
 

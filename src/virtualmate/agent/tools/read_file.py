@@ -1,4 +1,4 @@
-"""提供按行流式读取文本文件（支持工作区外路径、大文件游标与超长单行分页）的工具。"""
+"""提供按行流式读取文本文件（支持工作区外路径、大文件游标与超长单行分页）及图片读取的工具。"""
 
 import asyncio
 import os
@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import Field, JsonValue
 
 from virtualmate.adapters.provider import ToolDefinition
-from virtualmate.messages import ToolResult
+from virtualmate.messages import TextContent, ToolResult
 
 from ..tool import (
     INTERRUPTED,
@@ -24,6 +24,12 @@ from ._file_io import (
     _translate_os_error,
     resolve_existing_file,
     truncate_utf8_by_bytes,
+)
+from ._image_io import (
+    ImageMimeType,
+    detect_image_mime,
+    load_image_attachment,
+    probe_image_info,
 )
 
 MAX_READ_BYTES = 50 * 1024
@@ -148,12 +154,72 @@ def _format_single_line_page(
     return ToolResult.from_text(body + footer, metadata=metadata)
 
 
-def _read(
-    root: Path | None, request: _ReadInput, signal: StopSignal | None = None
+def _read_image_result(
+    file_path: Path,
+    *,
+    rel_path: str,
+    image_mime: ImageMimeType,
+    total_bytes: int,
+    vision_enabled: bool,
 ) -> ToolResult:
-    """流式按行读取文本文件片段，返回带 1-based 行号与分级续读游标的结果。"""
+    """根据视觉开关返回本地图片的安全元信息占位或经压缩编码的瞬态图片结果。"""
+    if not vision_enabled:
+        info = probe_image_info(
+            file_path, mime_type=image_mime, total_bytes=total_bytes
+        )
+        return ToolResult.from_text(
+            f"[图片文件 {rel_path}（{info.mime_type}，{info.width}x{info.height}，{total_bytes} B）；当前模型未开启视觉能力（VIRTUALMATE_MODEL_VISION），无法查看图片内容。]",
+            metadata={
+                "path": rel_path,
+                "kind": "image",
+                "mime_type": info.mime_type,
+                "width": info.width,
+                "height": info.height,
+                "total_bytes": total_bytes,
+                "vision_enabled": False,
+            },
+        )
+    encoded = load_image_attachment(
+        file_path,
+        mime_type=image_mime,
+        total_bytes=total_bytes,
+        label=rel_path,
+    )
+    attachment = encoded.attachment
+    return ToolResult(
+        content=(
+            TextContent(
+                text=(
+                    f"[已读取图片文件 {rel_path}（{attachment.mime_type}，"
+                    f"{attachment.width}x{attachment.height}，原始 {total_bytes} B）]"
+                )
+            ),
+        ),
+        metadata={
+            "path": rel_path,
+            "kind": "image",
+            "mime_type": attachment.mime_type,
+            "width": attachment.width,
+            "height": attachment.height,
+            "total_bytes": total_bytes,
+            "vision_enabled": True,
+            "compressed": encoded.compressed,
+        },
+        ephemeral_images=(attachment,),
+    )
+
+
+def _read(
+    root: Path | None,
+    request: _ReadInput,
+    signal: StopSignal | None = None,
+    *,
+    vision_enabled: bool = False,
+) -> ToolResult:
+    """流式按行读取文本文件片段或本地图片，返回带 1-based 行号与分级续读游标的结果或图片结果。"""
     file_path = resolve_existing_file(root, request.path)
     max_lines = min(request.limit or MAX_READ_LINES, MAX_READ_LINES)
+    detected_image: tuple[ImageMimeType, int] | None = None
     try:
         with file_path.open("rb") as source:
             total_bytes = os.fstat(source.fileno()).st_size
@@ -168,123 +234,139 @@ def _read(
                         "total_bytes": 0,
                     },
                 )
-            if _looks_binary(head):
-                raise ToolError(
-                    "read_file 工具仅支持读取文本文件，检测到不可读的二进制内容。"
-                )
+            image_mime = detect_image_mime(head)
+            if image_mime is not None:
+                detected_image = (image_mime, total_bytes)
+            else:
+                if _looks_binary(head):
+                    raise ToolError(
+                        "read_file 工具仅支持读取文本文件，检测到不可读的二进制内容。"
+                    )
 
-            source.seek(0)
-            line_no = 0
-            had_decode_errors = False
+                source.seek(0)
+                line_no = 0
+                had_decode_errors = False
 
-            while line_no + 1 < request.offset:
-                raw_skip = source.readline()
-                if not raw_skip:
+                while line_no + 1 < request.offset:
+                    raw_skip = source.readline()
+                    if not raw_skip:
+                        raise ToolError(f"起始行超出文件范围；文件共 {line_no} 行。")
+                    line_no += 1
+                    if (
+                        signal is not None
+                        and line_no % _STOP_CHECK_LINE_INTERVAL == 0
+                        and signal.is_set()
+                    ):
+                        raise ToolError(INTERRUPTED)
+
+                if request.char_offset is not None:
+                    target_raw = source.readline()
+                    if not target_raw:
+                        raise ToolError(f"起始行超出文件范围；文件共 {line_no} 行。")
+                    line_no += 1
+                    line_text, line_err = _decode_line(
+                        target_raw, strip_bom=(line_no == 1)
+                    )
+                    had_decode_errors = had_decode_errors or line_err
+                    peek = source.readline()
+                    has_next_line = bool(peek)
+                    total_lines: int | None = None
+                    if total_bytes <= MAX_FILE_BYTES:
+                        total_lines = line_no + (1 if peek else 0)
+                        if peek:
+                            while source.readline():
+                                total_lines += 1
+                    elif not has_next_line:
+                        total_lines = line_no
+                    return _format_single_line_page(
+                        request=request,
+                        line_text=line_text,
+                        char_start=request.char_offset,
+                        has_next_line=has_next_line,
+                        total_lines=total_lines,
+                        total_bytes=total_bytes,
+                        had_decode_errors=had_decode_errors,
+                    )
+
+                selected: list[str] = []
+                used_bytes = 0
+                has_more = False
+                overflow_line: str | None = None
+
+                while len(selected) < max_lines:
+                    raw_line = source.readline()
+                    if not raw_line:
+                        break
+                    current_lineno = line_no + 1
+                    line_text, line_err = _decode_line(
+                        raw_line, strip_bom=(current_lineno == 1)
+                    )
+                    formatted = f"{current_lineno:6}→{line_text}"
+                    sep_bytes = 1 if selected else 0
+                    line_bytes = len(formatted.encode("utf-8")) + sep_bytes
+                    if used_bytes + line_bytes > MAX_READ_BYTES:
+                        if not selected:
+                            line_no = current_lineno
+                            had_decode_errors = had_decode_errors or line_err
+                            overflow_line = line_text
+                        else:
+                            has_more = True
+                        break
+                    line_no = current_lineno
+                    had_decode_errors = had_decode_errors or line_err
+                    selected.append(formatted)
+                    used_bytes += line_bytes
+
+                if overflow_line is not None:
+                    peek = source.readline()
+                    has_next_line = bool(peek)
+                    counted_lines: int | None = None
+                    if total_bytes <= MAX_FILE_BYTES:
+                        counted_lines = line_no + (1 if peek else 0)
+                        if peek:
+                            while source.readline():
+                                counted_lines += 1
+                    elif not has_next_line:
+                        counted_lines = line_no
+                    return _format_single_line_page(
+                        request=request,
+                        line_text=overflow_line,
+                        char_start=0,
+                        has_next_line=has_next_line,
+                        total_lines=counted_lines,
+                        total_bytes=total_bytes,
+                        had_decode_errors=had_decode_errors,
+                    )
+
+                if not selected:
                     raise ToolError(f"起始行超出文件范围；文件共 {line_no} 行。")
-                line_no += 1
-                if (
-                    signal is not None
-                    and line_no % _STOP_CHECK_LINE_INTERVAL == 0
-                    and signal.is_set()
-                ):
-                    raise ToolError(INTERRUPTED)
 
-            if request.char_offset is not None:
-                target_raw = source.readline()
-                if not target_raw:
-                    raise ToolError(f"起始行超出文件范围；文件共 {line_no} 行。")
-                line_no += 1
-                line_text, line_err = _decode_line(target_raw, strip_bom=(line_no == 1))
-                had_decode_errors = had_decode_errors or line_err
-                peek = source.readline()
-                has_next_line = bool(peek)
-                total_lines: int | None = None
+                if not has_more:
+                    has_more = bool(source.readline())
+
+                end_line = line_no
+                next_offset = end_line + 1 if has_more else None
+
+                exact_total_lines: int | None = None
                 if total_bytes <= MAX_FILE_BYTES:
-                    total_lines = line_no + (1 if peek else 0)
-                    if peek:
+                    exact_total_lines = end_line + (1 if has_more else 0)
+                    if has_more:
                         while source.readline():
-                            total_lines += 1
-                elif not has_next_line:
-                    total_lines = line_no
-                return _format_single_line_page(
-                    request=request,
-                    line_text=line_text,
-                    char_start=request.char_offset,
-                    has_next_line=has_next_line,
-                    total_lines=total_lines,
-                    total_bytes=total_bytes,
-                    had_decode_errors=had_decode_errors,
-                )
-
-            selected: list[str] = []
-            used_bytes = 0
-            has_more = False
-            overflow_line: str | None = None
-
-            while len(selected) < max_lines:
-                raw_line = source.readline()
-                if not raw_line:
-                    break
-                current_lineno = line_no + 1
-                line_text, line_err = _decode_line(
-                    raw_line, strip_bom=(current_lineno == 1)
-                )
-                formatted = f"{current_lineno:6}→{line_text}"
-                sep_bytes = 1 if selected else 0
-                line_bytes = len(formatted.encode("utf-8")) + sep_bytes
-                if used_bytes + line_bytes > MAX_READ_BYTES:
-                    if not selected:
-                        line_no = current_lineno
-                        had_decode_errors = had_decode_errors or line_err
-                        overflow_line = line_text
-                    else:
-                        has_more = True
-                    break
-                line_no = current_lineno
-                had_decode_errors = had_decode_errors or line_err
-                selected.append(formatted)
-                used_bytes += line_bytes
-
-            if overflow_line is not None:
-                peek = source.readline()
-                has_next_line = bool(peek)
-                counted_lines: int | None = None
-                if total_bytes <= MAX_FILE_BYTES:
-                    counted_lines = line_no + (1 if peek else 0)
-                    if peek:
-                        while source.readline():
-                            counted_lines += 1
-                elif not has_next_line:
-                    counted_lines = line_no
-                return _format_single_line_page(
-                    request=request,
-                    line_text=overflow_line,
-                    char_start=0,
-                    has_next_line=has_next_line,
-                    total_lines=counted_lines,
-                    total_bytes=total_bytes,
-                    had_decode_errors=had_decode_errors,
-                )
-
-            if not selected:
-                raise ToolError(f"起始行超出文件范围；文件共 {line_no} 行。")
-
-            if not has_more:
-                has_more = bool(source.readline())
-
-            end_line = line_no
-            next_offset = end_line + 1 if has_more else None
-
-            exact_total_lines: int | None = None
-            if total_bytes <= MAX_FILE_BYTES:
-                exact_total_lines = end_line + (1 if has_more else 0)
-                if has_more:
-                    while source.readline():
-                        exact_total_lines += 1
-            elif not has_more:
-                exact_total_lines = end_line
+                            exact_total_lines += 1
+                elif not has_more:
+                    exact_total_lines = end_line
     except OSError as error:
         raise _translate_os_error(error, request.path) from error
+
+    if detected_image is not None:
+        image_mime, image_bytes = detected_image
+        return _read_image_result(
+            file_path,
+            rel_path=request.path,
+            image_mime=image_mime,
+            total_bytes=image_bytes,
+            vision_enabled=vision_enabled,
+        )
 
     if exact_total_lines is not None and total_bytes <= MAX_FILE_BYTES:
         if next_offset is not None:
@@ -322,25 +404,35 @@ def _read(
     return ToolResult.from_text("\n".join(selected) + footer, metadata=metadata)
 
 
-def read_file_tool(root: Path | None) -> Tool:
-    """为调用方指定的可选工作区根目录创建 read_file 工具。"""
+def read_file_tool(root: Path | None, *, vision_enabled: bool = False) -> Tool:
+    """为调用方指定的可选工作区根目录创建 read_file 工具，支持可选多模态图片读取。"""
 
     async def execute(
         arguments: dict[str, JsonValue],
         _report: ToolProgress,
         signal: StopSignal | None = None,
     ) -> ToolResult:
-        """按行流式读取文本文件片段，支持大文件游标与超长单行字符分页。"""
+        """按行流式读取文本文件片段或本地图片，支持大文件游标、超长单行分页与图片视觉读取。"""
         if signal is not None and signal.is_set():
             raise ToolError(INTERRUPTED)
         return await asyncio.to_thread(
-            _read, root, _ReadInput.model_validate(arguments), signal
+            _read,
+            root,
+            _ReadInput.model_validate(arguments),
+            signal,
+            vision_enabled=vision_enabled,
         )
+
+    description = (
+        "按行读取文本文件与图片（支持工作区相对、绝对或 ~ 路径，文本单次上限 400 行 / 50 KiB，支持 PNG/JPEG/WebP/GIF 图片）；读文件优先于 bash。"
+        if vision_enabled
+        else "按行读取文本文件与图片元信息（支持工作区相对、绝对或 ~ 路径，文本单次上限 400 行 / 50 KiB）；读文件优先于 bash。"
+    )
 
     return Tool(
         ToolDefinition(
             READ_FILE_TOOL,
-            "按行读取文本文件（支持工作区相对、绝对或 ~ 路径，单次上限 400 行 / 50 KiB，支持大文件流式续读与超长单行分页）；读文件优先于 bash。",
+            description,
             build_tool_parameters(_ReadInput),
         ),
         execute,

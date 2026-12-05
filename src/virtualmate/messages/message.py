@@ -9,6 +9,7 @@ from pydantic import (
     Field,
     JsonValue,
     NonNegativeInt,
+    PositiveInt,
     model_validator,
 )
 
@@ -86,14 +87,27 @@ class AssistantMessage(BaseModel):
         return self
 
 
+class ImageAttachment(BaseModel):
+    """仅在运行期内存中随工具结果流转的瞬态图片载荷，禁止持久化。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    mime_type: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
+    data_base64: str = Field(min_length=1)
+    width: PositiveInt
+    height: PositiveInt
+    label: str = ""
+
+
 class ToolResult(BaseModel):
-    """承载工具输出、失败标记和可序列化的执行元数据。"""
+    """承载工具输出、失败标记、可序列化执行元数据与可选瞬态图片载荷。"""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     content: tuple[TextContent, ...]
     is_error: bool = False
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
+    ephemeral_images: tuple[ImageAttachment, ...] = Field(default=(), exclude=True)
 
     @classmethod
     def from_text(
@@ -112,13 +126,20 @@ class ToolResult(BaseModel):
 
 
 class ToolResultMessage(ToolResult):
-    """为工具结果附加调用与消息标识，旧消息的元数据默认为空。"""
+    """为工具结果附加调用与消息标识，严禁携带瞬态图片载荷。"""
 
     role: Literal["tool"] = "tool"
     message_id: str
     tool_call_id: str
     name: str
     is_error: bool = Field()
+
+    @model_validator(mode="after")
+    def reject_ephemeral_images(self) -> Self:
+        """禁止将瞬态图片载荷写入可持久化的 ToolResultMessage。"""
+        if self.ephemeral_images:
+            raise ValueError("ToolResultMessage 不允许携带 ephemeral_images。")
+        return self
 
 
 type Message = Annotated[

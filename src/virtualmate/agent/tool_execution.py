@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pydantic import JsonValue, ValidationError
 
 from virtualmate.messages import (
+    ImageAttachment,
     TextContent,
     ToolCallContent,
     ToolResult,
@@ -86,11 +87,12 @@ class ToolProgressSnapshot:
 
 @dataclass(frozen=True)
 class ToolCallOutcome:
-    """交付单次工具调用的终态消息、更新后的安全状态及循环熔断标志。"""
+    """交付单次工具调用的终态消息、更新后的安全状态、循环熔断标志与瞬态图片载荷。"""
 
     message: ToolResultMessage
     security: RunSecurityState
     finalize_turn: bool = False
+    ephemeral_images: tuple[ImageAttachment, ...] = ()
 
 
 type ToolExecutionStep = (
@@ -104,11 +106,12 @@ type ToolExecutionStep = (
 
 @dataclass(frozen=True)
 class _ExecutionResult:
-    """内部承载 Stage 3 终态消息、有效可信度与是否产出内容的标记。"""
+    """内部承载 Stage 3 终态消息、有效可信度、是否产出内容标记与瞬态图片载荷。"""
 
     message: ToolResultMessage
     produced_output: bool
     effective_trust: ContentTrust = "trusted"
+    ephemeral_images: tuple[ImageAttachment, ...] = ()
 
 
 def _resolve_effective_content_trust(
@@ -366,6 +369,7 @@ async def _run_tool_body(
         _with_retry_count(tool_result(call, final_result), retries_used),
         produced_output,
         effective_trust,
+        ephemeral_images=() if final_result.is_error else final_result.ephemeral_images,
     )
 
 
@@ -550,4 +554,8 @@ async def execute_tool(
                 next_security = next_security.mark_tainted(source)
         else:
             next_security = next_security.mark_tainted(call.name)
-    yield ToolCallOutcome(message=outcome.message, security=next_security)
+    yield ToolCallOutcome(
+        message=outcome.message,
+        security=next_security,
+        ephemeral_images=outcome.ephemeral_images,
+    )
