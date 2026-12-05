@@ -48,7 +48,12 @@ from virtualmate.agent import (
     select_core_memories,
     tokens_from_units,
 )
-from virtualmate.conversations import CompactionEntry, Conversations, MessageEntry
+from virtualmate.conversations import (
+    CompactionEntry,
+    ConversationEntry,
+    Conversations,
+    MessageEntry,
+)
 from virtualmate.messages import TextContent, UserMessage
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles, WorkspaceStore
@@ -63,7 +68,12 @@ from ._memory_adapters import (
     _to_agent_memory,
 )
 from ._observers import _advance_utc_iso, _RunObserverHub, _utc_now_iso
-from ._timeline import Recovery, _project_runtime_timeline, recovery_for
+from ._timeline import (
+    Recovery,
+    _project_runtime_timeline,
+    _RuntimeTimelineProjection,
+    recovery_for,
+)
 from ._tool_assembly import (
     analyze_history_security_since_last_user,
     assemble_turn_tools,
@@ -134,6 +144,19 @@ class ActiveRun:
 
 
 @dataclass(frozen=True)
+class ResolvedModelRuntime:
+    """封装单次解析得到的模型实例、名称、上下文窗口、裁剪与压缩策略及视觉能力状态。"""
+
+    model: Model
+    model_name: str | None
+    context_window_tokens: int
+    compaction_policy: CompactionPolicy
+    vision_enabled: bool = False
+    pruning_policy: ToolResultPruningPolicy | None = None
+    image_describer: object | None = None
+
+
+@dataclass(frozen=True)
 class _FrozenMemorySnapshot:
     """缓存单角色热窗内冻结的 Tier 1 核心记忆、静态溢出目录与最近完成时间戳。"""
 
@@ -174,6 +197,7 @@ class Chat:
         clock: Callable[[], float] = monotonic,
         wall_clock: Callable[[], datetime] | None = None,
         vision_enabled: bool = False,
+        runtime_resolver: Callable[[], ResolvedModelRuntime] | None = None,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
@@ -211,6 +235,7 @@ class Chat:
         self._clock = clock
         self._wall_clock = wall_clock
         self._vision_enabled = vision_enabled
+        self._runtime_resolver = runtime_resolver
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
@@ -236,13 +261,28 @@ class Chat:
 
     @property
     def subagent_model(self) -> Model:
-        """返回只读子代理使用的模型实例，未单独指定时默认复用当前主模型。"""
-        return self._subagent_model if self._subagent_model is not None else self.model
+        """返回只读子代理使用的模型实例，未单独指定时默认复用当前解析主模型。"""
+        if self._subagent_model is not None:
+            return self._subagent_model
+        return self._resolve_runtime().model
 
     @subagent_model.setter
     def subagent_model(self, value: Model | None) -> None:
         """设置或清除独立只读子代理模型覆盖，传 None 时恢复复用主模型。"""
         self._subagent_model = value
+
+    def _resolve_runtime(self) -> ResolvedModelRuntime:
+        """解析当前生效的模型运行时配置，未注入动态解析器时包装构造期静态配置。"""
+        if self._runtime_resolver is not None:
+            return self._runtime_resolver()
+        return ResolvedModelRuntime(
+            model=self.model,
+            model_name=self._model_name,
+            context_window_tokens=self._context_window_tokens,
+            compaction_policy=self.compaction_policy,
+            vision_enabled=self._vision_enabled,
+            pruning_policy=self.pruning_policy,
+        )
 
     def _build_extra_observers(
         self, run_id: str, role_id: str, trigger: RunTrigger
@@ -342,14 +382,13 @@ class Chat:
         self.external_runs.pop(role_id, None)
         self._frozen_memories.pop(role_id, None)
 
-    def history(self, role_id: str) -> ChatHistory:
-        """校验角色并读取有序历史、恢复状态、活动运行、挂起审批详情及上下文用量统计。"""
-        self.roles.get(role_id)
-        timeline = self.conversations.timeline_for_role(role_id)
-        entries = [entry for entry in timeline if isinstance(entry, MessageEntry)]
-        latest = entries[-1].message if entries else None
-        run = self.active.get(role_id)
-        projection = _project_runtime_timeline(timeline)
+    def _build_context_stats(
+        self,
+        timeline: Sequence[ConversationEntry],
+        projection: _RuntimeTimelineProjection,
+    ) -> ContextStats:
+        """基于完整时间线投影与当前生效运行时模型配置计算上下文统计。"""
+        runtime = self._resolve_runtime()
         compactions = [
             entry for entry in timeline if isinstance(entry, CompactionEntry)
         ]
@@ -366,6 +405,30 @@ class Chat:
             else 0
         )
         active_estimated_tokens = tokens_from_units(active_units) + summary_tokens
+        return ContextStats(
+            model_name=runtime.model_name,
+            context_window_tokens=runtime.context_window_tokens,
+            compaction_trigger_tokens=runtime.compaction_policy.trigger_tokens,
+            compaction_count=len(compactions),
+            last_compaction_position=last_compaction_position,
+            active_estimated_tokens=active_estimated_tokens,
+        )
+
+    def context_stats(self, role_id: str) -> ContextStats:
+        """读取指定角色当前会话的上下文窗口用量、压缩阈值与生效模型名称。"""
+        self.roles.get(role_id)
+        timeline = self.conversations.timeline_for_role(role_id)
+        projection = _project_runtime_timeline(timeline)
+        return self._build_context_stats(timeline, projection)
+
+    def history(self, role_id: str) -> ChatHistory:
+        """校验角色并读取有序历史、恢复状态、活动运行、挂起审批详情及上下文用量统计。"""
+        self.roles.get(role_id)
+        timeline = self.conversations.timeline_for_role(role_id)
+        entries = [entry for entry in timeline if isinstance(entry, MessageEntry)]
+        latest = entries[-1].message if entries else None
+        run = self.active.get(role_id)
+        projection = _project_runtime_timeline(timeline)
         return ChatHistory(
             entries=entries,
             recovery=self.recovery.get(role_id, recovery_for(latest)),
@@ -373,14 +436,7 @@ class Chat:
             if run is not None
             else None,
             active_run_id=run.run_id if run is not None else None,
-            context_stats=ContextStats(
-                model_name=self._model_name,
-                context_window_tokens=self._context_window_tokens,
-                compaction_trigger_tokens=self.compaction_policy.trigger_tokens,
-                compaction_count=len(compactions),
-                last_compaction_position=last_compaction_position,
-                active_estimated_tokens=active_estimated_tokens,
-            ),
+            context_stats=self._build_context_stats(timeline, projection),
         )
 
     def pending_approvals(self) -> dict[str, ApprovalDetails]:
@@ -401,6 +457,17 @@ class Chat:
         if role_id in self.external_runs:
             raise ValueError("当前角色正在整理记忆，请等待结束。")
         role = self.roles.get(role_id)
+        runtime = self._resolve_runtime()
+        resolved_pruning_policy = (
+            runtime.pruning_policy
+            if runtime.pruning_policy is not None
+            else ToolResultPruningPolicy.for_context_window(
+                runtime.context_window_tokens
+            )
+        )
+        resolved_subagent_model = (
+            self._subagent_model if self._subagent_model is not None else runtime.model
+        )
         expired_ids = (
             self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
             if self._wall_clock is not None
@@ -681,11 +748,11 @@ class Chat:
                 history=history,
                 latest_user_text=latest_user_prompt,
                 extra_tools=self.tools,
-                subagent_model=self.subagent_model,
+                subagent_model=resolved_subagent_model,
                 on_subagent=hub.on_subagent,
                 trace_capture=self.capture,
                 wall_clock=self._wall_now if self._wall_clock is not None else None,
-                vision_enabled=self._vision_enabled,
+                vision_enabled=runtime.vision_enabled,
             )
             turn_tools = assembled.tools
             policy = assembled.policy
@@ -715,6 +782,9 @@ class Chat:
                 relationship=role.relationship,
                 example_dialogue=role.example_dialogue,
             ),
+            model=runtime.model,
+            pruning_policy=resolved_pruning_policy,
+            compaction_policy=runtime.compaction_policy,
             history=history,
             already_pruned_ids=projection.already_pruned_ids,
             allow_usage_anchor=projection.allow_usage_anchor,

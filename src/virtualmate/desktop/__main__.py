@@ -7,7 +7,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Callable
-from contextlib import AsyncExitStack, closing, suppress
+from contextlib import closing, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
@@ -27,10 +27,12 @@ from virtualmate.agent import (
     Model,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
+    resolve_model_context_window,
 )
 from virtualmate.application import (
     Chat,
     MemoryConsolidationOutcome,
+    ResolvedModelRuntime,
     RoleLifecycle,
     RoleMemoryLifecycle,
     SettingsLifecycle,
@@ -38,7 +40,12 @@ from virtualmate.application import (
 from virtualmate.conversations import Conversations
 from virtualmate.role_memory import RoleMemories, RoleMemory
 from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
-from virtualmate.settings import AppSettings, GlobalCapabilitySettings
+from virtualmate.settings import (
+    AppSettings,
+    GlobalCapabilitySettings,
+    ReasoningEffort,
+    SecretVault,
+)
 from virtualmate.storage import connect
 from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
 
@@ -263,23 +270,289 @@ def _dispatch_update_memory(
     )
 
 
+def _default_openai_client_factory(
+    base_url: str, api_key: str, read_timeout: float
+) -> AsyncOpenAI:
+    """按给定服务地址、密钥与读取超时构造关闭 SDK 重试的 AsyncOpenAI 客户端。"""
+    return AsyncOpenAI(
+        api_key=api_key,
+        base_url=base_url,
+        timeout=build_model_timeout(read_timeout),
+        max_retries=0,
+    )
+
+
+type _ClientCacheKey = tuple[str, str, float]
+type _ModelCacheKey = tuple[str, str | None, str, ReasoningEffort, float, int]
+
+
+class DesktopModelRuntimeManager:
+    """动态解析桌面模型运行时（UI 配置优先、无配置回退环境变量、Fixture 隔离）并缓存与回收客户端。"""
+
+    def __init__(
+        self,
+        get_settings: Callable[[], GlobalCapabilitySettings],
+        secret_vault: SecretVault,
+        *,
+        fixture_model: Model | None = None,
+        fallback_model: Model | None = None,
+        env_model_name: str | None = None,
+        env_context_window: int | None = None,
+        env_vision_enabled: bool = False,
+        read_timeout: float | None = None,
+        max_retries: int | None = None,
+        client_factory: Callable[[str, str, float], AsyncOpenAI] | None = None,
+    ) -> None:
+        """绑定全局设置读取器、内存凭据库、可选测试替代模型与环境默认参数。"""
+        self._get_settings = get_settings
+        self._secret_vault = secret_vault
+        self._fixture_model = fixture_model
+        self._fallback_model = fallback_model
+        self._env_model_name = env_model_name
+        self._env_context_window = env_context_window
+        self._env_vision_enabled = env_vision_enabled
+        self._read_timeout = read_timeout
+        self._max_retries = max_retries
+        self._client_factory = (
+            client_factory
+            if client_factory is not None
+            else _default_openai_client_factory
+        )
+        self._clients_by_slot: dict[str, tuple[_ClientCacheKey, AsyncOpenAI]] = {}
+        self._retired_clients: list[AsyncOpenAI] = []
+        self._models_by_slot: dict[str, tuple[_ModelCacheKey, OpenAIChatModel]] = {}
+
+    def _get_or_create_client(
+        self,
+        slot_id: str,
+        *,
+        base_url: str,
+        api_key: str | None,
+        read_timeout: float,
+    ) -> AsyncOpenAI | None:
+        """按槽位缓存 AsyncOpenAI 客户端，凭据或地址变更时将旧客户端移入退役回收池。"""
+        if api_key is None:
+            existing = self._clients_by_slot.pop(slot_id, None)
+            if existing is not None:
+                self._retired_clients.append(existing[1])
+            return None
+        cache_key: _ClientCacheKey = (base_url, api_key, read_timeout)
+        existing = self._clients_by_slot.get(slot_id)
+        if existing is not None:
+            if existing[0] == cache_key:
+                return existing[1]
+            self._retired_clients.append(existing[1])
+        client = self._client_factory(base_url, api_key, read_timeout)
+        self._clients_by_slot[slot_id] = (cache_key, client)
+        return client
+
+    def _get_or_create_openai_model(
+        self,
+        *,
+        slot_id: str,
+        base_url: str,
+        api_key: str | None,
+        model_id: str,
+        reasoning_effort: ReasoningEffort,
+        read_timeout: float,
+        max_retries: int,
+    ) -> OpenAIChatModel:
+        """按槽位与完整参数缓存 OpenAIChatModel 实例，配置变更时刷新实例。"""
+        model_key: _ModelCacheKey = (
+            base_url,
+            api_key,
+            model_id,
+            reasoning_effort,
+            read_timeout,
+            max_retries,
+        )
+        existing = self._models_by_slot.get(slot_id)
+        if existing is not None and existing[0] == model_key:
+            return existing[1]
+        client = self._get_or_create_client(
+            slot_id,
+            base_url=base_url,
+            api_key=api_key,
+            read_timeout=read_timeout,
+        )
+        model = OpenAIChatModel(
+            client,
+            model_id,
+            max_retries=max_retries,
+            reasoning_effort=reasoning_effort,
+        )
+        self._models_by_slot[slot_id] = (model_key, model)
+        return model
+
+    def resolve(self) -> ResolvedModelRuntime:
+        """解析当前生效的模型、上下文窗口、裁剪/压缩策略与视觉开关。"""
+        if self._fixture_model is not None:
+            fixture_name = self._env_model_name or "fixture"
+            window = (
+                self._env_context_window
+                if self._env_context_window is not None
+                else resolve_model_context_window(fixture_name)
+            )
+            return ResolvedModelRuntime(
+                model=self._fixture_model,
+                model_name=fixture_name,
+                context_window_tokens=window,
+                compaction_policy=CompactionPolicy.for_model(
+                    fixture_name, context_window_tokens=window
+                ),
+                vision_enabled=self._env_vision_enabled,
+                pruning_policy=ToolResultPruningPolicy.for_model(
+                    fixture_name, context_window_tokens=window
+                ),
+            )
+
+        settings = self._get_settings()
+        if settings.models:
+            profile = next(
+                (
+                    item
+                    for item in settings.models
+                    if item.id == settings.active_chat_model_id
+                ),
+                settings.models[0],
+            )
+            api_key = self._secret_vault.get(profile.id)
+            effective_effort: ReasoningEffort = (
+                settings.reasoning_effort if profile.supports_reasoning else "off"
+            )
+            read_timeout = (
+                self._read_timeout
+                if self._read_timeout is not None
+                else parse_model_timeout_seconds()
+            )
+            max_retries = (
+                self._max_retries
+                if self._max_retries is not None
+                else parse_model_max_retries()
+            )
+            model = self._get_or_create_openai_model(
+                slot_id=profile.id,
+                base_url=profile.base_url,
+                api_key=api_key,
+                model_id=profile.model_id,
+                reasoning_effort=effective_effort,
+                read_timeout=read_timeout,
+                max_retries=max_retries,
+            )
+            window = (
+                profile.context_window
+                if profile.context_window is not None
+                else resolve_model_context_window(profile.model_id)
+            )
+            return ResolvedModelRuntime(
+                model=model,
+                model_name=profile.model_id,
+                context_window_tokens=window,
+                compaction_policy=CompactionPolicy.for_model(
+                    profile.model_id, context_window_tokens=window
+                ),
+                vision_enabled=profile.supports_vision,
+                pruning_policy=ToolResultPruningPolicy.for_model(
+                    profile.model_id, context_window_tokens=window
+                ),
+            )
+
+        if self._fallback_model is not None:
+            fallback_name = self._env_model_name
+            window = (
+                self._env_context_window
+                if self._env_context_window is not None
+                else resolve_model_context_window(fallback_name)
+            )
+            return ResolvedModelRuntime(
+                model=self._fallback_model,
+                model_name=fallback_name,
+                context_window_tokens=window,
+                compaction_policy=CompactionPolicy.for_model(
+                    fallback_name, context_window_tokens=window
+                ),
+                vision_enabled=self._env_vision_enabled,
+                pruning_policy=ToolResultPruningPolicy.for_model(
+                    fallback_name, context_window_tokens=window
+                ),
+            )
+
+        env_model_name = (
+            self._env_model_name
+            if self._env_model_name is not None
+            else os.environ.get("OPENAI_MODEL", "deepseek-flash")
+        )
+        base_url = os.environ.get("OPENAI_BASE_URL", "https://api.deepseek.com")
+        raw_key = os.environ.get("OPENAI_API_KEY")
+        api_key = raw_key.strip() if raw_key and raw_key.strip() else None
+        read_timeout = (
+            self._read_timeout
+            if self._read_timeout is not None
+            else parse_model_timeout_seconds()
+        )
+        max_retries = (
+            self._max_retries
+            if self._max_retries is not None
+            else parse_model_max_retries()
+        )
+        model = self._get_or_create_openai_model(
+            slot_id="__env__",
+            base_url=base_url,
+            api_key=api_key,
+            model_id=env_model_name,
+            reasoning_effort="off",
+            read_timeout=read_timeout,
+            max_retries=max_retries,
+        )
+        window = (
+            self._env_context_window
+            if self._env_context_window is not None
+            else resolve_model_context_window(env_model_name)
+        )
+        return ResolvedModelRuntime(
+            model=model,
+            model_name=env_model_name,
+            context_window_tokens=window,
+            compaction_policy=CompactionPolicy.for_model(
+                env_model_name, context_window_tokens=window
+            ),
+            vision_enabled=self._env_vision_enabled,
+            pruning_policy=ToolResultPruningPolicy.for_model(
+                env_model_name, context_window_tokens=window
+            ),
+        )
+
+    async def close(self) -> None:
+        """在后端关闭、所有活动运行已收敛后安全关闭全部活跃与退役的异步模型客户端。"""
+        clients_to_close: list[AsyncOpenAI] = [
+            *(client for _, client in self._clients_by_slot.values()),
+            *self._retired_clients,
+        ]
+        self._clients_by_slot.clear()
+        self._retired_clients.clear()
+        self._models_by_slot.clear()
+        for client in clients_to_close:
+            with suppress(Exception):
+                await client.close()
+
+
 async def serve(
     data_dir: Path,
-    model: Model,
+    model: Model | None = None,
     project_root: Path | None = None,
     *,
     model_name: str | None = None,
     context_window_tokens: int | None = None,
     wall_clock: Callable[[], datetime] | None = None,
     vision_enabled: bool = False,
+    read_timeout: float | None = None,
+    max_retries: int | None = None,
+    secret_vault: SecretVault | None = None,
+    fixture_mode: bool = False,
 ) -> None:
     """按项目配置注册工具与模型自适应治理策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
-    pruning_policy = ToolResultPruningPolicy.for_model(
-        model_name, context_window_tokens=context_window_tokens
-    )
-    compaction_policy = CompactionPolicy.for_model(
-        model_name, context_window_tokens=context_window_tokens
-    )
+    is_fixture = fixture_mode or isinstance(model, FixtureModel)
+    vault = secret_vault if secret_vault is not None else SecretVault()
     project_override = _project_root_override(project_root)
     with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
@@ -295,24 +568,44 @@ async def serve(
             memories = RoleMemories(connection)
             app_settings = AppSettings(connection)
             settings_lifecycle = SettingsLifecycle(app_settings)
+            runtime_manager = DesktopModelRuntimeManager(
+                settings_lifecycle.get,
+                vault,
+                fixture_model=model if is_fixture else None,
+                fallback_model=None if is_fixture else model,
+                env_model_name=model_name,
+                env_context_window=context_window_tokens,
+                env_vision_enabled=vision_enabled,
+                read_timeout=read_timeout,
+                max_retries=max_retries,
+            )
+            initial_runtime = runtime_manager.resolve()
+            initial_pruning = (
+                initial_runtime.pruning_policy
+                if initial_runtime.pruning_policy is not None
+                else ToolResultPruningPolicy.for_context_window(
+                    initial_runtime.context_window_tokens
+                )
+            )
 
             chat = Chat(
                 roles,
                 conversations,
                 memories,
-                model,
+                initial_runtime.model,
                 trace_sink,
                 lambda update: write(Notification(update=update)),
                 settings=app_settings,
                 project_root=project_root,
                 workspaces=workspaces,
-                model_name=model_name,
-                context_window_tokens=context_window_tokens,
+                model_name=initial_runtime.model_name,
+                context_window_tokens=initial_runtime.context_window_tokens,
                 capture=TraceCaptureConfig(capture_content=_capture_content_enabled()),
-                pruning_policy=pruning_policy,
-                compaction_policy=compaction_policy,
+                pruning_policy=initial_pruning,
+                compaction_policy=initial_runtime.compaction_policy,
                 wall_clock=wall_clock,
-                vision_enabled=vision_enabled,
+                vision_enabled=initial_runtime.vision_enabled,
+                runtime_resolver=runtime_manager.resolve,
             )
 
             def emit_consolidation(
@@ -330,7 +623,8 @@ async def serve(
                 memories,
                 chat,
                 conversations=conversations,
-                model=model,
+                model=initial_runtime.model,
+                model_resolver=lambda: runtime_manager.resolve().model,
                 on_run_started=chat.register_external_run,
                 on_run_finished=chat.unregister_external_run,
                 on_consolidation=emit_consolidation,
@@ -339,6 +633,7 @@ async def serve(
                 wall_clock=wall_clock,
             )
             chat.register_close_hook(memory_lifecycle.close)
+            chat.register_close_hook(runtime_manager.close)
             role_lifecycle = RoleLifecycle(
                 roles,
                 _CombinedRoleRunGuard(chat, memory_lifecycle),
@@ -485,6 +780,7 @@ async def serve(
                         )
                     case "settings.update":
                         settings_req = UpdateSettings.model_validate(request.params)
+                        current_settings = settings_lifecycle.get()
                         updated_settings = settings_lifecycle.update(
                             GlobalCapabilitySettings(
                                 allowed_directories=tuple(
@@ -494,6 +790,10 @@ async def serve(
                                 workspace_write_enabled=settings_req.workspace_write_enabled,
                                 web_enabled=settings_req.web_enabled,
                                 host_command_enabled=settings_req.host_command_enabled,
+                                models=current_settings.models,
+                                active_chat_model_id=current_settings.active_chat_model_id,
+                                reasoning_effort=current_settings.reasoning_effort,
+                                vision_model_id=current_settings.vision_model_id,
                             )
                         )
                         return DesktopSettingsState(
@@ -591,50 +891,42 @@ async def serve(
 
 
 async def run(data_dir: Path) -> None:
-    """读取环境配置选择模型与上下文窗口，并管理真实模型客户端的生命周期。"""
+    """读取环境配置选择模型与上下文窗口，并管理动态模型运行时与客户端生命周期。"""
     mode = os.environ.get("VIRTUALMATE_MODEL_MODE")
     context_window_tokens = _parse_model_context_window()
     wall_clock = _parse_wall_clock()
     vision_enabled = parse_model_vision()
-    async with AsyncExitStack() as stack:
-        model: Model
-        model_name: str
-        if mode in ("fixture", "fixture-error", "fixture-controlled"):
-            port = (
-                int(os.environ["VIRTUALMATE_MODEL_FIXTURE_PORT"])
-                if mode == "fixture-controlled"
-                else None
-            )
-            model = FixtureModel(mode, port)
-            model_name = "fixture"
-        else:
-            model_name = os.environ.get("OPENAI_MODEL", "deepseek-flash")
-            read_timeout = parse_model_timeout_seconds()
-            max_retries = parse_model_max_retries()
-            client = (
-                await stack.enter_async_context(
-                    AsyncOpenAI(
-                        base_url=os.environ.get(
-                            "OPENAI_BASE_URL", "https://api.deepseek.com"
-                        ),
-                        timeout=build_model_timeout(read_timeout),
-                        max_retries=0,
-                    )
-                )
-                if os.environ.get("OPENAI_API_KEY")
-                else None
-            )
-            model = OpenAIChatModel(client, model_name, max_retries=max_retries)
-        project_root = os.environ.get("VIRTUALMATE_PROJECT_ROOT")
+    project_root = os.environ.get("VIRTUALMATE_PROJECT_ROOT")
+    resolved_project = Path(project_root) if project_root else None
+    if mode in ("fixture", "fixture-error", "fixture-controlled"):
+        port = (
+            int(os.environ["VIRTUALMATE_MODEL_FIXTURE_PORT"])
+            if mode == "fixture-controlled"
+            else None
+        )
         await serve(
             data_dir,
-            model,
-            Path(project_root) if project_root else None,
-            model_name=model_name,
+            FixtureModel(mode, port),
+            resolved_project,
+            model_name="fixture",
             context_window_tokens=context_window_tokens,
             wall_clock=wall_clock,
             vision_enabled=vision_enabled,
+            fixture_mode=True,
         )
+        return
+    read_timeout = parse_model_timeout_seconds()
+    max_retries = parse_model_max_retries()
+    await serve(
+        data_dir,
+        None,
+        resolved_project,
+        context_window_tokens=context_window_tokens,
+        wall_clock=wall_clock,
+        vision_enabled=vision_enabled,
+        read_timeout=read_timeout,
+        max_retries=max_retries,
+    )
 
 
 def main() -> None:

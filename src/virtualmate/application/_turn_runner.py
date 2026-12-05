@@ -62,10 +62,13 @@ _COMPACTION_WRITE_WARNING = "对话压缩记录保存失败，本次回复仍已
 
 @dataclass(frozen=True)
 class _PreparedTurn:
-    """打包单次聊天异步运行所需的角色上下文、适配器、工具与观察者状态。"""
+    """打包单次聊天异步运行所需的角色上下文、模型策略快照、适配器、工具与观察者状态。"""
 
     role_id: str
     profile: RoleProfile
+    model: Model
+    pruning_policy: ToolResultPruningPolicy
+    compaction_policy: CompactionPolicy
     history: tuple[Message, ...]
     already_pruned_ids: frozenset[str]
     allow_usage_anchor: bool
@@ -107,9 +110,6 @@ class _ChatTurnHost(Protocol):
     """隔离单次运行执行器与 Chat 门面实现细节的宿主协议。"""
 
     conversations: Conversations
-    model: Model
-    pruning_policy: ToolResultPruningPolicy
-    compaction_policy: CompactionPolicy
 
     def notify(
         self,
@@ -433,7 +433,7 @@ class _ChatTurnRunner:
                 run_turn(
                     self._turn.profile,
                     self._turn.history,
-                    model=self._host.model,
+                    model=self._turn.model,
                     memories=self._turn.memories,
                     overflow_memories=self._turn.overflow_memories,
                     recalled_memories=self._turn.recalled_memories,
@@ -452,8 +452,8 @@ class _ChatTurnRunner:
                     initial_local_tainted=self._turn.initial_local_tainted,
                     initial_search_result_urls=self._turn.initial_search_result_urls,
                     already_pruned_ids=self._turn.already_pruned_ids,
-                    pruning_policy=self._host.pruning_policy,
-                    compaction_policy=self._host.compaction_policy,
+                    pruning_policy=self._turn.pruning_policy,
+                    compaction_policy=self._turn.compaction_policy,
                     allow_usage_anchor=self._turn.allow_usage_anchor,
                     initial_compaction=self._turn.initial_compaction,
                     on_context=self._handle_context,
