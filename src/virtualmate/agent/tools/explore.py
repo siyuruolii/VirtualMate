@@ -94,8 +94,9 @@ def explore_tool(runner: SubagentRunner) -> Tool:
         ToolDefinition(
             name=EXPLORE_TOOL,
             description=(
-                "委派内部只读子代理翻阅多个工作区文件、消化长网页或核对记忆/历史资料，"
-                "并返回精炼结论与依据（纯只读且隔离主对话上下文，不修改任何文件或记忆，也不执行本机命令）。"
+                "需要跨多个目录、翻阅较多文件或较长文档/日志做整体盘点、消化长网页或跨源核对资料时优先直接调用："
+                "委派内部只读子代理隔离检索噪音并返回精炼结论与依据（纯只读且不修改文件/记忆、不执行本机命令；"
+                "单一已知路径文件、少量简短文件、查单个配置或查时间勿用）。"
             ),
             parameters=build_tool_parameters(_ExploreInput),
         ),

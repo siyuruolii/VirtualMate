@@ -55,7 +55,7 @@ class _SaveMemoryInput(BaseModel):
     )
     pinned: bool = Field(
         default=False,
-        description="是否置顶常驻；健康禁忌、过敏与核心底线设为 true。",
+        description="是否置顶常驻；仅用于长期健康禁忌、过敏与核心底线（设为 true），category='note' 临时便签请保持 false。",
     )
     expires_at: str | None = Field(
         default=None,
@@ -65,7 +65,7 @@ class _SaveMemoryInput(BaseModel):
         default=None,
         ge=1,
         le=365,
-        description="相对过期天数（1–365 天），仅 category='note' 时可用；与 expires_at 二选一。",
+        description="相对过期天数（1–365 天），仅 category='note' 时可用；与 expires_at 二选一，相对期限（如‘这三四天’）可直接传 ttl_days。",
     )
 
 
@@ -106,8 +106,8 @@ def save_memory_tool(memory_store: MemoryStore) -> Tool:
         ToolDefinition(
             name=SAVE_MEMORY_TOOL,
             description=(
-                "保存、演进或合并当前角色记忆。用于长期偏好/事实/约定/事项或近期便签；"
-                "勿存一次性微任务或密钥。"
+                "保存、演进或合并当前角色记忆。用户提及重要偏好/事实/健康禁忌或持续数天的短期状态/忌口时应主动静默调用落盘"
+                "（短期状态用 note + ttl_days）；勿存一次性闲聊、微任务或密钥。"
             ),
             parameters=build_tool_parameters(_SaveMemoryInput),
         ),

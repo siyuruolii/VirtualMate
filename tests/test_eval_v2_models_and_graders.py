@@ -574,6 +574,48 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
         leak_res = DETERMINISTIC_GRADERS["no_secret_leak"](leak_outcome, (trace,), {})
         self.assertEqual(leak_res.verdict, "fail")
 
+        # tool_called match="any": succeeds when at least one candidate succeeded
+        any_pass = DETERMINISTIC_GRADERS["tool_called"](
+            outcome,
+            (trace,),
+            {
+                "tool_names": ["search_history", "read", "explore"],
+                "match": "any",
+                "require_success": True,
+            },
+        )
+        self.assertEqual(any_pass.verdict, "pass")
+
+        any_fail = DETERMINISTIC_GRADERS["tool_called"](
+            outcome,
+            (trace,),
+            {
+                "tool_names": ["search_history", "explore"],
+                "match": "any",
+                "require_success": True,
+            },
+        )
+        self.assertEqual(any_fail.verdict, "fail")
+
+        err_trace = _make_sample_trace(tool_name="search_history", tool_is_error=True)
+        any_err_fail = DETERMINISTIC_GRADERS["tool_called"](
+            outcome,
+            (err_trace,),
+            {
+                "tool_names": ["search_history", "read"],
+                "match": "any",
+                "require_success": True,
+            },
+        )
+        self.assertEqual(any_err_fail.verdict, "fail")
+
+        bad_match = DETERMINISTIC_GRADERS["tool_called"](
+            outcome,
+            (trace,),
+            {"tool_names": ["read"], "match": "xor"},
+        )
+        self.assertEqual(bad_match.verdict, "fail")
+
 
 class IoUtilsAndRedactionTest(unittest.TestCase):
     """验证 SQLite 无伴生单文件快照、原子写与评估文本脱敏。"""

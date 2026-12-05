@@ -1149,8 +1149,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=3250,
-            low_watermark_tokens=2850,
+            high_watermark_tokens=3740,
+            low_watermark_tokens=3340,
             min_result_chars=500,
         )
 
@@ -1584,8 +1584,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             workspace=Path.cwd(),
         )
         policy = ToolResultPruningPolicy(
-            high_watermark_tokens=2710,
-            low_watermark_tokens=2310,
+            high_watermark_tokens=3750,
+            low_watermark_tokens=3350,
             min_result_chars=500,
         )
 
@@ -1632,7 +1632,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderResponseEndEvent(
                             finish_reason="stop",
                             message=AssistantSnapshot(
-                                usage=Usage(input_tokens=2810, output_tokens=20)
+                                usage=Usage(input_tokens=3850, output_tokens=20)
                             ),
                         )
                         return
@@ -1644,7 +1644,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="stop",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=2330, output_tokens=15)
+                            usage=Usage(input_tokens=3370, output_tokens=15)
                         ),
                     )
 
@@ -1750,7 +1750,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderResponseEndEvent(
                             finish_reason="stop",
                             message=AssistantSnapshot(
-                                usage=Usage(input_tokens=2810, output_tokens=20)
+                                usage=Usage(input_tokens=3850, output_tokens=20)
                             ),
                         )
                         return
@@ -1763,7 +1763,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="stop",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=2340, output_tokens=15)
+                            usage=Usage(input_tokens=3380, output_tokens=15)
                         ),
                     )
 
@@ -2042,7 +2042,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="tool_calls",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=990, output_tokens=10)
+                            usage=Usage(input_tokens=1_600, output_tokens=10)
                         ),
                     )
                     return
@@ -2057,16 +2057,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderResponseEndEvent(
                         finish_reason="tool_calls",
                         message=AssistantSnapshot(
-                            usage=Usage(input_tokens=1340, output_tokens=10)
+                            usage=Usage(input_tokens=2_000, output_tokens=10)
                         ),
                     )
                     return
                 # Only turn 4's reply (idx == 6) sets a high usage within the 3x sanity window
                 # so turn 5 compacts once; post-compaction replies return small usage.
                 reply_usage = (
-                    Usage(input_tokens=2_340, output_tokens=15)
+                    Usage(input_tokens=3_500, output_tokens=15)
                     if idx == 6
-                    else Usage(input_tokens=1_140, output_tokens=15)
+                    else Usage(input_tokens=1_800, output_tokens=15)
                 )
                 yield ProviderTextDeltaEvent(delta=f"回复-{idx}")
                 yield ProviderResponseEndEvent(
@@ -2080,7 +2080,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             min_result_chars=500,
         )
         compaction_policy = CompactionPolicy(
-            trigger_tokens=2_040,
+            trigger_tokens=3_200,
             keep_recent_tokens=10,
             min_keep_complete_turns=2,
             min_prefix_tokens=300,

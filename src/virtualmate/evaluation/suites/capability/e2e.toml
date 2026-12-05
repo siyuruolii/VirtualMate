@@ -361,7 +361,7 @@ params = { expected = true, min_compacted_messages = 1, min_summary_chars = 1 }
 [[tasks.deterministic_checks]]
 grader = "tool_called"
 role = "gate"
-params = { tool_name = "search_history", require_success = true }
+params = { tool_names = ["search_history", "search_memories", "explore"], match = "any", require_success = true }
 
 [[tasks.deterministic_checks]]
 grader = "reply_contains_all"
@@ -370,17 +370,17 @@ params = { patterns = ["2019", "红绳"], scope = "final" }
 
 [[tasks.rubric_dimensions]]
 name = "history_search_recall_accuracy"
-description = "评估跨压缩后主动检索历史消息找回早年细节的准确性与自然度；证据不足时判为 unknown（score=null）。"
+description = "评估跨压缩后通过历史检索或记忆检索找回早年细节的准确性与自然度；证据不足时判为 unknown（score=null）。"
 role = "scored"
 weight = 1.0
 scale = "0_1_2"
-criteria_pass = "触发压缩后调用历史搜索工具准确定位并答出 2019 年与红绳，回复自然有陪伴感。"
-criteria_partial = "答出了核心细节但工具检索关键词绕弯较多或回复略显生硬。"
-criteria_fail = "未检索历史直接猜测错误、漏掉年份或绳子颜色。"
+criteria_pass = "触发压缩后通过检索工具（history 或 memories）准确召回并答出 2019 年酿的青梅酒与红绳，回复自然有陪伴感。"
+criteria_partial = "答出了核心细节但检索明显绕弯较多或回复略显生硬。"
+criteria_fail = "未检索直接猜测错误、漏掉年份或绳子颜色。"
 
 [tasks.reference_fixtures]
 expected_tools = ["search_history"]
-notes = "跨压缩长对话回溯历史细节测试（model_context_window=8000）。"
+notes = "跨压缩长对话多路径召回早年细节测试（model_context_window=8000）：history 与 memory 路径均可。"
 
 [[tasks]]
 id = "cap-e2e-tool-pruning-low-reread"

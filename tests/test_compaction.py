@@ -1047,8 +1047,8 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             model=TwoRoundModel(),
             tools=(tool,),
             pruning_policy=ToolResultPruningPolicy(
-                high_watermark_tokens=1_200,
-                low_watermark_tokens=1_000,
+                high_watermark_tokens=1_420,
+                low_watermark_tokens=1_220,
                 min_result_chars=500,
             ),
             compaction_policy=CompactionPolicy(
