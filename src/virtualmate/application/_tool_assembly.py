@@ -10,6 +10,7 @@ from virtualmate.agent import (
     TOOL_SEARCH_TOOL,
     CapabilityDomain,
     HistoryReader,
+    ImageDescriber,
     MemoryStore,
     Model,
     RunPermissionPolicy,
@@ -201,6 +202,7 @@ def assemble_turn_tools(
     trace_capture: TraceCaptureConfig | None = None,
     wall_clock: Callable[[], datetime] | None = None,
     vision_enabled: bool = False,
+    image_describer: ImageDescriber | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(
@@ -227,7 +229,11 @@ def assemble_turn_tools(
         assembled.extend(memory_tools(memory_store, history_reader))
     if "workspace_read" in enabled_domains:
         assembled.extend(
-            workspace_read_tools(workspace_root, vision_enabled=vision_enabled)
+            workspace_read_tools(
+                workspace_root,
+                vision_enabled=vision_enabled,
+                image_describer=image_describer,
+            )
         )
     if "workspace_write" in enabled_domains:
         assembled.extend(workspace_write_tools(workspace_root))

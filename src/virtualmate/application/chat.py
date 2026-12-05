@@ -19,6 +19,7 @@ from virtualmate.agent import (
     CompactionPolicy,
     CoreMemoryPolicy,
     ErrorType,
+    ImageDescriber,
     InlineUserNotice,
     Memory,
     MemoryConsolidationRecorded,
@@ -153,7 +154,7 @@ class ResolvedModelRuntime:
     compaction_policy: CompactionPolicy
     vision_enabled: bool = False
     pruning_policy: ToolResultPruningPolicy | None = None
-    image_describer: object | None = None
+    image_describer: ImageDescriber | None = None
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,7 @@ class Chat:
         clock: Callable[[], float] = monotonic,
         wall_clock: Callable[[], datetime] | None = None,
         vision_enabled: bool = False,
+        image_describer: ImageDescriber | None = None,
         runtime_resolver: Callable[[], ResolvedModelRuntime] | None = None,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
@@ -235,6 +237,7 @@ class Chat:
         self._clock = clock
         self._wall_clock = wall_clock
         self._vision_enabled = vision_enabled
+        self._image_describer = image_describer
         self._runtime_resolver = runtime_resolver
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
@@ -282,6 +285,7 @@ class Chat:
             compaction_policy=self.compaction_policy,
             vision_enabled=self._vision_enabled,
             pruning_policy=self.pruning_policy,
+            image_describer=self._image_describer,
         )
 
     def _build_extra_observers(
@@ -753,6 +757,7 @@ class Chat:
                 trace_capture=self.capture,
                 wall_clock=self._wall_now if self._wall_clock is not None else None,
                 vision_enabled=runtime.vision_enabled,
+                image_describer=runtime.image_describer,
             )
             turn_tools = assembled.tools
             policy = assembled.policy

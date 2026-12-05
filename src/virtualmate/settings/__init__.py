@@ -5,7 +5,12 @@ from .settings import MAX_ALLOWED_DIRECTORIES as MAX_ALLOWED_DIRECTORIES
 from .settings import MAX_MODEL_PROFILES as MAX_MODEL_PROFILES
 from .settings import AllowedDir as AllowedDir
 from .settings import GlobalCapabilitySettings as GlobalCapabilitySettings
+from .settings import HttpBaseUrl as HttpBaseUrl
+from .settings import ModelDisplayName as ModelDisplayName
+from .settings import ModelIdentifier as ModelIdentifier
 from .settings import ModelProfile as ModelProfile
+from .settings import ModelProfileId as ModelProfileId
+from .settings import OptionalModelProfileId as OptionalModelProfileId
 from .settings import ProviderPreset as ProviderPreset
 from .settings import ReasoningEffort as ReasoningEffort
 from .settings import SecretVault as SecretVault

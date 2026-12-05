@@ -143,6 +143,7 @@ from .subagent import run_subagent as run_subagent
 from .subagent import should_expose_explore as should_expose_explore
 from .tool import CapabilityDomain as CapabilityDomain
 from .tool import ContentTrust as ContentTrust
+from .tool import ImageDescriber as ImageDescriber
 from .tool import RiskLevel as RiskLevel
 from .tool import SideEffectState as SideEffectState
 from .tool import StopSignal as StopSignal
@@ -212,3 +213,5 @@ from .trace import TraceObserver as TraceObserver
 from .trace import TraceSink as TraceSink
 from .trace import TraceSpan as TraceSpan
 from .trace import TraceStatus as TraceStatus
+from .vision import VISION_DESCRIBER_SYSTEM_PROMPT as VISION_DESCRIBER_SYSTEM_PROMPT
+from .vision import ModelImageDescriber as ModelImageDescriber

@@ -1,7 +1,15 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  protocol,
+  safeStorage,
+} = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Backend } = require("./backend.cjs");
+const { createModelSecretStore, dispatchModelCall } = require("./secrets.cjs");
 
 const root = path.resolve(__dirname, "../..");
 const MAX_AVATAR_BASE64_CHARS = 4_000_000;
@@ -28,6 +36,12 @@ const methods = new Set([
   "chat.pending_approvals",
   "settings.get",
   "settings.update",
+  "models.state",
+  "models.create",
+  "models.update",
+  "models.delete",
+  "models.select",
+  "models.test",
   "memories.list",
   "memories.maintenance",
   "memories.add",
@@ -164,9 +178,19 @@ else {
       (update) => broadcast("virtualmate:chat", update),
       (message) => broadcast("virtualmate:failure", message),
     );
+    const secretStore = createModelSecretStore(dataDir, { safeStorage });
+    const { secrets, encryption_available } = secretStore.readAll();
+    const hydrationPromise = backend
+      .call("models.hydrate_secrets", {
+        secrets,
+        replace: true,
+        encryption_available,
+      })
+      .catch(() => {});
     ipcMain.handle("virtualmate:call", async (event, method, params) => {
       if (event.senderFrame !== event.sender.mainFrame || !methods.has(method))
         throw new Error("无效操作。");
+      await hydrationPromise;
       if (params && typeof params === "object") {
         const hasOversizedBase64 =
           (typeof params.avatar_base64 === "string" &&
@@ -178,7 +202,12 @@ else {
         if (hasOversizedBase64)
           throw new Error("头像图片过大，不能超过 2 MB。");
       }
-      return backend.call(method, params);
+      return dispatchModelCall(
+        method,
+        params,
+        (callMethod, callParams) => backend.call(callMethod, callParams),
+        secretStore,
+      );
     });
     ipcMain.handle("virtualmate:pickDirectory", async (event) => {
       if (event.senderFrame !== event.sender.mainFrame) {
@@ -194,6 +223,7 @@ else {
     protocol.handle("virtualmate-avatar", (request) =>
       handleAvatarRequest(avatarsDir, request),
     );
+    await hydrationPromise;
     await openWindow();
     app.on("activate", () => {
       if (!BrowserWindow.getAllWindows().length) void openWindow();

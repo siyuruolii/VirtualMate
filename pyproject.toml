@@ -51,6 +51,7 @@ ignore_imports = [
     "virtualmate.agent.subagent -> virtualmate.adapters.provider",
     "virtualmate.agent.tool -> virtualmate.adapters.provider",
     "virtualmate.agent.tools.* -> virtualmate.adapters.provider",
+    "virtualmate.agent.vision -> virtualmate.adapters.provider",
 ]
 
 [[tool.importlinter.contracts]]
@@ -62,7 +63,7 @@ forbidden_modules = ["virtualmate.agent.memory"]
 [[tool.importlinter.contracts]]
 name = "Agent callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission"]
+protected_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission", "virtualmate.agent.vision"]
 allowed_importers = ["virtualmate.agent"]
 
 [[tool.importlinter.contracts]]
@@ -81,7 +82,7 @@ ignore_imports = [
 name = "Provider contracts are independent of Agent execution"
 type = "forbidden"
 source_modules = ["virtualmate.adapters.provider", "virtualmate.agent.provider_events"]
-forbidden_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission"]
+forbidden_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission", "virtualmate.agent.vision"]
 
 [[tool.importlinter.contracts]]
 name = "Only adapters and their desktop fixture use private provider parser events"
@@ -121,6 +122,7 @@ ignore_imports = [
     "virtualmate.agent.subagent -> virtualmate.adapters.provider",
     "virtualmate.agent.tool -> virtualmate.adapters.provider",
     "virtualmate.agent.tools.* -> virtualmate.adapters.provider",
+    "virtualmate.agent.vision -> virtualmate.adapters.provider",
 ]
 
 [[tool.importlinter.contracts]]

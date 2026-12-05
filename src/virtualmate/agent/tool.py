@@ -16,6 +16,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import (
+    ImageAttachment,
     TextContent,
     ToolCallContent,
     ToolResult,
@@ -187,6 +188,20 @@ class StopSignal(Protocol):
 
     async def wait(self) -> bool:
         """等待停止请求到达。"""
+        ...
+
+
+class ImageDescriber(Protocol):
+    """为不支持视觉的聊天模型提供独立识图文本描述的窄协议。"""
+
+    async def describe(
+        self,
+        image: ImageAttachment,
+        *,
+        path: str | None = None,
+        stop: StopSignal | None = None,
+    ) -> str:
+        """读取瞬态图片并返回客观纯文本描述，支持通过 StopSignal 取消。"""
         ...
 
 

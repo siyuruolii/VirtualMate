@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Literal, assert_never
+from uuid import uuid4
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
@@ -24,7 +25,9 @@ from virtualmate.adapters.openai_chat import (
 )
 from virtualmate.agent import (
     CompactionPolicy,
+    ImageDescriber,
     Model,
+    ModelImageDescriber,
     ToolResultPruningPolicy,
     TraceCaptureConfig,
     resolve_model_context_window,
@@ -43,6 +46,7 @@ from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
 from virtualmate.settings import (
     AppSettings,
     GlobalCapabilitySettings,
+    ModelProfile,
     ReasoningEffort,
     SecretVault,
 )
@@ -52,13 +56,20 @@ from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
 from .fixture import FixtureModel
 from .protocol import (
     AddMemory,
+    CreateModel,
     CreateRole,
     DeleteMemory,
+    DeleteModel,
     DesktopSettingsState,
+    EnvModelFallbackView,
     Failure,
     ForRole,
+    HydrateModelSecrets,
     KeepAvatar,
     ListMemories,
+    ModelProfileView,
+    ModelsState,
+    ModelTestResult,
     Notification,
     Params,
     RemoveAvatar,
@@ -67,11 +78,14 @@ from .protocol import (
     ResolveApproval,
     Result,
     RoleView,
+    SelectModels,
     SendMessage,
     SetMemoryPinned,
     StopRun,
     Success,
+    TestModelConnection,
     UpdateMemory,
+    UpdateModel,
     UpdateRole,
     UpdateSettings,
 )
@@ -384,6 +398,12 @@ class DesktopModelRuntimeManager:
         self._models_by_slot[slot_id] = (model_key, model)
         return model
 
+    def create_probe_client(
+        self, base_url: str, api_key: str, read_timeout: float
+    ) -> AsyncOpenAI:
+        """为连接测试构造独立临时异步客户端，复用注入的客户端工厂以便测试替换传输层。"""
+        return self._client_factory(base_url, api_key, read_timeout)
+
     def resolve(self) -> ResolvedModelRuntime:
         """解析当前生效的模型、上下文窗口、裁剪/压缩策略与视觉开关。"""
         if self._fixture_model is not None:
@@ -431,7 +451,7 @@ class DesktopModelRuntimeManager:
                 else parse_model_max_retries()
             )
             model = self._get_or_create_openai_model(
-                slot_id=profile.id,
+                slot_id=f"chat:{profile.id}",
                 base_url=profile.base_url,
                 api_key=api_key,
                 model_id=profile.model_id,
@@ -439,6 +459,32 @@ class DesktopModelRuntimeManager:
                 read_timeout=read_timeout,
                 max_retries=max_retries,
             )
+            vision_profile = (
+                next(
+                    (
+                        item
+                        for item in settings.models
+                        if item.id == settings.vision_model_id and item.supports_vision
+                    ),
+                    None,
+                )
+                if settings.vision_model_id is not None
+                else None
+            )
+            effective_vision_enabled = profile.supports_vision
+            image_describer: ImageDescriber | None = None
+            if vision_profile is not None and vision_profile.id != profile.id:
+                vision_model = self._get_or_create_openai_model(
+                    slot_id=f"vision:{vision_profile.id}",
+                    base_url=vision_profile.base_url,
+                    api_key=self._secret_vault.get(vision_profile.id),
+                    model_id=vision_profile.model_id,
+                    reasoning_effort="off",
+                    read_timeout=read_timeout,
+                    max_retries=max_retries,
+                )
+                effective_vision_enabled = False
+                image_describer = ModelImageDescriber(vision_model)
             window = (
                 profile.context_window
                 if profile.context_window is not None
@@ -451,10 +497,11 @@ class DesktopModelRuntimeManager:
                 compaction_policy=CompactionPolicy.for_model(
                     profile.model_id, context_window_tokens=window
                 ),
-                vision_enabled=profile.supports_vision,
+                vision_enabled=effective_vision_enabled,
                 pruning_policy=ToolResultPruningPolicy.for_model(
                     profile.model_id, context_window_tokens=window
                 ),
+                image_describer=image_describer,
             )
 
         if self._fallback_model is not None:
@@ -549,6 +596,7 @@ async def serve(
     max_retries: int | None = None,
     secret_vault: SecretVault | None = None,
     fixture_mode: bool = False,
+    client_factory: Callable[[str, str, float], AsyncOpenAI] | None = None,
 ) -> None:
     """按项目配置注册工具与模型自适应治理策略，管理业务库与轨迹库生命周期并处理桌面请求。"""
     is_fixture = fixture_mode or isinstance(model, FixtureModel)
@@ -567,7 +615,7 @@ async def serve(
             conversations = Conversations(connection)
             memories = RoleMemories(connection)
             app_settings = AppSettings(connection)
-            settings_lifecycle = SettingsLifecycle(app_settings)
+            settings_lifecycle = SettingsLifecycle(app_settings, secret_vault=vault)
             runtime_manager = DesktopModelRuntimeManager(
                 settings_lifecycle.get,
                 vault,
@@ -578,6 +626,7 @@ async def serve(
                 env_vision_enabled=vision_enabled,
                 read_timeout=read_timeout,
                 max_retries=max_retries,
+                client_factory=client_factory,
             )
             initial_runtime = runtime_manager.resolve()
             initial_pruning = (
@@ -605,6 +654,7 @@ async def serve(
                 compaction_policy=initial_runtime.compaction_policy,
                 wall_clock=wall_clock,
                 vision_enabled=initial_runtime.vision_enabled,
+                image_describer=initial_runtime.image_describer,
                 runtime_resolver=runtime_manager.resolve,
             )
 
@@ -643,8 +693,116 @@ async def serve(
                 workspaces=workspaces,
             )
 
-            def dispatch(request: Request) -> Result:
+            encryption_available = True
+
+            def _build_models_state() -> ModelsState:
+                """构造不含明文密钥的桌面模型配置状态与环境变量兜底摘要。"""
+                current = settings_lifecycle.get()
+                raw_env_key = os.environ.get("OPENAI_API_KEY")
+                has_env_key = bool(raw_env_key and raw_env_key.strip())
+                env_model = (
+                    model_name
+                    if model_name is not None
+                    else os.environ.get("OPENAI_MODEL", "deepseek-flash")
+                )
+                env_base_url = os.environ.get(
+                    "OPENAI_BASE_URL", "https://api.deepseek.com"
+                )
+                return ModelsState(
+                    models=[
+                        ModelProfileView(
+                            id=item.id,
+                            name=item.name,
+                            provider=item.provider,
+                            base_url=item.base_url,
+                            model_id=item.model_id,
+                            context_window=item.context_window,
+                            supports_vision=item.supports_vision,
+                            supports_reasoning=item.supports_reasoning,
+                            has_api_key=vault.has_key(item.id),
+                            api_key_hint=vault.hint(item.id),
+                        )
+                        for item in current.models
+                    ],
+                    active_chat_model_id=current.active_chat_model_id,
+                    reasoning_effort=current.reasoning_effort,
+                    vision_model_id=current.vision_model_id,
+                    env_fallback=EnvModelFallbackView(
+                        active=(not is_fixture)
+                        and (not current.models)
+                        and (model is None),
+                        has_api_key=has_env_key,
+                        model_id=env_model,
+                        base_url=env_base_url,
+                        vision_enabled=vision_enabled,
+                    ),
+                    encryption_available=encryption_available,
+                )
+
+            async def _run_model_test(test_req: TestModelConnection) -> ModelTestResult:
+                """解析目标参数与密钥（含已水合凭据回退）并执行短超时连接探针。"""
+                current = settings_lifecycle.get()
+                existing = (
+                    next(
+                        (item for item in current.models if item.id == test_req.id),
+                        None,
+                    )
+                    if test_req.id is not None
+                    else None
+                )
+                if (
+                    test_req.id is not None
+                    and existing is None
+                    and (test_req.base_url is None or test_req.model_id is None)
+                ):
+                    raise ValueError("模型配置不存在。")
+                resolved_base_url = (
+                    test_req.base_url
+                    if test_req.base_url is not None
+                    else (existing.base_url if existing is not None else None)
+                )
+                resolved_model_id = (
+                    test_req.model_id
+                    if test_req.model_id is not None
+                    else (existing.model_id if existing is not None else None)
+                )
+                if resolved_base_url is None:
+                    raise ValueError("请填写 Base URL。")
+                if resolved_model_id is None:
+                    raise ValueError("请填写模型 ID。")
+
+                resolved_api_key: str | None
+                if test_req.api_key_change == "clear":
+                    resolved_api_key = None
+                elif test_req.api_key is not None and test_req.api_key.strip():
+                    resolved_api_key = test_req.api_key.strip()
+                elif test_req.api_key_change == "replace":
+                    resolved_api_key = None
+                elif test_req.id is not None:
+                    resolved_api_key = vault.get(test_req.id)
+                else:
+                    resolved_api_key = None
+
+                probe_client: AsyncOpenAI | None = None
+                if resolved_api_key is not None:
+                    probe_client = runtime_manager.create_probe_client(
+                        resolved_base_url,
+                        resolved_api_key,
+                        test_req.timeout_seconds,
+                    )
+                try:
+                    ok, latency_ms, message = await OpenAIChatModel(
+                        probe_client, resolved_model_id
+                    ).test_connection(timeout_seconds=test_req.timeout_seconds)
+                finally:
+                    if probe_client is not None:
+                        with suppress(Exception):
+                            await probe_client.close()
+                return ModelTestResult(ok=ok, latency_ms=latency_ms, message=message)
+
+            async def dispatch(request: Request) -> Result:
                 """按操作校验参数并调用对应业务入口，将结果交给协议层封装。"""
+                nonlocal encryption_available
                 match request.method:
                     case "roles.list":
                         Params.model_validate(request.params)
@@ -800,6 +958,68 @@ async def serve(
                             settings=updated_settings,
                             project_root_override=project_override,
                         )
+                    case "models.state":
+                        Params.model_validate(request.params)
+                        return _build_models_state()
+                    case "models.create":
+                        create_req = CreateModel.model_validate(request.params)
+                        new_profile = ModelProfile(
+                            id=create_req.id or uuid4().hex,
+                            name=create_req.name,
+                            provider=create_req.provider,
+                            base_url=create_req.base_url,
+                            model_id=create_req.model_id,
+                            context_window=create_req.context_window,
+                            supports_vision=create_req.supports_vision,
+                            supports_reasoning=create_req.supports_reasoning,
+                        )
+                        settings_lifecycle.create_model(
+                            new_profile,
+                            api_key=create_req.api_key,
+                        )
+                        return _build_models_state()
+                    case "models.update":
+                        update_req = UpdateModel.model_validate(request.params)
+                        updated_profile = ModelProfile(
+                            id=update_req.id,
+                            name=update_req.name,
+                            provider=update_req.provider,
+                            base_url=update_req.base_url,
+                            model_id=update_req.model_id,
+                            context_window=update_req.context_window,
+                            supports_vision=update_req.supports_vision,
+                            supports_reasoning=update_req.supports_reasoning,
+                        )
+                        settings_lifecycle.update_model(
+                            updated_profile,
+                            api_key_change=update_req.api_key_change,
+                            api_key=update_req.api_key,
+                        )
+                        return _build_models_state()
+                    case "models.delete":
+                        delete_req = DeleteModel.model_validate(request.params)
+                        settings_lifecycle.delete_model(delete_req.id)
+                        return _build_models_state()
+                    case "models.select":
+                        select_req = SelectModels.model_validate(request.params)
+                        settings_lifecycle.select_models(
+                            active_chat_model_id=select_req.active_chat_model_id,
+                            reasoning_effort=select_req.reasoning_effort,
+                            vision_model_id=select_req.vision_model_id,
+                            fields=select_req.model_fields_set,
+                        )
+                        return _build_models_state()
+                    case "models.test":
+                        test_req = TestModelConnection.model_validate(request.params)
+                        return await _run_model_test(test_req)
+                    case "models.hydrate_secrets":
+                        hydrate_req = HydrateModelSecrets.model_validate(request.params)
+                        vault.hydrate(
+                            hydrate_req.secrets,
+                            replace=hydrate_req.replace,
+                        )
+                        encryption_available = hydrate_req.encryption_available
+                        return None
                     case "memories.list":
                         query_params = ListMemories.model_validate(request.params)
                         return memory_lifecycle.list(
@@ -865,7 +1085,7 @@ async def serve(
                             request_id = raw["id"]
                         request = Request.model_validate(raw)
                         response: Success | Failure = Success(
-                            id=request.id, result=dispatch(request)
+                            id=request.id, result=await dispatch(request)
                         )
                     except ValidationError as error:
                         response = Failure(

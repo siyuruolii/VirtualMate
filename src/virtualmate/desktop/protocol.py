@@ -31,7 +31,19 @@ from virtualmate.roles import (
     RoleName,
     Soul,
 )
-from virtualmate.settings import AllowedDir, GlobalCapabilitySettings
+from virtualmate.settings import (
+    AllowedDir,
+    GlobalCapabilitySettings,
+    HttpBaseUrl,
+    ModelDisplayName,
+    ModelIdentifier,
+    ModelProfileId,
+    OptionalModelProfileId,
+    ProviderPreset,
+    ReasoningEffort,
+)
+
+type ApiKeyChange = Literal["keep", "replace", "clear"]
 
 type AvatarBase64 = Annotated[
     str, StringConstraints(min_length=1, max_length=MAX_BASE64_CHARS)
@@ -194,6 +206,112 @@ class DesktopSettingsState(Params):
     project_root_override: str | None = None
 
 
+class ModelProfileView(Params):
+    """向桌面渲染层展示的模型配置视图，仅包含密钥存在状态与脱敏提示，绝无明文密钥。"""
+
+    id: str
+    name: ModelDisplayName
+    provider: ProviderPreset
+    base_url: HttpBaseUrl
+    model_id: ModelIdentifier
+    context_window: Annotated[int, Field(gt=0)] | None = None
+    supports_vision: bool = False
+    supports_reasoning: bool = False
+    has_api_key: bool = False
+    api_key_hint: str | None = None
+
+
+class EnvModelFallbackView(Params):
+    """描述未配置 UI 模型时的环境变量兜底激活状态与安全摘要，绝不暴露原始密钥。"""
+
+    active: bool
+    has_api_key: bool
+    model_id: str
+    base_url: str
+    vision_enabled: bool
+
+
+class ModelsState(Params):
+    """返回全局模型配置列表、激活选择、环境变量兜底摘要与本机密钥加密可用状态。"""
+
+    models: list[ModelProfileView]
+    active_chat_model_id: str | None = None
+    reasoning_effort: ReasoningEffort = "off"
+    vision_model_id: str | None = None
+    env_fallback: EnvModelFallbackView
+    encryption_available: bool = True
+
+
+class CreateModel(Params):
+    """新增模型配置及可选初始 API 密钥的请求参数。"""
+
+    id: OptionalModelProfileId = None
+    name: ModelDisplayName
+    provider: ProviderPreset
+    base_url: HttpBaseUrl
+    model_id: ModelIdentifier
+    context_window: Annotated[int, Field(gt=0)] | None = None
+    supports_vision: bool = False
+    supports_reasoning: bool = False
+    api_key: str | None = None
+
+
+class UpdateModel(Params):
+    """更新既有模型配置及密钥保留/替换/清除策略的请求参数。"""
+
+    id: ModelProfileId
+    name: ModelDisplayName
+    provider: ProviderPreset
+    base_url: HttpBaseUrl
+    model_id: ModelIdentifier
+    context_window: Annotated[int, Field(gt=0)] | None = None
+    supports_vision: bool = False
+    supports_reasoning: bool = False
+    api_key_change: ApiKeyChange = "keep"
+    api_key: str | None = None
+
+
+class DeleteModel(Params):
+    """删除指定模型配置的请求参数。"""
+
+    id: ModelProfileId
+
+
+class SelectModels(Params):
+    """更新全局激活聊天模型、思考强度与独立识图模型的请求参数。"""
+
+    active_chat_model_id: OptionalModelProfileId = None
+    reasoning_effort: ReasoningEffort | None = None
+    vision_model_id: OptionalModelProfileId = None
+
+
+class TestModelConnection(Params):
+    """发起最小连通性探针测试的请求参数，支持已保存模型或表单临时参数。"""
+
+    id: OptionalModelProfileId = None
+    base_url: HttpBaseUrl | None = None
+    model_id: ModelIdentifier | None = None
+    api_key: str | None = None
+    api_key_change: ApiKeyChange = "keep"
+    timeout_seconds: Annotated[float, Field(gt=0, le=60)] = 15.0
+
+
+class ModelTestResult(Params):
+    """模型连接探针测试的受控响应结果。"""
+
+    ok: bool
+    latency_ms: int
+    message: str
+
+
+class HydrateModelSecrets(Params):
+    """仅限 Electron 主进程内部调用的内存凭据批量水合参数。"""
+
+    secrets: dict[ModelProfileId, str] = Field(default_factory=dict)
+    replace: bool = True
+    encryption_available: bool = True
+
+
 class Request(Params):
     """桌面端通过标准输入发送的 JSON-RPC 风格请求包络。"""
 
@@ -215,6 +333,13 @@ class Request(Params):
         "chat.pending_approvals",
         "settings.get",
         "settings.update",
+        "models.state",
+        "models.create",
+        "models.update",
+        "models.delete",
+        "models.select",
+        "models.test",
+        "models.hydrate_secrets",
         "memories.list",
         "memories.maintenance",
         "memories.add",
@@ -234,6 +359,8 @@ type Result = (
     | RoleMemory
     | MemoryMaintenanceState
     | DesktopSettingsState
+    | ModelsState
+    | ModelTestResult
     | str
     | ChatHistory
     | dict[str, ApprovalDetails]

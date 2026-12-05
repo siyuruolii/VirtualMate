@@ -19,6 +19,89 @@ export interface DesktopSettingsState {
   project_root_override: string | null;
 }
 
+export type ProviderPreset =
+  "deepseek" | "openai" | "gemini" | "claude" | "qwen" | "custom";
+
+export type ReasoningEffort = "off" | "low" | "medium" | "high";
+
+export type ApiKeyChange = "keep" | "replace" | "clear";
+
+export interface ModelProfileView {
+  id: string;
+  name: string;
+  provider: ProviderPreset;
+  base_url: string;
+  model_id: string;
+  context_window: number | null;
+  supports_vision: boolean;
+  supports_reasoning: boolean;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+}
+
+export interface EnvModelFallbackView {
+  active: boolean;
+  has_api_key: boolean;
+  model_id: string;
+  base_url: string;
+  vision_enabled: boolean;
+}
+
+export interface ModelsState {
+  models: ModelProfileView[];
+  active_chat_model_id: string | null;
+  reasoning_effort: ReasoningEffort;
+  vision_model_id: string | null;
+  env_fallback: EnvModelFallbackView;
+  encryption_available: boolean;
+}
+
+export type ModelCreateInput = {
+  id?: string | null;
+  name: string;
+  provider: ProviderPreset;
+  base_url: string;
+  model_id: string;
+  context_window?: number | null;
+  supports_vision?: boolean;
+  supports_reasoning?: boolean;
+  api_key?: string | null;
+};
+
+export type ModelUpdateInput = {
+  id: string;
+  name: string;
+  provider: ProviderPreset;
+  base_url: string;
+  model_id: string;
+  context_window?: number | null;
+  supports_vision?: boolean;
+  supports_reasoning?: boolean;
+  api_key_change?: ApiKeyChange;
+  api_key?: string | null;
+};
+
+export type ModelSelectInput = {
+  active_chat_model_id?: string | null;
+  reasoning_effort?: ReasoningEffort;
+  vision_model_id?: string | null;
+};
+
+export type ModelTestInput = {
+  id?: string | null;
+  base_url?: string | null;
+  model_id?: string | null;
+  api_key?: string | null;
+  api_key_change?: ApiKeyChange;
+  timeout_seconds?: number;
+};
+
+export interface ModelTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
 export type RiskLevel = "L0" | "L1" | "L2" | "L3";
 export type ToolSource = "builtin" | "external";
 export type ApprovalDecision = "approved" | "rejected";
@@ -470,4 +553,24 @@ export const api = {
     window.virtualmate.call("settings.update", {
       ...settings,
     }) as Promise<DesktopSettingsState>,
+  modelsState: () =>
+    window.virtualmate.call("models.state") as Promise<ModelsState>,
+  createModel: (input: ModelCreateInput) =>
+    window.virtualmate.call("models.create", {
+      ...input,
+    }) as Promise<ModelsState>,
+  updateModel: (input: ModelUpdateInput) =>
+    window.virtualmate.call("models.update", {
+      ...input,
+    }) as Promise<ModelsState>,
+  deleteModel: (id: string) =>
+    window.virtualmate.call("models.delete", { id }) as Promise<ModelsState>,
+  selectModel: (input: ModelSelectInput) =>
+    window.virtualmate.call("models.select", {
+      ...input,
+    }) as Promise<ModelsState>,
+  testModel: (input: ModelTestInput) =>
+    window.virtualmate.call("models.test", {
+      ...input,
+    }) as Promise<ModelTestResult>,
 };
