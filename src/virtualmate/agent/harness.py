@@ -348,6 +348,8 @@ async def run_turn(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    initial_local_tainted: bool = False,
+    initial_search_result_urls: frozenset[str] = frozenset(),
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     compaction_policy: CompactionPolicy = CompactionPolicy(),
@@ -541,6 +543,8 @@ async def run_turn(
             policy=resolved_policy,
             approval_gate=approval_gate,
             initial_tainted=initial_tainted,
+            initial_local_tainted=initial_local_tainted,
+            initial_search_result_urls=initial_search_result_urls,
         )
     ) as events:
         async for event in events:
@@ -568,6 +572,8 @@ async def run_observed_turn(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    initial_local_tainted: bool = False,
+    initial_search_result_urls: frozenset[str] = frozenset(),
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     compaction_policy: CompactionPolicy = CompactionPolicy(),
@@ -613,6 +619,8 @@ async def run_observed_turn(
                 policy=policy,
                 approval_gate=approval_gate,
                 initial_tainted=initial_tainted,
+                initial_local_tainted=initial_local_tainted,
+                initial_search_result_urls=initial_search_result_urls,
                 already_pruned_ids=already_pruned_ids,
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,

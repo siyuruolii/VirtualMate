@@ -27,7 +27,11 @@ from .events import (
     TurnStartEvent,
 )
 from .loop import run_agent_loop
-from .permission import RunPermissionPolicy, filter_permitted_tools
+from .permission import (
+    RunPermissionPolicy,
+    check_url_ssrf_precheck,
+    filter_permitted_tools,
+)
 from .permission.evaluator import is_explore_permitted
 from .tool import (
     INTERRUPTED,
@@ -37,13 +41,16 @@ from .tool import (
     Tool,
     ToolError,
     ToolProgress,
+    current_run_search_result_urls,
     current_subagent_trace_callback,
     current_subagent_trace_capture,
     current_tool_call_id,
+    is_run_local_tainted,
     is_run_tainted,
     max_content_trust,
 )
 from .tools.explore import EXPLORE_TOOL, SubagentOutcome, explore_tool
+from .tools.web_search import WEB_SEARCH_TOOL
 from .trace import (
     ErrorType,
     SubagentRecorded,
@@ -68,6 +75,7 @@ SUBAGENT_READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "glob",
         "read_file",
         "grep",
+        "web_search",
         "web_fetch",
     }
 )
@@ -78,6 +86,7 @@ _TOOL_PROGRESS_LABELS: dict[str, str] = {
     "glob": "查找文件列表",
     "read_file": "读取文件内容",
     "grep": "检索文件内容",
+    "web_search": "联网搜索公开资料",
     "web_fetch": "抓取网页资料",
     "search_memories": "检索角色记忆",
     "search_history": "检索历史对话",
@@ -130,7 +139,7 @@ def build_subagent_instructions(enabled_domains: frozenset[CapabilityDomain]) ->
         )
     if "web" in enabled_domains:
         capability_lines.append(
-            "- 公开网页只读（`web_fetch`）：可抓取公开网页正文；若调用因策略或审批被拒绝，立即停止重试该链接。"
+            "- 公开网页只读（`web_search` / `web_fetch`）：可通过 `web_search` 检索公开网页并用 `web_fetch` 抓取结果正文；若调用因策略或审批被拒绝，立即停止重试该链接或搜索。"
         )
     if "memory" in enabled_domains:
         capability_lines.append(
@@ -247,6 +256,8 @@ async def run_subagent(
     progress: ToolProgress | None = None,
     stop: StopSignal | None = None,
     initial_tainted: bool | None = None,
+    initial_local_tainted: bool | None = None,
+    initial_search_result_urls: frozenset[str] | None = None,
     on_subagent: Callable[[SubagentRecorded], None] | None = None,
     capture: TraceCaptureConfig | None = None,
 ) -> SubagentOutcome:
@@ -271,6 +282,16 @@ async def run_subagent(
     sub_tools = filter_subagent_tools(parent_tools, parent_policy)
     resolved_initial_tainted = (
         is_run_tainted() if initial_tainted is None else initial_tainted
+    )
+    resolved_initial_local_tainted = (
+        (is_run_local_tainted() if initial_tainted is None else initial_tainted)
+        if initial_local_tainted is None
+        else initial_local_tainted
+    )
+    resolved_initial_search_urls = (
+        current_run_search_result_urls()
+        if initial_search_result_urls is None
+        else initial_search_result_urls
     )
     parent_tool_call_id = current_tool_call_id()
     resolved_on_subagent = (
@@ -303,7 +324,10 @@ async def run_subagent(
         forward_task = asyncio.create_task(_forward_stop())
 
     observed_trust: ContentTrust = "trusted"
+    observed_local_tainted = False
     taint_sources: list[str] = []
+    collected_search_urls: list[str] = []
+    seen_search_urls: set[str] = set()
     round_count = 0
     tool_call_count = 0
     tool_error_count = 0
@@ -324,6 +348,8 @@ async def run_subagent(
                 policy=sub_policy,
                 approval_gate=None,
                 initial_tainted=resolved_initial_tainted,
+                initial_local_tainted=resolved_initial_local_tainted,
+                initial_search_result_urls=resolved_initial_search_urls,
                 max_model_requests=SUBAGENT_MAX_MODEL_REQUESTS,
                 final_round_wrap_up=True,
             )
@@ -389,10 +415,13 @@ async def run_subagent(
                                 observed_trust = max_content_trust(
                                     observed_trust, "external"
                                 )
+                                if details.get("local_tainted") is True:
+                                    observed_local_tainted = True
                             else:
                                 observed_trust = max_content_trust(
                                     observed_trust, "workspace"
                                 )
+                                observed_local_tainted = True
                             taint_label = (
                                 f"{EXPLORE_TOOL}:{tool_name}"
                                 if tool_name in SUBAGENT_READ_ONLY_TOOLS
@@ -400,6 +429,21 @@ async def run_subagent(
                             )
                             if taint_label not in taint_sources:
                                 taint_sources.append(taint_label)
+                        if not is_error and tool_name == WEB_SEARCH_TOOL:
+                            raw_urls = details.get("result_urls")
+                            if isinstance(raw_urls, list):
+                                for raw_url in raw_urls:
+                                    if isinstance(raw_url, str):
+                                        normalized_url, ssrf_error = (
+                                            check_url_ssrf_precheck(raw_url)
+                                        )
+                                        if (
+                                            ssrf_error is None
+                                            and normalized_url is not None
+                                            and normalized_url not in seen_search_urls
+                                        ):
+                                            seen_search_urls.add(normalized_url)
+                                            collected_search_urls.append(normalized_url)
                     case TurnEndEvent(message=message):
                         if isinstance(message, AssistantMessage):
                             text = message_text(message).strip()
@@ -493,6 +537,8 @@ async def run_subagent(
                 is_error=False,
                 effective_content_trust=observed_trust,
                 taint_sources=tuple(taint_sources),
+                local_tainted=observed_local_tainted,
+                result_urls=tuple(collected_search_urls),
                 metadata={**base_metadata, "truncated": truncated},
             )
         return SubagentOutcome(
@@ -500,6 +546,8 @@ async def run_subagent(
             is_error=True,
             effective_content_trust=observed_trust,
             taint_sources=tuple(taint_sources),
+            local_tainted=observed_local_tainted,
+            result_urls=tuple(collected_search_urls),
             metadata={**base_metadata, "truncated": False},
         )
 
@@ -514,6 +562,8 @@ async def run_subagent(
         is_error=True,
         effective_content_trust=observed_trust,
         taint_sources=tuple(taint_sources),
+        local_tainted=observed_local_tainted,
+        result_urls=tuple(collected_search_urls),
         metadata={**base_metadata, "truncated": truncated},
     )
 

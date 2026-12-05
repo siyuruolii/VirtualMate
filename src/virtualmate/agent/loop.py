@@ -181,6 +181,8 @@ async def run_agent_loop(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    initial_local_tainted: bool = False,
+    initial_search_result_urls: frozenset[str] = frozenset(),
     max_model_requests: int = MAX_MODEL_REQUESTS,
     final_round_wrap_up: bool = False,
 ) -> AsyncGenerator[AgentEvent]:
@@ -213,13 +215,14 @@ async def run_agent_loop(
                 with_intent_schema(tool.definition) for tool in permitted_tools
             ),
         )
-        security = (
-            RunSecurityState(
-                tainted=True,
-                taint_sources=("prior_untrusted_output",),
-            )
-            if initial_tainted
-            else RunSecurityState()
+        effective_initial_tainted = initial_tainted or initial_local_tainted
+        security = RunSecurityState(
+            tainted=effective_initial_tainted,
+            local_tainted=initial_local_tainted,
+            taint_sources=("prior_untrusted_output",)
+            if effective_initial_tainted
+            else (),
+            search_result_urls=initial_search_result_urls,
         )
         wrap_up_only = False
         for number in range(1, max_model_requests + 1):

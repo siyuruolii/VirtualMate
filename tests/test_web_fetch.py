@@ -2,6 +2,8 @@
 
 import asyncio
 import http.server
+import ipaddress
+import os
 import socket
 import threading
 import unittest
@@ -12,7 +14,11 @@ from unittest.mock import patch
 
 from virtualmate.agent.tool import INTERRUPTED, ToolError
 from virtualmate.agent.tools import web_fetch_tool
-from virtualmate.agent.tools._ssrf import MAX_RESPONSE_BYTES, fetch_url_safe
+from virtualmate.agent.tools._ssrf import (
+    MAX_RESPONSE_BYTES,
+    fetch_url_safe,
+    is_public_ip,
+)
 from virtualmate.agent.tools.web_fetch import html_to_markdown
 from virtualmate.messages import ToolResult
 
@@ -142,6 +148,7 @@ class WebFetchAndSsrfTest(unittest.IsolatedAsyncioTestCase):
             ]
             with (
                 self.subTest(resolved_ips=resolved_ips),
+                patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}, clear=False),
                 patch("socket.getaddrinfo", return_value=fake_infos),
                 self.assertRaises(ToolError),
             ):
@@ -175,6 +182,7 @@ class WebFetchAndSsrfTest(unittest.IsolatedAsyncioTestCase):
         _PinnedLoopbackSocket.connected_targets = []
         with _local_http_server(Handler) as port:
             with (
+                patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}, clear=False),
                 patch("socket.getaddrinfo", side_effect=mock_getaddrinfo),
                 patch(
                     "virtualmate.agent.tools._ssrf._create_socket",
@@ -235,6 +243,7 @@ class WebFetchAndSsrfTest(unittest.IsolatedAsyncioTestCase):
 
         with _local_http_server(RedirectHandler) as port:
             with (
+                patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}, clear=False),
                 patch("socket.getaddrinfo", side_effect=public_dns),
                 patch(
                     "virtualmate.agent.tools._ssrf._create_socket",
@@ -345,6 +354,7 @@ class WebFetchAndSsrfTest(unittest.IsolatedAsyncioTestCase):
 
         with _local_http_server(EdgeHandler) as port:
             with (
+                patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}, clear=False),
                 patch("socket.getaddrinfo", side_effect=public_dns),
                 patch(
                     "virtualmate.agent.tools._ssrf._create_socket",
@@ -377,3 +387,363 @@ class WebFetchAndSsrfTest(unittest.IsolatedAsyncioTestCase):
                 {"url": "https://example.com"}, _noop_progress, stop
             )
         self.assertEqual(str(ctx.exception), INTERRUPTED)
+
+    async def test_proxy_routing_tunnel_no_proxy_abort_and_ssrf_checks(self) -> None:
+        proxy_requests: list[tuple[str, str, str | None]] = []
+        proxy_secret = "proxy-pass-secret-999"
+        proxy_auth_seen: list[str | None] = []
+        reject_tunnel = False
+
+        class ProxyHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                proxy_requests.append(
+                    ("GET", self.path, self.headers.get("Proxy-Authorization"))
+                )
+                body = b"# Via Proxy\n\nHello from proxy"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/markdown")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_CONNECT(self) -> None:
+                proxy_auth_seen.append(self.headers.get("Proxy-Authorization"))
+                proxy_requests.append(
+                    ("CONNECT", self.path, self.headers.get("Proxy-Authorization"))
+                )
+                if reject_tunnel:
+                    self.send_response(407)
+                    self.end_headers()
+                    return
+                self.send_response(200, "Connection Established")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        def public_dns(_host: str, port: int, **_kwargs: Any) -> list[tuple[Any, ...]]:
+            if _host == "127.0.0.1":
+                return [
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))
+                ]
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+            ]
+
+        with _local_http_server(ProxyHandler) as proxy_port:
+            # 1) HTTP target over explicit VIRTUALMATE_WEB_PROXY with credentials
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "VIRTUALMATE_WEB_PROXY": f"http://alice:{proxy_secret}@127.0.0.1:{proxy_port}",
+                    },
+                    clear=True,
+                ),
+                patch("socket.getaddrinfo", side_effect=public_dns),
+            ):
+                res = await fetch_url_safe("http://public.example.com/hello?a=1")
+                self.assertIn("Hello from proxy", res.text)
+                self.assertEqual(proxy_requests[-1][0], "GET")
+                self.assertEqual(
+                    proxy_requests[-1][1], "http://public.example.com/hello?a=1"
+                )
+                self.assertIsNotNone(proxy_requests[-1][2])
+                assert proxy_requests[-1][2] is not None
+                self.assertTrue(proxy_requests[-1][2].startswith("Basic "))
+
+            # 2) Auto mode picks HTTPS_PROXY + CONNECT tunnel for https:// target & passes Proxy-Authorization
+            def fake_wrap_socket(
+                sock: socket.socket, *, server_hostname: str | None = None
+            ) -> socket.socket:
+                self.assertEqual(server_hostname, "tunnel.example.com")
+                return sock
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "HTTPS_PROXY": f"http://alice:{proxy_secret}@127.0.0.1:{proxy_port}",
+                    },
+                    clear=True,
+                ),
+                patch("socket.getaddrinfo", side_effect=public_dns),
+            ):
+                reject_tunnel = True
+                with self.assertRaises(ToolError) as tunnel_err:
+                    await fetch_url_safe("https://tunnel.example.com/doc")
+                self.assertNotIn(proxy_secret, str(tunnel_err.exception))
+                self.assertIn("407", str(tunnel_err.exception))
+                reject_tunnel = False
+
+                self.assertEqual(proxy_requests[-1][0], "CONNECT")
+                self.assertEqual(proxy_requests[-1][1], "tunnel.example.com:443")
+                self.assertIsNotNone(proxy_auth_seen[-1])
+
+                # Verify CONNECT + end-to-end TLS SNI target host + HTTP request over tunnel
+                class _TunnelEchoHandler(http.server.BaseHTTPRequestHandler):
+                    def do_CONNECT(self) -> None:
+                        proxy_requests.append(
+                            (
+                                "CONNECT",
+                                self.path,
+                                self.headers.get("Proxy-Authorization"),
+                            )
+                        )
+                        self.send_response(200, "Connection Established")
+                        self.end_headers()
+                        # Handle the tunneled HTTP request right on the same stream (since wrap_socket is patched to pass-through)
+                        req_line = self.rfile.readline().decode(
+                            "ascii", errors="replace"
+                        )
+                        while True:
+                            line = self.rfile.readline()
+                            if not line or line in (b"\r\n", b"\n"):
+                                break
+                        payload = f"tunneled:{req_line.strip()}".encode()
+                        self.wfile.write(
+                            (
+                                f"HTTP/1.1 200 OK\r\n"
+                                f"Content-Type: text/plain\r\n"
+                                f"Content-Length: {len(payload)}\r\n"
+                                f"Connection: close\r\n\r\n"
+                            ).encode("ascii")
+                            + payload
+                        )
+                        self.wfile.flush()
+
+                    def log_message(self, format: str, *args: object) -> None:
+                        return
+
+                with _local_http_server(_TunnelEchoHandler) as tunnel_port:
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {
+                                "HTTPS_PROXY": f"http://alice:{proxy_secret}@127.0.0.1:{tunnel_port}",
+                            },
+                            clear=True,
+                        ),
+                        patch(
+                            "ssl.SSLContext.wrap_socket", side_effect=fake_wrap_socket
+                        ),
+                    ):
+                        tunnel_res = await fetch_url_safe(
+                            "https://tunnel.example.com/secret-path"
+                        )
+                        self.assertIn("tunneled:GET /secret-path", tunnel_res.text)
+
+            # 3) NO_PROXY bypasses proxy and falls back to pinned direct path
+            _PinnedLoopbackSocket.connected_targets = []
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
+                        "NO_PROXY": ".example.com",
+                    },
+                    clear=True,
+                ),
+                patch("socket.getaddrinfo", side_effect=public_dns),
+                patch(
+                    "virtualmate.agent.tools._ssrf._create_socket",
+                    side_effect=lambda *_a, **_kw: _PinnedLoopbackSocket(proxy_port),
+                ),
+            ):
+                bypass_res = await fetch_url_safe("http://sub.example.com/direct")
+                self.assertIn("Hello from proxy", bypass_res.text)
+                self.assertEqual(
+                    _PinnedLoopbackSocket.connected_targets, [("93.184.216.34", 80)]
+                )
+                # In direct mode, relative path is sent instead of absolute proxy URI
+                self.assertEqual(proxy_requests[-1][1], "/direct")
+
+            # 4) SSRF still hard-blocks literal Fake-IP/private URLs AND local-DNS private IPs under proxy
+            with patch.dict(
+                os.environ,
+                {"VIRTUALMATE_WEB_PROXY": f"http://127.0.0.1:{proxy_port}"},
+                clear=True,
+            ):
+                for blocked in (
+                    "http://198.18.0.167/",
+                    "http://127.0.0.1/",
+                    "http://169.254.169.254/latest/meta-data/",
+                ):
+                    with self.subTest(blocked=blocked), self.assertRaises(ToolError):
+                        await fetch_url_safe(blocked)
+
+                for bad_local_dns in ("127.0.0.1", "10.0.0.5", "169.254.169.254"):
+                    with (
+                        self.subTest(bad_local_dns=bad_local_dns),
+                        patch(
+                            "socket.getaddrinfo",
+                            return_value=[
+                                (
+                                    socket.AF_INET,
+                                    socket.SOCK_STREAM,
+                                    6,
+                                    "",
+                                    (bad_local_dns, 80),
+                                )
+                            ],
+                        ),
+                        self.assertRaises(ToolError),
+                    ):
+                        await fetch_url_safe("http://evil-rebind.example.com/")
+
+                # Fake-IP or OSError on local DNS is allowed through proxy
+                def offline_target_dns(
+                    host: str, port: int, **_kwargs: Any
+                ) -> list[tuple[Any, ...]]:
+                    if host == "127.0.0.1":
+                        return [
+                            (
+                                socket.AF_INET,
+                                socket.SOCK_STREAM,
+                                6,
+                                "",
+                                ("127.0.0.1", port),
+                            )
+                        ]
+                    raise OSError("no local dns")
+
+                with patch("socket.getaddrinfo", side_effect=offline_target_dns):
+                    res_offline_dns = await fetch_url_safe(
+                        "http://remote-only.example/a"
+                    )
+                    self.assertIn("Hello from proxy", res_offline_dns.text)
+
+            # 4b) Auto mode falls back to urllib.request.getproxies() & proxy_bypass()
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch(
+                    "urllib.request.getproxies",
+                    return_value={"http": f"http://127.0.0.1:{proxy_port}"},
+                ),
+                patch("urllib.request.proxy_bypass", return_value=False),
+                patch("socket.getaddrinfo", side_effect=public_dns),
+            ):
+                sys_res = await fetch_url_safe("http://sysproxy.example.com/a")
+                self.assertIn("Hello from proxy", sys_res.text)
+                self.assertEqual(proxy_requests[-1][1], "http://sysproxy.example.com/a")
+
+        # 5) StopSignal aborts hung proxy socket immediately
+        release_hung = threading.Event()
+
+        class HungProxyHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                release_hung.wait(timeout=3)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        with _local_http_server(HungProxyHandler) as hung_port:
+            stop_sig = _StopFlag()
+
+            async def trigger_soon() -> None:
+                await asyncio.sleep(0.05)
+                stop_sig.trigger()
+
+            with patch.dict(
+                os.environ,
+                {"VIRTUALMATE_WEB_PROXY": f"http://127.0.0.1:{hung_port}"},
+                clear=True,
+            ):
+                with patch("socket.getaddrinfo", side_effect=public_dns):
+                    t = asyncio.create_task(trigger_soon())
+                    try:
+                        with self.assertRaises(ToolError) as abort_ctx:
+                            await fetch_url_safe(
+                                "http://slow.example.com/", stop=stop_sig
+                            )
+                        self.assertEqual(str(abort_ctx.exception), INTERRUPTED)
+                    finally:
+                        release_hung.set()
+                        await t
+
+    async def test_tun_fake_ip_198_18_compatibility_and_ssrf_boundaries(self) -> None:
+        self.assertFalse(is_public_ip(ipaddress.ip_address("198.18.0.167")))
+        self.assertFalse(is_public_ip(ipaddress.ip_address("198.19.255.1")))
+
+        class FakeIpHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                body = b"Fake-IP TUN response"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        def fake_ip_dns(_host: str, port: int, **_kwargs: Any) -> list[tuple[Any, ...]]:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.167", port))]
+
+        _PinnedLoopbackSocket.connected_targets = []
+        with _local_http_server(FakeIpHandler) as port:
+            # 1) Pure TUN Fake-IP passes by default when VIRTUALMATE_WEB_PROXY=off
+            with (
+                patch.dict(
+                    os.environ,
+                    {"VIRTUALMATE_WEB_PROXY": "off"},
+                    clear=True,
+                ),
+                patch("socket.getaddrinfo", side_effect=fake_ip_dns),
+                patch(
+                    "virtualmate.agent.tools._ssrf._create_socket",
+                    side_effect=lambda *_a, **_kw: _PinnedLoopbackSocket(port),
+                ),
+            ):
+                res = await fetch_url_safe(f"http://tun-target.example:{port}/ok")
+                self.assertEqual(res.text, "Fake-IP TUN response")
+                self.assertEqual(
+                    _PinnedLoopbackSocket.connected_targets, [("198.18.0.167", port)]
+                )
+
+            # 2) Disabled via VIRTUALMATE_WEB_ALLOW_FAKE_IP=0 -> blocked
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "VIRTUALMATE_WEB_PROXY": "off",
+                        "VIRTUALMATE_WEB_ALLOW_FAKE_IP": "0",
+                    },
+                    clear=True,
+                ),
+                patch("socket.getaddrinfo", side_effect=fake_ip_dns),
+                self.assertRaises(ToolError),
+            ):
+                await fetch_url_safe(f"http://tun-target.example:{port}/ok")
+
+            # 3) Mixed [198.18.0.167, 127.0.0.1] or [198.18.0.167, 93.184.216.34] -> blocked
+            for mixed_ips in (
+                ["198.18.0.167", "127.0.0.1"],
+                ["198.18.0.167", "93.184.216.34"],
+            ):
+                infos = [
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
+                    for ip in mixed_ips
+                ]
+                with (
+                    self.subTest(mixed_ips=mixed_ips),
+                    patch.dict(
+                        os.environ,
+                        {"VIRTUALMATE_WEB_PROXY": "off"},
+                        clear=True,
+                    ),
+                    patch("socket.getaddrinfo", return_value=infos),
+                    self.assertRaises(ToolError),
+                ):
+                    await fetch_url_safe(f"http://tun-mixed.example:{port}/ok")
+
+            # 4) Literal 198.18.0.167 URL is always blocked
+            with (
+                patch.dict(
+                    os.environ,
+                    {"VIRTUALMATE_WEB_PROXY": "off"},
+                    clear=True,
+                ),
+                self.assertRaises(ToolError),
+            ):
+                await fetch_url_safe("http://198.18.0.167/")

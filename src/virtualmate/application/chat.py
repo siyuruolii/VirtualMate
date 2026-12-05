@@ -65,8 +65,8 @@ from ._memory_adapters import (
 from ._observers import _advance_utc_iso, _RunObserverHub, _utc_now_iso
 from ._timeline import Recovery, _project_runtime_timeline, recovery_for
 from ._tool_assembly import (
+    analyze_history_security_since_last_user,
     assemble_turn_tools,
-    has_untrusted_history_since_last_user,
 )
 from ._turn_runner import _ChatTurnRunner, _PreparedTurn
 from .memories import MemoryConsolidationOutcome
@@ -687,6 +687,8 @@ class Chat:
             turn_tools = assembled.tools
             policy = assembled.policy
             initial_tainted = assembled.initial_tainted
+            initial_local_tainted = assembled.initial_local_tainted
+            initial_search_result_urls = assembled.initial_search_result_urls
         else:
             turn_tools = _merge_turn_tools(
                 self.tools, memory_tools(memory_store, history_reader)
@@ -697,7 +699,9 @@ class Chat:
                 else frozenset()
             )
             policy = default_permission_policy(turn_tools, user_provided_urls=user_urls)
-            initial_tainted = has_untrusted_history_since_last_user(history)
+            initial_tainted, initial_local_tainted, initial_search_result_urls = (
+                analyze_history_security_since_last_user(history)
+            )
         approval = _RunApprovalCoordinator()
 
         prepared = _PreparedTurn(
@@ -725,6 +729,8 @@ class Chat:
             policy=policy,
             approval_gate=approval,
             initial_tainted=initial_tainted,
+            initial_local_tainted=initial_local_tainted,
+            initial_search_result_urls=initial_search_result_urls,
             conversation_id=conversation.id,
             user_entry=user_entry,
             hub=hub,

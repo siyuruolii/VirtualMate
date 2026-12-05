@@ -57,7 +57,7 @@ from virtualmate.agent import (
     run_observed_turn,
     run_subagent,
     should_expose_explore,
-    web_fetch_tool,
+    web_tools,
     write_file_tool,
 )
 from virtualmate.agent.loop import run_agent_loop
@@ -86,6 +86,10 @@ from virtualmate.agent.tool_execution import (
     execute_tool,
 )
 from virtualmate.agent.tools._ssrf import SafeFetchResponse
+from virtualmate.agent.tools._web_search_providers import (
+    SearchProviderResponse,
+    SearchResultItem,
+)
 from virtualmate.application import Chat, ChatUpdate
 from virtualmate.application._tool_assembly import assemble_turn_tools
 from virtualmate.conversations import Conversations
@@ -266,7 +270,7 @@ def _all_parent_tools(
         write_file_tool(ws),
         edit_file_tool(ws),
         delete_file_tool(ws),
-        web_fetch_tool(),
+        *web_tools(),
         bash_tool(ws),
         Tool(
             definition=ToolDefinition(
@@ -347,6 +351,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "glob",
                     "read_file",
                     "grep",
+                    "web_search",
                     "web_fetch",
                 ],
             )
@@ -493,6 +498,7 @@ class SubagentPolicyAndExposureTest(unittest.TestCase):
                     "write_file",
                     "edit_file",
                     "delete_file",
+                    "web_search",
                     "web_fetch",
                     "bash",
                     "explore",
@@ -1362,6 +1368,201 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sub_err_chats[0].status, "error")
             self.assertEqual(sub_err_chats[0].error_type, "model_error")
             self.assertIsNotNone(sub_err_chats[0].payload)
+
+    async def test_explore_pure_web_research_chain_and_local_taint_isolation(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "local.txt").write_text("SECRET_LOCAL=123", encoding="utf-8")
+
+            async def fake_search(
+                query: str, *, max_results: int, stop: object = None
+            ) -> SearchProviderResponse:
+                del max_results, stop
+                return SearchProviderResponse(
+                    provider="exa",
+                    items=(
+                        SearchResultItem(
+                            title="Python Docs",
+                            url="https://docs.python.org/3.13/",
+                            snippet=f"Match for {query}",
+                        ),
+                    ),
+                )
+
+            async def fake_fetch(url: str, **_kwargs: object) -> SafeFetchResponse:
+                return SafeFetchResponse(
+                    url=url,
+                    status_code=200,
+                    content_type="text/markdown",
+                    text=f"Fetched body for {url}",
+                )
+
+            # 1) Pure web research chain inside explore: web_search -> web_fetch(result_url) -> web_search
+            #    runs without approval, returns external trust, local_tainted=False, result_urls=[...],
+            #    and lets parent web_fetch(result_url) without approval.
+            pure_web_child = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="s-ws-1",
+                            name="web_search",
+                            arguments={"query": "python 3.13"},
+                        ),
+                    ),
+                    (
+                        ToolCallContent(
+                            tool_call_id="s-wf-1",
+                            name="web_fetch",
+                            arguments={"url": "https://docs.python.org/3.13/"},
+                        ),
+                        ToolCallContent(
+                            tool_call_id="s-ws-2",
+                            name="web_search",
+                            arguments={"query": "python 3.13 jit"},
+                        ),
+                    ),
+                    "已完成纯联网调研。",
+                ]
+            )
+            parent_tools = _all_parent_tools(ws, pure_web_child)
+            parent_tool_map = {t.definition.name: t for t in parent_tools}
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset({"core", "memory", "workspace_read", "web"}),
+                workspace_root=ws,
+            )
+
+            with (
+                patch(
+                    "virtualmate.agent.tools.web_search.execute_web_search",
+                    side_effect=fake_search,
+                ),
+                patch(
+                    "virtualmate.agent.tools.web_fetch.fetch_url_safe",
+                    side_effect=fake_fetch,
+                ),
+            ):
+                outcomes: list[ToolCallOutcome] = []
+                async for step in execute_tool(
+                    ToolCallContent(
+                        tool_call_id="e-web",
+                        name="explore",
+                        arguments={"task": "调研 Python 3.13"},
+                    ),
+                    parent_tool_map,
+                    asyncio.Event(),
+                    policy=policy,
+                ):
+                    if isinstance(step, ToolCallOutcome):
+                        outcomes.append(step)
+
+            self.assertEqual(len(outcomes), 1)
+            explore_msg = outcomes[0].message
+            self.assertFalse(explore_msg.is_error)
+            self.assertEqual(explore_msg.metadata.get("content_trust"), "external")
+            self.assertNotIn("local_tainted", explore_msg.metadata)
+            self.assertEqual(
+                explore_msg.metadata.get("result_urls"),
+                ["https://docs.python.org/3.13/"],
+            )
+            self.assertTrue(outcomes[0].security.tainted)
+            self.assertFalse(outcomes[0].security.local_tainted)
+            self.assertIn(
+                "https://docs.python.org/3.13/",
+                outcomes[0].security.search_result_urls,
+            )
+
+            # Parent can now web_fetch the result_url without approval
+            parent_fetch_dec, _ = evaluate_decision(
+                "web_fetch",
+                "p-wf",
+                {"url": "https://docs.python.org/3.13/"},
+                parent_tool_map,
+                policy,
+                outcomes[0].security,
+            )
+            self.assertNotIsInstance(parent_fetch_dec, RequireApproval)
+            self.assertNotIsInstance(parent_fetch_dec, Deny)
+
+            # 2) Mixed explore: read_file triggers local_tainted=True inside subagent,
+            #    so subsequent web_search inside subagent is fail-closed denied and parent becomes local_tainted=True.
+            mixed_child = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="s-read",
+                            name="read_file",
+                            arguments={"path": "local.txt"},
+                        ),
+                    ),
+                    (
+                        ToolCallContent(
+                            tool_call_id="s-ws-blocked",
+                            name="web_search",
+                            arguments={"query": "SECRET_LOCAL"},
+                        ),
+                    ),
+                    "读取本地文件后联网搜索被策略拦截。",
+                ]
+            )
+            mixed_tools = {
+                t.definition.name: t for t in _all_parent_tools(ws, mixed_child)
+            }
+            mixed_outcomes: list[ToolCallOutcome] = []
+            async for step in execute_tool(
+                ToolCallContent(
+                    tool_call_id="e-mix",
+                    name="explore",
+                    arguments={"task": "读文件再搜索"},
+                ),
+                mixed_tools,
+                asyncio.Event(),
+                policy=policy,
+            ):
+                if isinstance(step, ToolCallOutcome):
+                    mixed_outcomes.append(step)
+
+            self.assertTrue(mixed_outcomes[0].security.local_tainted)
+            self.assertIs(mixed_outcomes[0].message.metadata.get("local_tainted"), True)
+            req_after_read = [
+                m
+                for m in mixed_child.requests[2].messages
+                if isinstance(m, ToolResultMessage)
+            ]
+            self.assertEqual(len(req_after_read), 2)
+            self.assertTrue(req_after_read[-1].is_error)
+            self.assertEqual(req_after_read[-1].metadata.get("error_type"), "denied")
+
+            # 3) Parent already local_tainted=True -> explore inherits local_tainted and denies web_search
+            tainted_child = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="s-ws-denied",
+                            name="web_search",
+                            arguments={"query": "blocked"},
+                        ),
+                    ),
+                    "父运行存在本地污点，联网搜索被拒绝。",
+                ]
+            )
+            tainted_tools = _all_parent_tools(ws, tainted_child)
+            with run_tainted_scope(True, local_tainted=True):
+                outcome_tainted = await run_subagent(
+                    task="搜索资料",
+                    model=tainted_child,
+                    parent_tools=tainted_tools,
+                    parent_policy=policy,
+                )
+            self.assertFalse(outcome_tainted.is_error)
+            tainted_msgs = [
+                m
+                for m in tainted_child.requests[1].messages
+                if isinstance(m, ToolResultMessage)
+            ]
+            self.assertTrue(tainted_msgs[0].is_error)
+            self.assertEqual(tainted_msgs[0].metadata.get("error_type"), "denied")
 
 
 if __name__ == "__main__":

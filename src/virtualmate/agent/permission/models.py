@@ -1,5 +1,6 @@
 """定义单次 Agent 运行的冻结权限策略、安全状态、策略裁决与窄审批门控协议。"""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
@@ -38,22 +39,44 @@ class RunPermissionPolicy:
 
 @dataclass(frozen=True)
 class RunSecurityState:
-    """单次运行内单调演进的污点状态、连续重复调用计数与连续失败计数。"""
+    """单次运行内单调演进的污点状态、本地数据污点标记、搜索白名单与循环/失败计数。"""
 
     tainted: bool = False
+    local_tainted: bool = False
     taint_sources: tuple[str, ...] = ()
+    search_result_urls: frozenset[str] = frozenset()
     last_call_signature: tuple[str, str] | None = None
     consecutive_repeats: int = 0
     consecutive_failures: int = 0
 
-    def mark_tainted(self, source: str) -> "RunSecurityState":
-        """记录新的污点来源并返回不可变更新后的安全状态。"""
+    def __post_init__(self) -> None:
+        """确保 local_tainted 为真时同步置位 tainted。"""
+        if self.local_tainted and not self.tainted:
+            object.__setattr__(self, "tainted", True)
+
+    def mark_tainted(self, source: str, *, local: bool = False) -> "RunSecurityState":
+        """记录新的污点来源（可选升级本地污点）并返回不可变更新后的安全状态。"""
         sources = (
             self.taint_sources
             if source in self.taint_sources
             else (*self.taint_sources, source)
         )
-        return replace(self, tainted=True, taint_sources=sources)
+        return replace(
+            self,
+            tainted=True,
+            local_tainted=self.local_tainted or local,
+            taint_sources=sources,
+        )
+
+    def add_search_result_urls(self, urls: Iterable[str]) -> "RunSecurityState":
+        """单调追加已通过 SSRF 预检的规范化搜索结果 URL 到当前运行白名单。"""
+        incoming = frozenset(url for url in urls if url)
+        if not incoming or incoming <= self.search_result_urls:
+            return self
+        return replace(
+            self,
+            search_result_urls=self.search_result_urls | incoming,
+        )
 
     def record_call_signature(
         self, tool_name: str, canonical_args_json: str

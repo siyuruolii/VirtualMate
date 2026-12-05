@@ -66,7 +66,8 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "write_file": 0,
     "edit_file": 1,
     "delete_file": 2,
-    "web_fetch": 0,
+    "web_search": 0,
+    "web_fetch": 1,
     "bash": 0,
 }
 _EXPLORE_DOMAIN_RANK = 6
@@ -250,6 +251,9 @@ def _build_approval_display(
         display_path = str(resolved_target) if resolved_target is not None else raw_path
         verb = "写入工作区外文件" if tool_name == "write_file" else "编辑工作区外文件"
         return f"{verb}：{display_path}", {"path": display_path}
+    if tool_name == "web_search":
+        query = str(normalized_args.get("query", ""))
+        return f"联网搜索：{query}", {"query": query}
     if tool_name == "web_fetch":
         url = str(normalized_args.get("url", ""))
         return f"抓取外部网页：{url}", {"url": url}
@@ -447,9 +451,16 @@ def evaluate_decision(
             resolved_target, workspace_root, policy.allowed_directories
         ):
             needs_approval = True
-    if not needs_approval and tool_name == "web_fetch" and next_security.tainted:
+    if not needs_approval and tool_name == "web_search" and next_security.local_tainted:
+        needs_approval = True
+    if not needs_approval and tool_name == "web_fetch":
         target_url = str(final_args.get("url", ""))
-        if target_url not in policy.user_provided_urls:
+        allowed_by_user = target_url in policy.user_provided_urls
+        allowed_by_search = (
+            not next_security.local_tainted
+            and target_url in next_security.search_result_urls
+        )
+        if next_security.tainted and not allowed_by_user and not allowed_by_search:
             needs_approval = True
 
     if not needs_approval:
@@ -458,11 +469,15 @@ def evaluate_decision(
     summary, display = _build_approval_display(
         tool_name, final_args, workspace_root=workspace_root
     )
-    taint_warning = (
-        f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
-        if next_security.tainted
-        else None
-    )
+    if next_security.local_tainted:
+        sources_text = ", ".join(next_security.taint_sources) or "local_workspace"
+        taint_warning: str | None = (
+            f"本轮已接触本地工作区或命令输出（来源：{sources_text}），请核对原始参数后再授权以防数据外泄。"
+        )
+    elif next_security.tainted:
+        taint_warning = f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
+    else:
+        taint_warning = None
     details = ApprovalDetails(
         approval_id=uuid4().hex,
         tool_call_id=tool_call_id,

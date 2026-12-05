@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import os
 import socket
 import sqlite3
 import threading
@@ -36,6 +37,10 @@ from virtualmate.agent.provider_events import AssistantSnapshot, CompletionReaso
 from virtualmate.agent.tool import is_run_tainted
 from virtualmate.agent.tool_execution import ToolCallOutcome, execute_tool
 from virtualmate.agent.tools._ssrf import SafeFetchResponse
+from virtualmate.agent.tools._web_search_providers import (
+    SearchProviderResponse,
+    SearchResultItem,
+)
 from virtualmate.application import (
     Chat,
     ChatUpdate,
@@ -368,6 +373,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "write_file",
                         "edit_file",
                         "delete_file",
+                        "web_search",
                         "web_fetch",
                         "bash",
                         "explore",
@@ -515,6 +521,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "grep",
                         "write_file",
                         "edit_file",
+                        "web_search",
                         "web_fetch",
                         "explore",
                     ],
@@ -584,6 +591,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     tool.name for tool in next_model.requests[0].tools or ()
                 ]
                 self.assertNotIn("read_file", second_turn_tools)
+                self.assertIn("web_search", second_turn_tools)
                 self.assertIn("web_fetch", second_turn_tools)
 
                 # Part B: 挂起审批期间 RoleLifecycle.update/delete 被拦截，且 Chat.history / pending_approvals 完整返回挂起状态
@@ -852,6 +860,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             start_url = f"http://example.com:{port}/start"
 
             with (
+                patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}),
                 patch("socket.getaddrinfo", side_effect=public_dns),
                 patch(
                     "virtualmate.agent.tools._ssrf._create_socket",
@@ -1095,3 +1104,319 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(workspace_store.default_dir(custom_role.id).exists())
                 lifecycle.delete(custom_role.id)
                 self.assertTrue((custom_dir / "keep.txt").exists())
+
+    async def test_pure_web_research_chain_and_continue_taint_restoration(
+        self,
+    ) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+        ):
+            ws = (Path(directory) / "ws").resolve()
+            ws.mkdir()
+            (ws / "local.txt").write_text("SECRET_LOCAL=1", encoding="utf-8")
+
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            app_settings = AppSettings(conn)
+            app_settings.update(
+                GlobalCapabilitySettings(
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=False,
+                    web_enabled=True,
+                    host_command_enabled=False,
+                )
+            )
+            role = roles.create("联网调研员", "严谨", workspace_dir=str(ws))
+
+            async def fake_search(
+                query: str, *, max_results: int, stop: object = None
+            ) -> SearchProviderResponse:
+                del max_results, stop
+                return SearchProviderResponse(
+                    provider="exa",
+                    items=(
+                        SearchResultItem(
+                            title="Result A",
+                            url="https://result.example.com/guide",
+                            snippet=f"snippet for {query}",
+                        ),
+                    ),
+                )
+
+            async def fake_fetch(url: str, **_kwargs: object) -> SafeFetchResponse:
+                return SafeFetchResponse(
+                    url=url,
+                    status_code=200,
+                    content_type="text/markdown",
+                    text=f"Body of {url}",
+                )
+
+            updates: list[ChatUpdate] = []
+            approval_seen = asyncio.Event()
+
+            def on_update(update: ChatUpdate) -> None:
+                updates.append(update)
+                if isinstance(update.event, ToolApprovalRequestedEvent):
+                    approval_seen.set()
+
+            # 1) Pure web research chain in main loop:
+            #    web_search -> web_fetch(result_url) -> web_search (0 approvals)
+            #    then stranger URL -> requires approval (approved)
+            #    then read_file -> local_tainted=True -> web_search escalates to approval!
+            model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="ws-1",
+                            name="web_search",
+                            arguments={"query": "python 3.13"},
+                        ),
+                    ),
+                    (
+                        ToolCallContent(
+                            tool_call_id="wf-res",
+                            name="web_fetch",
+                            arguments={"url": "https://result.example.com/guide"},
+                        ),
+                        ToolCallContent(
+                            tool_call_id="ws-2",
+                            name="web_search",
+                            arguments={"query": "python 3.13 features"},
+                        ),
+                    ),
+                    (
+                        ToolCallContent(
+                            tool_call_id="wf-stranger",
+                            name="web_fetch",
+                            arguments={"url": "https://stranger.example.com/other"},
+                        ),
+                    ),
+                    (
+                        ToolCallContent(
+                            tool_call_id="rf-1",
+                            name="read_file",
+                            arguments={"path": "local.txt"},
+                        ),
+                        ToolCallContent(
+                            tool_call_id="ws-after-local",
+                            name="web_search",
+                            arguments={"query": "after local taint"},
+                        ),
+                    ),
+                    "调研结束。",
+                ]
+            )
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                model,
+                _RecordingTraceSink(),
+                on_update,
+                settings=app_settings,
+            )
+
+            with (
+                patch(
+                    "virtualmate.agent.tools.web_search.execute_web_search",
+                    side_effect=fake_search,
+                ),
+                patch(
+                    "virtualmate.agent.tools.web_fetch.fetch_url_safe",
+                    side_effect=fake_fetch,
+                ),
+            ):
+                run_id = chat.start(role.id, text="请搜索 Python 3.13 特性")
+                # First approval: stranger URL
+                await approval_seen.wait()
+                pending_stranger = chat.history(role.id).pending_approval
+                assert pending_stranger is not None
+                self.assertEqual(pending_stranger.tool_name, "web_fetch")
+                self.assertEqual(
+                    pending_stranger.display,
+                    {"url": "https://stranger.example.com/other"},
+                )
+                approval_seen.clear()
+                chat.resolve_approval(
+                    role.id, run_id, pending_stranger.approval_id, "approved"
+                )
+
+                # Second approval: web_search after read_file triggers local_tainted=True
+                await approval_seen.wait()
+                pending_local_ws = chat.history(role.id).pending_approval
+                assert pending_local_ws is not None
+                self.assertEqual(pending_local_ws.tool_name, "web_search")
+                self.assertEqual(
+                    pending_local_ws.display, {"query": "after local taint"}
+                )
+                self.assertTrue(pending_local_ws.tainted)
+                assert pending_local_ws.taint_warning is not None
+                self.assertIn("read_file", pending_local_ws.taint_warning)
+                chat.resolve_approval(
+                    role.id, run_id, pending_local_ws.approval_id, "approved"
+                )
+
+                await asyncio.gather(*(run.task for run in chat.active.values()))
+
+            # 2) continue restoration from persisted web_search result (external only -> allow result_url & web_search)
+            role_web_cont = roles.create("纯联网续跑", "严谨", workspace_dir=str(ws))
+            conv_web = conversations.for_role(role_web_cont.id)
+            conversations.append_batch(
+                conv_web.id,
+                (
+                    UserMessage(
+                        message_id="u-wc",
+                        content=(TextContent(text="帮我查资料"),),
+                    ),
+                    AssistantMessage(
+                        message_id="a-wc",
+                        content=(
+                            ToolCallContent(
+                                tool_call_id="tc-ws-prev",
+                                name="web_search",
+                                arguments={"query": "docs"},
+                            ),
+                        ),
+                        finish_reason="tool_calls",
+                    ),
+                    ToolResultMessage(
+                        message_id="tr-ws-prev",
+                        tool_call_id="tc-ws-prev",
+                        name="web_search",
+                        content=(TextContent(text="1. Result A"),),
+                        is_error=False,
+                        metadata={
+                            "provider": "exa",
+                            "result_count": 1,
+                            "result_urls": [
+                                "https://result.example.com/guide",
+                                "http://127.0.0.1/ssrf-should-ignore",
+                            ],
+                            "content_trust": "external",
+                            "untrusted": True,
+                        },
+                    ),
+                ),
+            )
+            cont_web_updates: list[ChatUpdate] = []
+            cont_web_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="tc-wf-cont",
+                            name="web_fetch",
+                            arguments={"url": "https://result.example.com/guide"},
+                        ),
+                        ToolCallContent(
+                            tool_call_id="tc-ws-cont",
+                            name="web_search",
+                            arguments={"query": "more docs"},
+                        ),
+                    ),
+                    "纯联网续跑免审完成。",
+                ]
+            )
+            chat_web_cont = Chat(
+                roles,
+                conversations,
+                memories,
+                cont_web_model,
+                _RecordingTraceSink(),
+                cont_web_updates.append,
+                settings=app_settings,
+            )
+            with (
+                patch(
+                    "virtualmate.agent.tools.web_search.execute_web_search",
+                    side_effect=fake_search,
+                ),
+                patch(
+                    "virtualmate.agent.tools.web_fetch.fetch_url_safe",
+                    side_effect=fake_fetch,
+                ),
+            ):
+                chat_web_cont.start(role_web_cont.id, recovery="continue")
+                await asyncio.gather(
+                    *(run.task for run in chat_web_cont.active.values())
+                )
+            self.assertFalse(
+                any(
+                    isinstance(u.event, ToolApprovalRequestedEvent)
+                    for u in cont_web_updates
+                )
+            )
+
+            # 3) continue restoration when legacy untrusted message lacks content_trust -> local_tainted=True
+            role_legacy = roles.create("遗留污点续跑", "严谨", workspace_dir=str(ws))
+            conv_legacy = conversations.for_role(role_legacy.id)
+            conversations.append_batch(
+                conv_legacy.id,
+                (
+                    UserMessage(
+                        message_id="u-leg",
+                        content=(TextContent(text="继续"),),
+                    ),
+                    AssistantMessage(
+                        message_id="a-leg",
+                        content=(
+                            ToolCallContent(
+                                tool_call_id="tc-leg",
+                                name="read_file",
+                                arguments={"path": "local.txt"},
+                            ),
+                        ),
+                        finish_reason="tool_calls",
+                    ),
+                    ToolResultMessage(
+                        message_id="tr-leg",
+                        tool_call_id="tc-leg",
+                        name="read_file",
+                        content=(TextContent(text="legacy output"),),
+                        is_error=False,
+                        metadata={"untrusted": True},
+                    ),
+                ),
+            )
+            legacy_approval = asyncio.Event()
+            legacy_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="tc-ws-leg",
+                            name="web_search",
+                            arguments={"query": "legacy check"},
+                        ),
+                    ),
+                    "已授权搜索。",
+                ]
+            )
+
+            def on_legacy_update(update: ChatUpdate) -> None:
+                if isinstance(update.event, ToolApprovalRequestedEvent):
+                    legacy_approval.set()
+
+            chat_legacy = Chat(
+                roles,
+                conversations,
+                memories,
+                legacy_model,
+                _RecordingTraceSink(),
+                on_legacy_update,
+                settings=app_settings,
+            )
+            with patch(
+                "virtualmate.agent.tools.web_search.execute_web_search",
+                side_effect=fake_search,
+            ):
+                leg_run_id = chat_legacy.start(role_legacy.id, recovery="continue")
+                await legacy_approval.wait()
+                pending_leg = chat_legacy.history(role_legacy.id).pending_approval
+                assert pending_leg is not None
+                self.assertEqual(pending_leg.tool_name, "web_search")
+                self.assertTrue(pending_leg.tainted)
+                chat_legacy.resolve_approval(
+                    role_legacy.id, leg_run_id, pending_leg.approval_id, "approved"
+                )
+                await asyncio.gather(*(run.task for run in chat_legacy.active.values()))

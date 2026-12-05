@@ -187,6 +187,7 @@ test(
           "write_file",
           "edit_file",
           "delete_file",
+          "web_search",
           "web_fetch",
           "explore",
         ],

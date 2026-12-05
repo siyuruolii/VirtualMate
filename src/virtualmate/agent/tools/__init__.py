@@ -32,6 +32,8 @@ from .read_file import READ_FILE_TOOL as READ_FILE_TOOL
 from .read_file import read_file_tool as read_file_tool
 from .web_fetch import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .web_fetch import web_fetch_tool as web_fetch_tool
+from .web_search import WEB_SEARCH_TOOL as WEB_SEARCH_TOOL
+from .web_search import web_search_tool as web_search_tool
 from .write_file import WRITE_FILE_TOOL as WRITE_FILE_TOOL
 from .write_file import write_file_tool as write_file_tool
 
@@ -71,8 +73,8 @@ def workspace_write_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
 
 
 def web_tools() -> tuple[Tool, ...]:
-    """装配公开网页只读抓取工具。"""
-    return (web_fetch_tool(),)
+    """按规范顺序装配公开网页搜索与抓取工具。"""
+    return (web_search_tool(), web_fetch_tool())
 
 
 def memory_tools(
