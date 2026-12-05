@@ -9,6 +9,7 @@ from .context import DominantLanguage
 from .memory import Memory, MemoryCategory, format_memories_section
 from .tool import CapabilityDomain, ToolMetadata
 from .tools.explore import EXPLORE_TOOL
+from .tools.tool_search import TOOL_SEARCH_TOOL
 
 _CLOSING_EXAMPLE_DIALOGUE_TAG = re.compile(r"</example_dialogue>", re.IGNORECASE)
 _CLOSING_PERSONA_UPDATE_TAG = re.compile(r"</persona_update>", re.IGNORECASE)
@@ -72,7 +73,7 @@ def _infer_domains_from_names(
 ) -> frozenset[CapabilityDomain]:
     """兼容仅传入 tool_names 的调用方，按内置工具名推导对应能力域集合。"""
     domains: set[CapabilityDomain] = set()
-    if "get_local_time" in tool_names:
+    if "get_local_time" in tool_names or TOOL_SEARCH_TOOL in tool_names:
         domains.add("core")
     if tool_names & (_MEMORY_WRITE_TOOL_NAMES | _MEMORY_SEARCH_TOOL_NAMES):
         domains.add("memory")
@@ -140,6 +141,10 @@ def _build_guidance_section(
     if has_time:
         lines.append(
             "- 时间感知：你不直接感知当前日期与时间；涉及今天、星期几、相对日期换算或实时时间时，先调用 `get_local_time`。"
+        )
+    if TOOL_SEARCH_TOOL in tool_names:
+        lines.append(
+            "- 按需发现延迟工具：除当前常驻工具外，还存在按需加载的延迟工具；当现有工具无法满足任务需求时，先调用 `tool_search` 按关键词搜索（或使用 `select:工具名1,工具名2` 精确加载）解锁后再调用，不要臆测未加载工具的参数。"
         )
     if EXPLORE_TOOL in tool_names:
         lines.append(

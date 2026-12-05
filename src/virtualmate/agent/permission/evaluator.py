@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from uuid import uuid4
 
@@ -55,6 +56,7 @@ _DOMAIN_ORDER: dict[CapabilityDomain, int] = {
 }
 _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "get_local_time": 0,
+    "tool_search": 1,
     "search_memories": 0,
     "search_history": 1,
     "save_memory": 2,
@@ -75,6 +77,11 @@ _EXPLORE_DOMAIN_RANK = 6
 def is_explore_permitted(policy: RunPermissionPolicy) -> bool:
     """判定运行策略是否启用了工作区只读或网页域，作为 explore 暴露的纵深门禁。"""
     return "workspace_read" in policy.enabled_domains or "web" in policy.enabled_domains
+
+
+def should_expose_tool_search(permitted_tools: Sequence[Tool]) -> bool:
+    """当且仅当已授权工具集合中存在至少 1 枚延迟加载工具时返回 True。"""
+    return any(not tool.metadata.always_on for tool in permitted_tools)
 
 
 def _tool_sort_rank(tool: Tool) -> tuple[int, int]:
@@ -305,6 +312,8 @@ def evaluate_decision(
     tools: Mapping[str, Tool],
     policy: RunPermissionPolicy,
     security: RunSecurityState = RunSecurityState(),
+    *,
+    loaded_tool_names: AbstractSet[str] | None = None,
 ) -> tuple[PolicyDecision, RunSecurityState]:
     """按 1A（登记/意图剥离/Schema/循环熔断）-> 1B（不可绕过底线）-> 1C（审批判定）纯同步求值。"""
     tool = tools.get(tool_name)
@@ -344,6 +353,23 @@ def evaluate_decision(
                 reason="当前未启用有效工作区只读或网页能力域，不允许调用 explore。",
                 error_type="denied",
                 code="domain_disabled",
+            ),
+            security,
+        )
+
+    if (
+        not tool.metadata.always_on
+        and loaded_tool_names is not None
+        and tool_name not in loaded_tool_names
+    ):
+        return (
+            Deny(
+                reason=(
+                    f"工具 {tool_name} 尚未加载，"
+                    f"请先调用 tool_search(query='select:{tool_name}') 解锁后再使用。"
+                ),
+                error_type="denied",
+                code="tool_not_loaded",
             ),
             security,
         )

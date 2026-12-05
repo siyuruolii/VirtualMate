@@ -30,6 +30,8 @@ from .memory_search import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .memory_search import search_memories_tool
 from .read_file import READ_FILE_TOOL as READ_FILE_TOOL
 from .read_file import read_file_tool as read_file_tool
+from .tool_search import TOOL_SEARCH_TOOL as TOOL_SEARCH_TOOL
+from .tool_search import tool_search_tool as tool_search_tool
 from .web_fetch import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .web_fetch import web_fetch_tool as web_fetch_tool
 from .write_file import WRITE_FILE_TOOL as WRITE_FILE_TOOL

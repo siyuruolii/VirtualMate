@@ -32,6 +32,9 @@ from .evaluator import (
 from .evaluator import (
     filter_permitted_tools as filter_permitted_tools,
 )
+from .evaluator import (
+    should_expose_tool_search as should_expose_tool_search,
+)
 from .models import (
     Allow as Allow,
 )
