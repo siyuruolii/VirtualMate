@@ -18,7 +18,16 @@ from .spec_models import TaskSpec
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _WORKSPACE_TOOLS = frozenset(
-    {"list_dir", "glob", "read", "grep", "write", "edit", "delete_file", "bash"}
+    {
+        "list_dir",
+        "glob",
+        "read_file",
+        "grep",
+        "write_file",
+        "edit_file",
+        "delete_file",
+        "bash",
+    }
 )
 _MEMORY_TOOLS = frozenset(
     {"save_memory", "archive_memory", "search_memories", "search_history"}
@@ -116,7 +125,7 @@ def _infer_domain_and_capabilities(
     domains: list[str] = ["core", "memory"]
     if uses_workspace:
         domains.append("workspace_read")
-        if tool_set & {"write", "edit", "delete_file"}:
+        if tool_set & {"write_file", "edit_file", "delete_file"}:
             domains.append("workspace_write")
     if "web_fetch" in tool_set:
         domains.append("web")

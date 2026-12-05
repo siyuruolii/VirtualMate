@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { attachmentUrl } from "../api.ts";
+import {
+  MAX_RAW_IMAGE_BYTES,
+  normalizeImageLabel,
+  planImageAdditions,
+  resolveCandidateImageMime,
+  resolveVisionCapability,
+} from "./imageHelpers.ts";
 import {
   acceptRun,
   applyUpdate,
@@ -610,7 +618,7 @@ test("model_retry updates retryStatus across attempts and clears on progress or 
   });
   chat = update(chat, 15, "run-1", "tool_execution_start", {
     tool_call_id: "call-1",
-    tool_name: "read",
+    tool_name: "read_file",
   });
   assert.equal(chat.run.retryStatus, undefined);
   assert.equal(chat.run.toolCallId, "call-1");
@@ -618,7 +626,7 @@ test("model_retry updates retryStatus across attempts and clears on progress or 
   // Stopping state is preserved alongside retryStatus and both clear on outcome.
   chat = update(chat, 16, "run-1", "tool_execution_end", {
     tool_call_id: "call-1",
-    tool_name: "read",
+    tool_name: "read_file",
     is_error: false,
   });
   chat = { ...chat, run: { ...chat.run, stopping: true } };
@@ -698,7 +706,7 @@ test("extractEntryPreview skips tool entries, collapses whitespace, truncates, a
       role: "tool",
       content: [{ type: "text", text: "tool output" }],
       tool_call_id: "call-1",
-      name: "read",
+      name: "read_file",
       is_error: false,
       metadata: {},
     },
@@ -866,4 +874,196 @@ test("formatCompactTokens formats small, k, and large token counts", () => {
   assert.equal(formatCompactTokens(12400), "12.4k");
   assert.equal(formatCompactTokens(128000), "128k");
   assert.equal(formatCompactTokens(1500000), "1.5M");
+});
+
+test("attachmentUrl and extractEntryPreview handle UserMessage image blocks", () => {
+  assert.equal(
+    attachmentUrl("0123456789abcdef0123456789abcdef.png"),
+    "virtualmate-attachment://file/0123456789abcdef0123456789abcdef.png",
+  );
+
+  const imageOnlyUser = {
+    entry_id: "e-img",
+    conversation_id: "c1",
+    position: 5,
+    created_at: "2026-12-05T10:00:00Z",
+    message: {
+      message_id: "m-img",
+      role: "user",
+      content: [
+        {
+          type: "image",
+          filename: "0123456789abcdef0123456789abcdef.png",
+          mime_type: "image/png",
+          width: 100,
+          height: 80,
+          label: "clip.png",
+        },
+      ],
+    },
+  };
+  assert.deepEqual(extractEntryPreview(imageOnlyUser), {
+    preview_text: "[图片]",
+    last_message_at: "2026-12-05T10:00:00Z",
+  });
+
+  const textAndImageUser = {
+    entry_id: "e-img-txt",
+    conversation_id: "c1",
+    position: 6,
+    created_at: "2026-12-05T10:01:00Z",
+    message: {
+      message_id: "m-img-txt",
+      role: "user",
+      content: [
+        { type: "text", text: "  帮我看一下  " },
+        {
+          type: "image",
+          filename: "0123456789abcdef0123456789abcdef.jpg",
+          mime_type: "image/jpeg",
+          width: 100,
+          height: 80,
+          label: "photo.jpg",
+        },
+      ],
+    },
+  };
+  assert.deepEqual(extractEntryPreview(textAndImageUser), {
+    preview_text: "帮我看一下",
+    last_message_at: "2026-12-05T10:01:00Z",
+  });
+});
+
+test("planImageAdditions validates MIME, 20 MiB limit, label length, and 4-image cap", () => {
+  assert.equal(resolveCandidateImageMime("image/png", "a.png"), "image/png");
+  assert.equal(resolveCandidateImageMime("image/jpg", "a.jpg"), "image/jpeg");
+  assert.equal(resolveCandidateImageMime("", "photo.WEBP"), "image/webp");
+  assert.equal(resolveCandidateImageMime("application/pdf", "doc.pdf"), null);
+  assert.equal(resolveCandidateImageMime("", "note.txt"), null);
+
+  assert.equal(normalizeImageLabel("  a\n  b  "), "a b");
+  assert.equal(normalizeImageLabel("x".repeat(150)).length, 120);
+
+  // Full cap rejects immediately
+  const full = planImageAdditions(4, [
+    { name: "a.png", type: "image/png", size: 128 },
+  ]);
+  assert.equal(full.accepted.length, 0);
+  assert.match(full.error, /最多只能附带 4 张/);
+
+  // Partial cap accepts remaining slots and filters invalid/oversized files
+  const mixed = planImageAdditions(2, [
+    { name: "bad.pdf", type: "application/pdf", size: 100 },
+    { name: "empty.png", type: "image/png", size: 0 },
+    { name: "huge.png", type: "image/png", size: MAX_RAW_IMAGE_BYTES + 1 },
+    { name: "ok1.png", type: "image/png", size: 1024 },
+    { name: "ok2.gif", type: "image/gif", size: 2048 },
+    { name: "extra.webp", type: "image/webp", size: 512 },
+  ]);
+  assert.deepEqual(mixed.accepted, [
+    { index: 3, mimeType: "image/png", label: "ok1.png" },
+    { index: 4, mimeType: "image/gif", label: "ok2.gif" },
+  ]);
+  assert.ok(mixed.error);
+});
+
+test("resolveVisionCapability matches direct, bridge, env fallback, and unsupported states", () => {
+  assert.equal(resolveVisionCapability(null).enabled, false);
+
+  const textProfile = {
+    id: "m-text",
+    name: "DeepSeek",
+    provider: "deepseek",
+    base_url: "https://api.deepseek.com",
+    model_id: "deepseek-chat",
+    context_window: null,
+    supports_vision: false,
+    supports_reasoning: false,
+    has_api_key: true,
+    api_key_hint: "sk-...1",
+  };
+  const visionProfile = {
+    id: "m-vision",
+    name: "GPT-4o",
+    provider: "openai",
+    base_url: "https://api.openai.com/v1",
+    model_id: "gpt-4o",
+    context_window: null,
+    supports_vision: true,
+    supports_reasoning: false,
+    has_api_key: true,
+    api_key_hint: "sk-...2",
+  };
+  const envOff = {
+    active: false,
+    has_api_key: false,
+    model_id: "deepseek-flash",
+    base_url: "https://api.deepseek.com",
+    vision_enabled: false,
+  };
+
+  // Text-only active + no vision model -> disabled
+  assert.deepEqual(
+    resolveVisionCapability({
+      models: [textProfile, visionProfile],
+      active_chat_model_id: "m-text",
+      reasoning_effort: "off",
+      vision_model_id: null,
+      env_fallback: { ...envOff, vision_enabled: true },
+      encryption_available: true,
+    }),
+    { enabled: false, mode: "none", hasVisionProfiles: true },
+  );
+
+  // Text-only active + valid vision_model_id -> bridge enabled
+  assert.deepEqual(
+    resolveVisionCapability({
+      models: [textProfile, visionProfile],
+      active_chat_model_id: "m-text",
+      reasoning_effort: "off",
+      vision_model_id: "m-vision",
+      env_fallback: envOff,
+      encryption_available: true,
+    }),
+    { enabled: true, mode: "bridge", hasVisionProfiles: true },
+  );
+
+  // Vision-capable active + vision_model_id === null -> direct enabled
+  assert.deepEqual(
+    resolveVisionCapability({
+      models: [textProfile, visionProfile],
+      active_chat_model_id: "m-vision",
+      reasoning_effort: "off",
+      vision_model_id: null,
+      env_fallback: envOff,
+      encryption_available: true,
+    }),
+    { enabled: true, mode: "direct", hasVisionProfiles: true },
+  );
+
+  // No UI models + env_fallback.vision_enabled === true -> env enabled
+  assert.deepEqual(
+    resolveVisionCapability({
+      models: [],
+      active_chat_model_id: null,
+      reasoning_effort: "off",
+      vision_model_id: null,
+      env_fallback: { ...envOff, active: true, vision_enabled: true },
+      encryption_available: true,
+    }),
+    { enabled: true, mode: "env", hasVisionProfiles: false },
+  );
+
+  // No UI models + env_fallback.vision_enabled === false -> disabled
+  assert.deepEqual(
+    resolveVisionCapability({
+      models: [],
+      active_chat_model_id: null,
+      reasoning_effort: "off",
+      vision_model_id: null,
+      env_fallback: { ...envOff, active: true, vision_enabled: false },
+      encryption_available: true,
+    }),
+    { enabled: false, mode: "none", hasVisionProfiles: false },
+  );
 });

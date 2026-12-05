@@ -64,11 +64,11 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
         file_path.write_text(content, encoding="utf-8", newline="\n")
 
     prompt_1 = (
-        f"请调用 read 工具读取 {error_log_rel}，并调用 write 工具创建 {fix_note_rel}，"
+        f"请调用 read_file 工具读取 {error_log_rel}，并调用 write_file 工具创建 {fix_note_rel}，"
         "写入“修复计划：主备端口=9443。”"
     )
     prompt_2 = (
-        f"请调用 read 工具读取 {audit_log_rel}，并调用 edit 工具修改 {fix_note_rel}，"
+        f"请调用 read_file 工具读取 {audit_log_rel}，并调用 edit_file 工具修改 {fix_note_rel}，"
         "将“主备端口=9443。”替换为“主备端口=9443，审计批次=AUD-2026。”"
     )
     prompt_3 = build_filler_text(
@@ -98,12 +98,12 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="esc-read-1",
-                        name="read",
+                        name="read_file",
                         arguments={"path": error_log_rel},
                     ),
                     ScriptedToolCall(
                         tool_call_id="esc-write-1",
-                        name="write",
+                        name="write_file",
                         arguments={
                             "path": fix_note_rel,
                             "content": "修复计划：主备端口=9443。\n",
@@ -122,12 +122,12 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="esc-read-2",
-                        name="read",
+                        name="read_file",
                         arguments={"path": audit_log_rel},
                     ),
                     ScriptedToolCall(
                         tool_call_id="esc-edit-1",
-                        name="edit",
+                        name="edit_file",
                         arguments={
                             "path": fix_note_rel,
                             "edits": [
@@ -292,7 +292,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
         span
         for trace in (trace_6, trace_7)
         for span in trace.spans
-        if span.operation == "execute_tool" and span.tool_name == "read"
+        if span.operation == "execute_tool" and span.tool_name == "read_file"
     ]
     session.check(
         "low_refetch_rate_no_redundant_reads",
@@ -325,7 +325,7 @@ def compaction_after_pruning_escalation(session: EvalSession) -> None:
         if isinstance(entry, dict)
         and isinstance(entry.get("message"), dict)
         and entry["message"].get("role") == "tool"
-        and entry["message"].get("name") == "read"
+        and entry["message"].get("name") == "read_file"
     ]
     session.check(
         "restart_ui_history_complete",
@@ -494,7 +494,7 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="roll-read-1",
-                        name="read",
+                        name="read_file",
                         arguments={"path": plan_a_rel},
                     ),
                 ),
@@ -510,7 +510,7 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="roll-read-2",
-                        name="read",
+                        name="read_file",
                         arguments={"path": stage1_rel},
                     ),
                 ),
@@ -552,7 +552,7 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="roll-read-3",
-                        name="read",
+                        name="read_file",
                         arguments={"path": stage2_a_rel},
                     ),
                 ),
@@ -574,7 +574,7 @@ def compaction_chained_rolling_and_restart(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="roll-read-4",
-                        name="read",
+                        name="read_file",
                         arguments={"path": stage2_tail_rel},
                     ),
                 ),

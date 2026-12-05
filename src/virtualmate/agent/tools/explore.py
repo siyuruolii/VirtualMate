@@ -45,6 +45,8 @@ class SubagentOutcome:
     is_error: bool
     effective_content_trust: ContentTrust
     taint_sources: tuple[str, ...] = ()
+    local_tainted: bool = False
+    result_urls: tuple[str, ...] = ()
     metadata: dict[str, JsonValue] = field(default_factory=dict)
 
 
@@ -84,6 +86,10 @@ def explore_tool(runner: SubagentRunner) -> Tool:
             "content_trust": outcome.effective_content_trust,
             "taint_sources": list(outcome.taint_sources),
         }
+        if outcome.local_tainted:
+            metadata["local_tainted"] = True
+        if outcome.result_urls:
+            metadata["result_urls"] = list(outcome.result_urls)
         return ToolResult.from_text(
             outcome.text,
             is_error=outcome.is_error,

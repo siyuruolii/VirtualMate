@@ -19,6 +19,89 @@ export interface DesktopSettingsState {
   project_root_override: string | null;
 }
 
+export type ProviderPreset =
+  "deepseek" | "openai" | "gemini" | "claude" | "qwen" | "custom";
+
+export type ReasoningEffort = "off" | "low" | "medium" | "high";
+
+export type ApiKeyChange = "keep" | "replace" | "clear";
+
+export interface ModelProfileView {
+  id: string;
+  name: string;
+  provider: ProviderPreset;
+  base_url: string;
+  model_id: string;
+  context_window: number | null;
+  supports_vision: boolean;
+  supports_reasoning: boolean;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+}
+
+export interface EnvModelFallbackView {
+  active: boolean;
+  has_api_key: boolean;
+  model_id: string;
+  base_url: string;
+  vision_enabled: boolean;
+}
+
+export interface ModelsState {
+  models: ModelProfileView[];
+  active_chat_model_id: string | null;
+  reasoning_effort: ReasoningEffort;
+  vision_model_id: string | null;
+  env_fallback: EnvModelFallbackView;
+  encryption_available: boolean;
+}
+
+export type ModelCreateInput = {
+  id?: string | null;
+  name: string;
+  provider: ProviderPreset;
+  base_url: string;
+  model_id: string;
+  context_window?: number | null;
+  supports_vision?: boolean;
+  supports_reasoning?: boolean;
+  api_key?: string | null;
+};
+
+export type ModelUpdateInput = {
+  id: string;
+  name: string;
+  provider: ProviderPreset;
+  base_url: string;
+  model_id: string;
+  context_window?: number | null;
+  supports_vision?: boolean;
+  supports_reasoning?: boolean;
+  api_key_change?: ApiKeyChange;
+  api_key?: string | null;
+};
+
+export type ModelSelectInput = {
+  active_chat_model_id?: string | null;
+  reasoning_effort?: ReasoningEffort;
+  vision_model_id?: string | null;
+};
+
+export type ModelTestInput = {
+  id?: string | null;
+  base_url?: string | null;
+  model_id?: string | null;
+  api_key?: string | null;
+  api_key_change?: ApiKeyChange;
+  timeout_seconds?: number;
+};
+
+export interface ModelTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
 export type RiskLevel = "L0" | "L1" | "L2" | "L3";
 export type ToolSource = "builtin" | "external";
 export type ApprovalDecision = "approved" | "rejected";
@@ -77,15 +160,30 @@ export type RoleUpdateInput = {
 };
 
 export type TextContent = { type: "text"; text: string };
+export type ImageMimeType =
+  "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+export type ImageContent = {
+  type: "image";
+  filename: string;
+  mime_type: ImageMimeType;
+  width: number;
+  height: number;
+  label?: string;
+};
+export type UserContent = TextContent | ImageContent;
+export interface ChatImageUpload {
+  base64: string;
+  label?: string;
+}
 type ToolCallContent = {
   type: "tool_call";
   tool_call_id: string;
   name: string;
   arguments: Record<string, unknown>;
 };
-export type Content = TextContent | ToolCallContent;
+export type Content = TextContent | ImageContent | ToolCallContent;
 export type Message =
-  | { message_id: string; role: "user"; content: TextContent[] }
+  | { message_id: string; role: "user"; content: UserContent[] }
   | {
       message_id: string;
       role: "assistant";
@@ -365,6 +463,10 @@ declare global {
 }
 
 // Only this transport boundary converts responses to the protocol's documented shapes.
+export function attachmentUrl(filename: string): string {
+  return `virtualmate-attachment://file/${filename}`;
+}
+
 export const api = {
   deleteMemory: (role_id: string, memory_id: string) =>
     window.virtualmate.call("memories.delete", {
@@ -444,8 +546,12 @@ export const api = {
     window.virtualmate.call("chat.previews") as Promise<
       Record<string, ConversationPreview>
     >,
-  send: (role_id: string, text: string) =>
-    window.virtualmate.call("chat.send", { role_id, text }) as Promise<string>,
+  send: (role_id: string, text: string, images?: ChatImageUpload[]) =>
+    window.virtualmate.call("chat.send", {
+      role_id,
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+    }) as Promise<string>,
   recover: (role_id: string, action: "continue" | "retry") =>
     window.virtualmate.call(`chat.${action}`, { role_id }) as Promise<string>,
   stop: (run_id: string) =>
@@ -470,4 +576,24 @@ export const api = {
     window.virtualmate.call("settings.update", {
       ...settings,
     }) as Promise<DesktopSettingsState>,
+  modelsState: () =>
+    window.virtualmate.call("models.state") as Promise<ModelsState>,
+  createModel: (input: ModelCreateInput) =>
+    window.virtualmate.call("models.create", {
+      ...input,
+    }) as Promise<ModelsState>,
+  updateModel: (input: ModelUpdateInput) =>
+    window.virtualmate.call("models.update", {
+      ...input,
+    }) as Promise<ModelsState>,
+  deleteModel: (id: string) =>
+    window.virtualmate.call("models.delete", { id }) as Promise<ModelsState>,
+  selectModel: (input: ModelSelectInput) =>
+    window.virtualmate.call("models.select", {
+      ...input,
+    }) as Promise<ModelsState>,
+  testModel: (input: ModelTestInput) =>
+    window.virtualmate.call("models.test", {
+      ...input,
+    }) as Promise<ModelTestResult>,
 };

@@ -26,7 +26,7 @@ from .._helpers import (
 def _build_chinese_log(
     header: str, *, line_prefix: str, target_chars: int = 12000
 ) -> str:
-    """构造指定中文字符规模且低于 read 50 KiB 上限的结构化测试日志文件。"""
+    """构造指定中文字符规模且低于 read_file 50 KiB 上限的结构化测试日志文件。"""
     lines = [header]
     line_body = f"{line_prefix}：记录节点巡检指标、队列延迟、连接池状态与事务耗时正常。"
     index = 1
@@ -73,8 +73,8 @@ def tool_pruning_below_watermark(session: EvalSession) -> None:
     project_file.write_text(project_text, encoding="utf-8", newline="\n")
     plan_file.write_text(plan_text, encoding="utf-8", newline="\n")
 
-    prompt_1 = "请调用 read 工具读取 notes/project.txt，并告诉我项目代号。"
-    prompt_2 = "请调用 read 工具读取 notes/plan.txt，并告诉我发布窗口。"
+    prompt_1 = "请调用 read_file 工具读取 notes/project.txt，并告诉我项目代号。"
+    prompt_2 = "请调用 read_file 工具读取 notes/plan.txt，并告诉我发布窗口。"
     prompt_3 = "不需要重新读文件，请结合前面的记录复述项目代号和发布窗口。"
 
     fixture_requests: tuple[dict[str, Any], ...] = ()
@@ -85,7 +85,7 @@ def tool_pruning_below_watermark(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="bw-read-1",
-                        name="read",
+                        name="read_file",
                         arguments={"path": project_rel},
                     ),
                 ),
@@ -99,7 +99,7 @@ def tool_pruning_below_watermark(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="bw-read-2",
-                        name="read",
+                        name="read_file",
                         arguments={"path": plan_rel},
                     ),
                 ),
@@ -223,7 +223,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
         "请先调用 get_local_time，并读取 logs/batch-1.txt 与 logs/batch-2.txt，"
         "总结其中的错误码和节点信息。"
     )
-    prompt_2 = "请调用 read 工具读取 logs/batch-3.txt，并总结其中的服务名。"
+    prompt_2 = "请调用 read_file 工具读取 logs/batch-3.txt，并总结其中的服务名。"
     prompt_3 = "不需要重新读文件，请结合已有记录给出错误码、节点和服务名的简短汇总。"
     prompt_4 = "重启后继续确认一次：前面汇总的错误码和支付网关状态是什么？"
 
@@ -240,12 +240,12 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
                     ),
                     ScriptedToolCall(
                         tool_call_id="wm-read-1",
-                        name="read",
+                        name="read_file",
                         arguments={"path": batch_1_rel},
                     ),
                     ScriptedToolCall(
                         tool_call_id="wm-read-2",
-                        name="read",
+                        name="read_file",
                         arguments={"path": batch_2_rel},
                     ),
                 ),
@@ -261,7 +261,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
                 tool_calls=(
                     ScriptedToolCall(
                         tool_call_id="wm-read-3",
-                        name="read",
+                        name="read_file",
                         arguments={"path": batch_3_rel},
                     ),
                 ),
@@ -386,7 +386,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
         if isinstance(entry, dict)
         and isinstance(entry.get("message"), dict)
         and entry["message"].get("role") == "tool"
-        and entry["message"].get("name") == "read"
+        and entry["message"].get("name") == "read_file"
     ]
     session.check(
         "restart_ui_history_complete",
@@ -455,7 +455,7 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
             session.check(
                 f"{label}_placeholders_structured",
                 "[历史工具输出已省略" in b1_text
-                and "tool=read" in b1_text
+                and "tool=read_file" in b1_text
                 and "status=ok" in b1_text
                 and f"path={batch_1_rel}" in b1_text
                 and "批次一流水" not in b1_text
@@ -475,7 +475,8 @@ def tool_pruning_watermark_reclaim(session: EvalSession) -> None:
             )
             session.check(
                 f"{label}_tool_calls_and_assistant_summaries_intact",
-                tool_call_names == ["get_local_time", "read", "read", "read"]
+                tool_call_names
+                == ["get_local_time", "read_file", "read_file", "read_file"]
                 and "错误码=E-7092" in assistant_text
                 and "节点=华东二区" in assistant_text
                 and "服务名=支付网关" in assistant_text,

@@ -19,6 +19,7 @@ from virtualmate.agent import (
     CompactionPolicy,
     CoreMemoryPolicy,
     ErrorType,
+    ImageDescriber,
     InlineUserNotice,
     Memory,
     MemoryConsolidationRecorded,
@@ -37,6 +38,7 @@ from virtualmate.agent import (
     TraceSink,
     default_permission_policy,
     detect_dominant_language,
+    estimate_image_tokens,
     estimate_message_token_units,
     estimate_text_tokens,
     extract_user_urls,
@@ -48,8 +50,20 @@ from virtualmate.agent import (
     select_core_memories,
     tokens_from_units,
 )
-from virtualmate.conversations import CompactionEntry, Conversations, MessageEntry
-from virtualmate.messages import TextContent, UserMessage
+from virtualmate.conversations import (
+    AttachmentStore,
+    CompactionEntry,
+    ConversationEntry,
+    Conversations,
+    MessageEntry,
+)
+from virtualmate.messages import (
+    MAX_USER_IMAGES,
+    ImageContent,
+    TextContent,
+    UserContent,
+    UserMessage,
+)
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles, WorkspaceStore
 from virtualmate.settings import AppSettings
@@ -63,10 +77,15 @@ from ._memory_adapters import (
     _to_agent_memory,
 )
 from ._observers import _advance_utc_iso, _RunObserverHub, _utc_now_iso
-from ._timeline import Recovery, _project_runtime_timeline, recovery_for
+from ._timeline import (
+    Recovery,
+    _project_runtime_timeline,
+    _RuntimeTimelineProjection,
+    recovery_for,
+)
 from ._tool_assembly import (
+    analyze_history_security_since_last_user,
     assemble_turn_tools,
-    has_untrusted_history_since_last_user,
 )
 from ._turn_runner import _ChatTurnRunner, _PreparedTurn
 from .memories import MemoryConsolidationOutcome
@@ -134,6 +153,19 @@ class ActiveRun:
 
 
 @dataclass(frozen=True)
+class ResolvedModelRuntime:
+    """封装单次解析得到的模型实例、名称、上下文窗口、裁剪与压缩策略及视觉能力状态。"""
+
+    model: Model
+    model_name: str | None
+    context_window_tokens: int
+    compaction_policy: CompactionPolicy
+    vision_enabled: bool = False
+    pruning_policy: ToolResultPruningPolicy | None = None
+    image_describer: ImageDescriber | None = None
+
+
+@dataclass(frozen=True)
 class _FrozenMemorySnapshot:
     """缓存单角色热窗内冻结的 Tier 1 核心记忆、静态溢出目录与最近完成时间戳。"""
 
@@ -173,6 +205,10 @@ class Chat:
         memory_snapshot_ttl_seconds: float = 300.0,
         clock: Callable[[], float] = monotonic,
         wall_clock: Callable[[], datetime] | None = None,
+        vision_enabled: bool = False,
+        image_describer: ImageDescriber | None = None,
+        runtime_resolver: Callable[[], ResolvedModelRuntime] | None = None,
+        attachments: AttachmentStore | None = None,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
@@ -209,6 +245,10 @@ class Chat:
         self._memory_snapshot_ttl_seconds = float(memory_snapshot_ttl_seconds)
         self._clock = clock
         self._wall_clock = wall_clock
+        self._vision_enabled = vision_enabled
+        self._image_describer = image_describer
+        self._runtime_resolver = runtime_resolver
+        self.attachments = attachments
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
@@ -234,13 +274,29 @@ class Chat:
 
     @property
     def subagent_model(self) -> Model:
-        """返回只读子代理使用的模型实例，未单独指定时默认复用当前主模型。"""
-        return self._subagent_model if self._subagent_model is not None else self.model
+        """返回只读子代理使用的模型实例，未单独指定时默认复用当前解析主模型。"""
+        if self._subagent_model is not None:
+            return self._subagent_model
+        return self._resolve_runtime().model
 
     @subagent_model.setter
     def subagent_model(self, value: Model | None) -> None:
         """设置或清除独立只读子代理模型覆盖，传 None 时恢复复用主模型。"""
         self._subagent_model = value
+
+    def _resolve_runtime(self) -> ResolvedModelRuntime:
+        """解析当前生效的模型运行时配置，未注入动态解析器时包装构造期静态配置。"""
+        if self._runtime_resolver is not None:
+            return self._runtime_resolver()
+        return ResolvedModelRuntime(
+            model=self.model,
+            model_name=self._model_name,
+            context_window_tokens=self._context_window_tokens,
+            compaction_policy=self.compaction_policy,
+            vision_enabled=self._vision_enabled,
+            pruning_policy=self.pruning_policy,
+            image_describer=self._image_describer,
+        )
 
     def _build_extra_observers(
         self, run_id: str, role_id: str, trigger: RunTrigger
@@ -340,14 +396,13 @@ class Chat:
         self.external_runs.pop(role_id, None)
         self._frozen_memories.pop(role_id, None)
 
-    def history(self, role_id: str) -> ChatHistory:
-        """校验角色并读取有序历史、恢复状态、活动运行、挂起审批详情及上下文用量统计。"""
-        self.roles.get(role_id)
-        timeline = self.conversations.timeline_for_role(role_id)
-        entries = [entry for entry in timeline if isinstance(entry, MessageEntry)]
-        latest = entries[-1].message if entries else None
-        run = self.active.get(role_id)
-        projection = _project_runtime_timeline(timeline)
+    def _build_context_stats(
+        self,
+        timeline: Sequence[ConversationEntry],
+        projection: _RuntimeTimelineProjection,
+    ) -> ContextStats:
+        """基于完整时间线投影与当前生效运行时模型配置计算上下文统计。"""
+        runtime = self._resolve_runtime()
         compactions = [
             entry for entry in timeline if isinstance(entry, CompactionEntry)
         ]
@@ -363,7 +418,49 @@ class Chat:
             if projection.initial_compaction is not None
             else 0
         )
-        active_estimated_tokens = tokens_from_units(active_units) + summary_tokens
+        latest_user_image_tokens = 0
+        if runtime.vision_enabled:
+            latest_user = next(
+                (
+                    msg
+                    for msg in reversed(projection.active_history)
+                    if isinstance(msg, UserMessage)
+                ),
+                None,
+            )
+            if latest_user is not None:
+                latest_user_image_tokens = sum(
+                    estimate_image_tokens(block.width, block.height)
+                    for block in latest_user.content
+                    if isinstance(block, ImageContent)
+                )
+        active_estimated_tokens = (
+            tokens_from_units(active_units) + summary_tokens + latest_user_image_tokens
+        )
+        return ContextStats(
+            model_name=runtime.model_name,
+            context_window_tokens=runtime.context_window_tokens,
+            compaction_trigger_tokens=runtime.compaction_policy.trigger_tokens,
+            compaction_count=len(compactions),
+            last_compaction_position=last_compaction_position,
+            active_estimated_tokens=active_estimated_tokens,
+        )
+
+    def context_stats(self, role_id: str) -> ContextStats:
+        """读取指定角色当前会话的上下文窗口用量、压缩阈值与生效模型名称。"""
+        self.roles.get(role_id)
+        timeline = self.conversations.timeline_for_role(role_id)
+        projection = _project_runtime_timeline(timeline)
+        return self._build_context_stats(timeline, projection)
+
+    def history(self, role_id: str) -> ChatHistory:
+        """校验角色并读取有序历史、恢复状态、活动运行、挂起审批详情及上下文用量统计。"""
+        self.roles.get(role_id)
+        timeline = self.conversations.timeline_for_role(role_id)
+        entries = [entry for entry in timeline if isinstance(entry, MessageEntry)]
+        latest = entries[-1].message if entries else None
+        run = self.active.get(role_id)
+        projection = _project_runtime_timeline(timeline)
         return ChatHistory(
             entries=entries,
             recovery=self.recovery.get(role_id, recovery_for(latest)),
@@ -371,14 +468,7 @@ class Chat:
             if run is not None
             else None,
             active_run_id=run.run_id if run is not None else None,
-            context_stats=ContextStats(
-                model_name=self._model_name,
-                context_window_tokens=self._context_window_tokens,
-                compaction_trigger_tokens=self.compaction_policy.trigger_tokens,
-                compaction_count=len(compactions),
-                last_compaction_position=last_compaction_position,
-                active_estimated_tokens=active_estimated_tokens,
-            ),
+            context_stats=self._build_context_stats(timeline, projection),
         )
 
     def pending_approvals(self) -> dict[str, ApprovalDetails]:
@@ -390,15 +480,53 @@ class Chat:
                 pending[role_id] = details
         return pending
 
-    def start(
-        self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
+    def send(
+        self,
+        role_id: str,
+        text: str = "",
+        *,
+        images: Sequence[tuple[str, str]] = (),
     ) -> str:
-        """为角色启动一次运行：惰性过期便签、投影双层记忆、入库输入并注入四枚记忆工具。"""
+        """向指定角色发送文本或图片消息并启动异步运行（images 为 (data_base64, label) 序列）。"""
+        return self.start(role_id, text=text, images=images)
+
+    def start(
+        self,
+        role_id: str,
+        *,
+        text: str | None = None,
+        images: Sequence[tuple[str, str]] = (),
+        recovery: Recovery | None = None,
+    ) -> str:
+        """为角色启动一次运行：预检视觉与附件能力、惰性过期便签、入库输入并注入四枚记忆工具。"""
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
         if role_id in self.external_runs:
             raise ValueError("当前角色正在整理记忆，请等待结束。")
         role = self.roles.get(role_id)
+        runtime = self._resolve_runtime()
+        has_images = len(images) > 0
+        if has_images:
+            if recovery is not None:
+                raise ValueError("恢复历史回复时不能同时发送新图片。")
+            if len(images) > MAX_USER_IMAGES:
+                raise ValueError(f"单条消息最多只能发送 {MAX_USER_IMAGES} 张图片。")
+            if not runtime.vision_enabled and runtime.image_describer is None:
+                raise ValueError(
+                    "当前聊天模型未开启视觉能力，且未选择独立识图模型；请先在「全局设置 → 模型」开启视觉支持，或在聊天底栏选择识图模型。"
+                )
+            if self.attachments is None:
+                raise ValueError("未配置图片附件存储。")
+        resolved_pruning_policy = (
+            runtime.pruning_policy
+            if runtime.pruning_policy is not None
+            else ToolResultPruningPolicy.for_context_window(
+                runtime.context_window_tokens
+            )
+        )
+        resolved_subagent_model = (
+            self._subagent_model if self._subagent_model is not None else runtime.model
+        )
         expired_ids = (
             self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
             if self._wall_clock is not None
@@ -438,7 +566,7 @@ class Chat:
                 projection.full_history[-1] if projection.full_history else None
             ),
         )
-        if text is not None:
+        if text is not None or has_images:
             trigger: RunTrigger = "send"
         elif recovery is not None and recovery == available:
             trigger = recovery
@@ -450,16 +578,33 @@ class Chat:
         started_perf = perf_counter()
         user_entry = None
         conversation_id: str | None = None
+        saved_images: list[ImageContent] = []
+        if has_images:
+            assert self.attachments is not None
+            try:
+                for encoded, label in images:
+                    saved_images.append(
+                        self.attachments.save_base64(encoded, label=label)
+                    )
+            except BaseException:
+                for saved_img in saved_images:
+                    self.attachments.delete_best_effort(saved_img.filename)
+                raise
         try:
             conversation = self.conversations.for_role(role_id)
             conversation_id = conversation.id
-            if text is not None:
-                user = UserMessage(
-                    message_id=uuid4().hex, content=(TextContent(text=text),)
-                )
+            if text is not None or saved_images:
+                user_blocks: list[UserContent] = []
+                if text is not None and (text.strip() or not saved_images):
+                    user_blocks.append(TextContent(text=text))
+                user_blocks.extend(saved_images)
+                user = UserMessage(message_id=uuid4().hex, content=tuple(user_blocks))
                 user_entry = self.conversations.append(conversation.id, user)
                 history = (*history, user)
         except (sqlite3.Error, ValueError) as exc:
+            if saved_images and self.attachments is not None:
+                for saved_img in saved_images:
+                    self.attachments.delete_best_effort(saved_img.filename)
             elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
             error_type: ErrorType = (
                 "validation_error" if isinstance(exc, ValueError) else "storage_error"
@@ -679,14 +824,18 @@ class Chat:
                 history=history,
                 latest_user_text=latest_user_prompt,
                 extra_tools=self.tools,
-                subagent_model=self.subagent_model,
+                subagent_model=resolved_subagent_model,
                 on_subagent=hub.on_subagent,
                 trace_capture=self.capture,
                 wall_clock=self._wall_now if self._wall_clock is not None else None,
+                vision_enabled=runtime.vision_enabled,
+                image_describer=runtime.image_describer,
             )
             turn_tools = assembled.tools
             policy = assembled.policy
             initial_tainted = assembled.initial_tainted
+            initial_local_tainted = assembled.initial_local_tainted
+            initial_search_result_urls = assembled.initial_search_result_urls
         else:
             turn_tools = _merge_turn_tools(
                 self.tools, memory_tools(memory_store, history_reader)
@@ -697,7 +846,9 @@ class Chat:
                 else frozenset()
             )
             policy = default_permission_policy(turn_tools, user_provided_urls=user_urls)
-            initial_tainted = has_untrusted_history_since_last_user(history)
+            initial_tainted, initial_local_tainted, initial_search_result_urls = (
+                analyze_history_security_since_last_user(history)
+            )
         approval = _RunApprovalCoordinator()
 
         prepared = _PreparedTurn(
@@ -708,6 +859,9 @@ class Chat:
                 relationship=role.relationship,
                 example_dialogue=role.example_dialogue,
             ),
+            model=runtime.model,
+            pruning_policy=resolved_pruning_policy,
+            compaction_policy=runtime.compaction_policy,
             history=history,
             already_pruned_ids=projection.already_pruned_ids,
             allow_usage_anchor=projection.allow_usage_anchor,
@@ -725,11 +879,16 @@ class Chat:
             policy=policy,
             approval_gate=approval,
             initial_tainted=initial_tainted,
+            initial_local_tainted=initial_local_tainted,
+            initial_search_result_urls=initial_search_result_urls,
             conversation_id=conversation.id,
             user_entry=user_entry,
             hub=hub,
             run_id=run_id,
             stop=asyncio.Event(),
+            vision_enabled=runtime.vision_enabled,
+            image_describer=runtime.image_describer,
+            attachments=self.attachments,
         )
         task = asyncio.create_task(self.drive(prepared))
         self.active[role_id] = ActiveRun(run_id, prepared.stop, task, approval)

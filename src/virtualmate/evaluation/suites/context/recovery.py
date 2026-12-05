@@ -139,7 +139,7 @@ def compaction_overflow_recovery(session: EvalSession) -> None:
             tool_calls=(
                 ScriptedToolCall(
                     tool_call_id="ov-b-1",
-                    name="read",
+                    name="read_file",
                     arguments={"path": part_b_1_rel},
                 ),
             ),
@@ -149,7 +149,7 @@ def compaction_overflow_recovery(session: EvalSession) -> None:
             tool_calls=(
                 ScriptedToolCall(
                     tool_call_id="ov-b-2",
-                    name="read",
+                    name="read_file",
                     arguments={"path": part_b_2_rel},
                 ),
             ),

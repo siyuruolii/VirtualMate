@@ -24,6 +24,10 @@ from .splitting import (
     truncate_for_compaction_fallback as truncate_for_compaction_fallback,
 )
 from .tokens import DEFAULT_MODEL_CONTEXT_WINDOW as DEFAULT_MODEL_CONTEXT_WINDOW
+from .tokens import (
+    estimate_ephemeral_images_tokens as estimate_ephemeral_images_tokens,
+)
+from .tokens import estimate_image_tokens as estimate_image_tokens
 from .tokens import estimate_message_chars as estimate_message_chars
 from .tokens import estimate_message_token_units as estimate_message_token_units
 from .tokens import estimate_text_tokens as estimate_text_tokens

@@ -53,7 +53,7 @@ Verified against: `main@ce09f32` (2026-12-01)
 ### 3.2 命名与约束一致性
 
 1. **命名风格**：工具名与参数名统一使用 `snake_case`。
-   - 已知历史例外：[edit.py](../../src/virtualmate/agent/tools/edit.py) 的 `oldText` / `newText` 为保持既有调用与测试兼容保留现状，新增工具与字段不得再引入 camelCase。
+   - 已知历史例外：[edit_file.py](../../src/virtualmate/agent/tools/edit_file.py) 的 `oldText` / `newText` 为保持既有调用与测试兼容保留现状，新增工具与字段不得再引入 camelCase。
 2. **约束对齐**：凡属无副作用的静态格式或上下界限制（`min_length`、`max_length`、`ge`、`le`、`gt`、`Literal` 枚举；列表长度同样使用 Pydantic v2 `min_length`/`max_length` 以生成 JSON Schema `minItems`/`maxItems`），统一直接声明在输入模型的 `Field` / 类型注解上，确保向模型暴露的 JSON Schema 引导与 Stage 1A 运行时校验完全一致。
 3. **默认平台感知**：如 `bash` 等依赖宿主运行环境的工具，在工具与字段 `description` 中直接标明当前平台的实际 shell 语法（如 `PowerShell` / `Bash` / `Zsh`），减少无效试错。
 
@@ -65,5 +65,5 @@ Verified against: `main@ce09f32` (2026-12-01)
 
 1. 全部内置工具必须绑定非空 `input_model`（声明 `extra="forbid"` 与 `strict=True`，且 `definition.parameters == build_tool_parameters(input_model)`），同时 `evaluator.py` 不存在重复手写 schema 表；
 2. 全部工具在 `with_intent_schema()` 投影前后均满足纯净子集规则：零 `title`、零 `$defs`/`$ref`、零 `anyOf`/`oneOf`/`allOf`、零 `"default": null`、所有 `object` 节点（含嵌套项）无泄漏类 `description` 且显式带 `required` 与 `additionalProperties: false`；
-3. 全部工具与参数名称遵守 `snake_case`（含 `edit.oldText`/`newText` 显式历史例外），顶层 `description` 非空且 `<= 160` 字符，全部参数（含嵌套对象属性）均有含中文的 `description`；
+3. 全部工具与参数名称遵守 `snake_case`（含 `edit_file.oldText`/`newText` 显式历史例外），顶层 `description` 非空且 `<= 160` 字符，全部参数（含嵌套对象属性）均有含中文的 `description`；
 4. `format_validation_error` 覆盖常见校验失败、畸形 JSON 与 Stage 3 兜底路径，并对 `loc` 键名执行凭据脱敏与长度截断，绝不回显原始输入或密钥字符串。

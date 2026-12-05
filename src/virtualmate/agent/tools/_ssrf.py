@@ -1,19 +1,25 @@
 """提供防 SSRF 的公开网页抓取：DNS 全 IP 校验、IP 钉扎直连、逐跳重定向校检与超时/体积上限。"""
 
 import asyncio
+import base64
 import gzip
 import http.client
 import ipaddress
+import json
 import math
+import os
 import socket
 import ssl
 import threading
+import urllib.request
 import zlib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from time import monotonic
-from urllib.parse import urljoin, urlsplit
+from typing import Literal
+from urllib.parse import unquote, urljoin, urlsplit
 
 from ..permission.path_guard import check_url_ssrf_precheck
 from ..tool import INTERRUPTED, StopSignal, ToolError, TransientToolError
@@ -26,6 +32,7 @@ DEFAULT_ACCEPT_HEADER = (
 )
 _USER_AGENT = "VirtualMate/1.0 (+https://github.com/siyuruolii/VirtualMate)"
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_FAKE_IP_NETWORK = ipaddress.IPv4Network("198.18.0.0/15")
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _READ_CHUNK_BYTES = 64 * 1024
@@ -174,6 +181,176 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = tls_sock
 
 
+def _is_fake_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """判断 IP 是否属于 RFC 2544 基准网段 198.18.0.0/15（常见 TUN Fake-IP 段）。"""
+    return isinstance(ip, ipaddress.IPv4Address) and ip in _FAKE_IP_NETWORK
+
+
+def _allow_fake_ip() -> bool:
+    """读取 VIRTUALMATE_WEB_ALLOW_FAKE_IP 配置（默认开启，0/false/off 禁用）。"""
+    raw = os.environ.get("VIRTUALMATE_WEB_ALLOW_FAKE_IP", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _is_literal_ip(host: str) -> bool:
+    """判断主机名是否为字面量 IPv4/IPv6 地址。"""
+    candidate = host.strip("[]")
+    try:
+        ipaddress.ip_address(candidate)
+        return True
+    except ValueError:
+        return False
+
+
+def _matches_no_proxy(host: str) -> bool:
+    """判断目标主机是否命中 NO_PROXY / no_proxy 环境变量直连白名单。"""
+    raw_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    if not raw_no_proxy.strip():
+        return False
+    host_clean = host.strip("[]").lower().rstrip(".")
+    try:
+        host_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = (
+            ipaddress.ip_address(host_clean)
+        )
+    except ValueError:
+        host_ip = None
+
+    for raw_entry in raw_no_proxy.split(","):
+        entry = raw_entry.strip().lower()
+        if not entry:
+            continue
+        if entry == "*":
+            return True
+        if "/" in entry and host_ip is not None:
+            try:
+                if host_ip in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                pass
+            continue
+        if entry.startswith("[") and "]" in entry:
+            entry_host = entry[1 : entry.index("]")]
+        elif entry.count(":") == 1:
+            entry_host = entry.split(":", 1)[0]
+        else:
+            entry_host = entry
+        if host_ip is not None:
+            try:
+                if host_ip == ipaddress.ip_address(entry_host):
+                    return True
+            except ValueError:
+                continue
+        else:
+            pattern = entry_host.lstrip(".").rstrip(".")
+            if pattern and (
+                host_clean == pattern or host_clean.endswith(f".{pattern}")
+            ):
+                return True
+    return False
+
+
+def _validate_proxy_url(raw_proxy: str) -> str:
+    """校验并规范化 HTTP/HTTPS 代理地址，非法协议或缺失主机名抛出 ToolError。"""
+    candidate = raw_proxy.strip()
+    if "://" not in candidate:
+        candidate = f"http://{candidate}"
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+    except ValueError as error:
+        raise ToolError("代理配置地址格式无效。") from error
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ToolError("代理配置无效，仅支持 http 或 https 代理协议。")
+    return candidate
+
+
+def _resolve_proxy_url(scheme: str, host: str) -> str | None:
+    """按 VIRTUALMATE_WEB_PROXY -> 环境变量代理 -> 系统代理顺序解析代理地址。"""
+    raw_override = os.environ.get("VIRTUALMATE_WEB_PROXY", "").strip()
+    lower_override = raw_override.lower()
+    if lower_override in ("off", "none", "direct"):
+        return None
+    if lower_override not in ("", "auto"):
+        if _matches_no_proxy(host):
+            return None
+        return _validate_proxy_url(raw_override)
+
+    if _matches_no_proxy(host):
+        return None
+
+    env_keys = (
+        ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+        if scheme == "https"
+        else ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+    )
+    for key in env_keys:
+        val = os.environ.get(key, "").strip()
+        if val:
+            return _validate_proxy_url(val)
+
+    if urllib.request.proxy_bypass(host):
+        return None
+    sys_proxies = urllib.request.getproxies()
+    sys_candidate = (
+        sys_proxies.get(scheme)
+        or sys_proxies.get("all")
+        or (sys_proxies.get("http") if scheme == "https" else None)
+    )
+    if sys_candidate and sys_candidate.strip():
+        return _validate_proxy_url(sys_candidate)
+    return None
+
+
+def _classify_verified_ip(
+    host: str,
+    raw_ip: str,
+    *,
+    allow_fake: bool,
+    saw_public: bool,
+    saw_fake: bool,
+) -> tuple[bool, bool]:
+    """校验单个解析 IP 属于纯公网地址或允许域名下的纯 Fake-IP，拒绝保留与混杂地址。"""
+    try:
+        parsed_ip = ipaddress.ip_address(raw_ip)
+    except ValueError as error:
+        raise ToolError(f"目标主机 {host} 返回无效 IP 地址：{raw_ip}") from error
+    if is_public_ip(parsed_ip):
+        saw_public = True
+    elif allow_fake and _is_fake_ip(parsed_ip):
+        saw_fake = True
+    else:
+        raise ToolError(
+            f"SSRF 安全策略拒绝连接非公网或保留 IP 地址：{raw_ip}（主机 {host}）。"
+        )
+    if saw_public and saw_fake:
+        raise ToolError(
+            f"SSRF 安全策略拒绝混杂公网与保留地址的解析结果：{raw_ip}（主机 {host}）。"
+        )
+    return saw_public, saw_fake
+
+
+def _verify_domain_before_proxy(host: str, port: int) -> None:
+    """启用代理时对域名执行本机 DNS SSRF 核验，仅放行全公网 IP 或在允许时的全 Fake-IP (198.18.0.0/15)。"""
+    if _is_literal_ip(host):
+        return
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    allow_fake = _allow_fake_ip()
+    saw_public = False
+    saw_fake = False
+    for _family, _socktype, _proto, _, raw_sockaddr in infos:
+        raw_ip = str(raw_sockaddr[0]).split("%", 1)[0]
+        saw_public, saw_fake = _classify_verified_ip(
+            host,
+            raw_ip,
+            allow_fake=allow_fake,
+            saw_public=saw_public,
+            saw_fake=saw_fake,
+        )
+
+
 def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """校验 IP 地址（含 IPv4 映射 IPv6 与 CGNAT 100.64.0.0/10）是否为公网可达地址。"""
     if isinstance(ip, ipaddress.IPv6Address):
@@ -199,24 +376,26 @@ def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def resolve_and_verify_host(host: str, port: int) -> tuple[ResolvedAddress, ...]:
-    """解析目标主机全部 DNS 记录，要求所有返回 IP 均为合法公网地址。"""
+    """解析目标主机全部 DNS 记录，要求全为合法公网 IP 或在允许时的域名全 Fake-IP (198.18.0.0/15)。"""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as error:
         raise ToolError(f"无法解析目标主机 {host}：{error}") from error
 
+    allow_fake_for_domain = (not _is_literal_ip(host)) and _allow_fake_ip()
     verified: list[ResolvedAddress] = []
     seen: set[tuple[int, tuple[object, ...]]] = set()
+    saw_public = False
+    saw_fake = False
     for family, socktype, proto, _, raw_sockaddr in infos:
         raw_ip = str(raw_sockaddr[0]).split("%", 1)[0]
-        try:
-            parsed_ip = ipaddress.ip_address(raw_ip)
-        except ValueError as error:
-            raise ToolError(f"目标主机 {host} 返回无效 IP 地址：{raw_ip}") from error
-        if not is_public_ip(parsed_ip):
-            raise ToolError(
-                f"SSRF 安全策略拒绝连接非公网或保留 IP 地址：{raw_ip}（主机 {host}）。"
-            )
+        saw_public, saw_fake = _classify_verified_ip(
+            host,
+            raw_ip,
+            allow_fake=allow_fake_for_domain,
+            saw_public=saw_public,
+            saw_fake=saw_fake,
+        )
         normalized_sockaddr: tuple[str, int] | tuple[str, int, int, int]
         if len(raw_sockaddr) >= 4:
             normalized_sockaddr = (
@@ -253,8 +432,21 @@ def _is_allowed_content_type(media_type: str) -> bool:
     )
 
 
-def _decompress_bounded(payload: bytes, encoding: str) -> bytes:
-    """在 2 MiB 解压上限内解压响应体，防止压缩炸弹耗尽内存。"""
+def _size_limit_message(max_response_bytes: int, *, decompressed: bool) -> str:
+    """生成反映当前响应体积上限的中文错误提示。"""
+    prefix = "解压后的响应体" if decompressed else "响应体"
+    if max_response_bytes == MAX_RESPONSE_BYTES:
+        return f"{prefix}超出 2 MiB 大小上限。"
+    return f"{prefix}超出 {max_response_bytes} 字节大小上限。"
+
+
+def _decompress_bounded(
+    payload: bytes,
+    encoding: str,
+    *,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
+) -> bytes:
+    """在指定解压上限内解压响应体，防止压缩炸弹耗尽内存。"""
     normalized = encoding.strip().lower()
     if not normalized or normalized == "identity":
         return payload
@@ -269,32 +461,36 @@ def _decompress_bounded(payload: bytes, encoding: str) -> bytes:
     offset = 0
     while offset < len(payload):
         piece = decompressor.decompress(
-            payload[offset : offset + _READ_CHUNK_BYTES], MAX_RESPONSE_BYTES + 1 - total
+            payload[offset : offset + _READ_CHUNK_BYTES],
+            max_response_bytes + 1 - total,
         )
         total += len(piece)
-        if total > MAX_RESPONSE_BYTES or decompressor.unconsumed_tail:
-            raise ToolError("解压后的响应体超出 2 MiB 大小上限。")
+        if total > max_response_bytes or decompressor.unconsumed_tail:
+            raise ToolError(_size_limit_message(max_response_bytes, decompressed=True))
         chunks.append(piece)
         offset += _READ_CHUNK_BYTES
-    tail = decompressor.flush(MAX_RESPONSE_BYTES + 1 - total)
-    if total + len(tail) > MAX_RESPONSE_BYTES:
-        raise ToolError("解压后的响应体超出 2 MiB 大小上限。")
+    tail = decompressor.flush(max_response_bytes + 1 - total)
+    if total + len(tail) > max_response_bytes:
+        raise ToolError(_size_limit_message(max_response_bytes, decompressed=True))
     chunks.append(tail)
     return b"".join(chunks)
 
 
 def _read_bounded_body(
-    response: http.client.HTTPResponse, abort_handle: _AbortHandle
+    response: http.client.HTTPResponse,
+    abort_handle: _AbortHandle,
+    *,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
 ) -> bytes:
-    """按 2 MiB 上限分块读取响应正文并及时响应取消中断。"""
+    """按字节上限分块读取响应正文并及时响应取消中断。"""
     raw_length = response.getheader("Content-Length")
     if raw_length is not None:
         try:
             declared = int(raw_length.strip())
         except ValueError:
             declared = -1
-        if declared > MAX_RESPONSE_BYTES:
-            raise ToolError("响应体超出 2 MiB 大小上限。")
+        if declared > max_response_bytes:
+            raise ToolError(_size_limit_message(max_response_bytes, decompressed=False))
 
     chunks: list[bytes] = []
     total = 0
@@ -305,14 +501,16 @@ def _read_bounded_body(
         if not chunk:
             break
         total += len(chunk)
-        if total > MAX_RESPONSE_BYTES:
-            raise ToolError("响应体超出 2 MiB 大小上限。")
+        if total > max_response_bytes:
+            raise ToolError(_size_limit_message(max_response_bytes, decompressed=False))
         chunks.append(chunk)
     payload = b"".join(chunks)
     encoding = response.getheader("Content-Encoding") or ""
     if encoding:
         try:
-            return _decompress_bounded(payload, encoding)
+            return _decompress_bounded(
+                payload, encoding, max_response_bytes=max_response_bytes
+            )
         except (zlib.error, gzip.BadGzipFile) as error:
             raise ToolError("响应压缩内容解码失败。") from error
     return payload
@@ -381,6 +579,267 @@ def _translate_http_io_error(
     return ToolError(f"HTTP 协议解析失败：{error}")
 
 
+def _connect_proxy_socket(
+    proxy_host: str,
+    proxy_port: int,
+    proxy_label: str,
+    timeout: float | None,
+    abort_handle: _AbortHandle,
+) -> socket.socket:
+    """解析代理主机并建立可被 StopSignal 即时中断的底层 TCP 套接字连接。"""
+    try:
+        infos = socket.getaddrinfo(proxy_host, proxy_port, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise TransientToolError(
+            f"无法解析代理服务器 {proxy_label}：{error}",
+            side_effect_state="not_committed",
+        ) from error
+    last_error: OSError | None = None
+    for family, socktype, proto, _, raw_sockaddr in infos:
+        if abort_handle.aborted:
+            raise ToolError(INTERRUPTED)
+        sock = _create_socket(
+            int(family), int(socktype) or socket.SOCK_STREAM, int(proto)
+        )
+        sock.settimeout(timeout)
+        abort_handle.set_socket(sock)
+        try:
+            sock.connect(raw_sockaddr)
+            return sock
+        except OSError as error:
+            abort_handle.clear_socket(sock)
+            sock.close()
+            last_error = error
+    if abort_handle.aborted:
+        raise ToolError(INTERRUPTED)
+    raise TransientToolError(
+        f"无法连接到代理服务器 {proxy_label}：{last_error}",
+        side_effect_state="not_committed",
+    ) from last_error
+
+
+class _ProxyHTTPConnection(http.client.HTTPConnection):
+    """经由 HTTP/HTTPS 代理转发明文 HTTP 请求的连接，支持 StopSignal 即时中止。"""
+
+    def __init__(
+        self,
+        proxy_host: str,
+        proxy_port: int,
+        proxy_scheme: str,
+        ssl_context: ssl.SSLContext,
+        abort_handle: _AbortHandle,
+        timeout: float,
+    ) -> None:
+        """初始化 HTTP 代理转发连接参数。"""
+        super().__init__(host=proxy_host, port=proxy_port, timeout=timeout)
+        self._proxy_scheme = proxy_scheme
+        self._proxy_label = f"{proxy_host}:{proxy_port}"
+        self._ssl_context = ssl_context
+        self._abort_handle = abort_handle
+
+    def connect(self) -> None:
+        """建立到代理服务器的 TCP（及可选 HTTPS）连接并绑定中止句柄。"""
+        sock = _connect_proxy_socket(
+            self.host,
+            self.port,
+            self._proxy_label,
+            self.timeout,
+            self._abort_handle,
+        )
+        if self._proxy_scheme == "https":
+            try:
+                tls_sock = self._ssl_context.wrap_socket(
+                    sock, server_hostname=self.host
+                )
+                self._abort_handle.set_socket(tls_sock)
+                sock = tls_sock
+            except BaseException:
+                self._abort_handle.clear_socket(sock)
+                sock.close()
+                raise
+        self.sock = sock
+
+
+class _ProxyTunnelHTTPSConnection(http.client.HTTPSConnection):
+    """经由 HTTP/HTTPS 代理建立 CONNECT 隧道并执行端到端 TLS 校验证书的 HTTPS 连接。"""
+
+    def __init__(
+        self,
+        proxy_host: str,
+        proxy_port: int,
+        proxy_scheme: str,
+        *,
+        target_host: str,
+        target_port: int,
+        tunnel_headers: dict[str, str],
+        ssl_context: ssl.SSLContext,
+        abort_handle: _AbortHandle,
+        timeout: float,
+    ) -> None:
+        """初始化代理隧道、目标主机 SNI 与中止句柄。"""
+        super().__init__(
+            host=proxy_host,
+            port=proxy_port,
+            timeout=timeout,
+            context=ssl_context,
+        )
+        self._proxy_scheme = proxy_scheme
+        self._proxy_label = f"{proxy_host}:{proxy_port}"
+        self._target_host = target_host
+        self._target_port = target_port
+        self._tunnel_headers_map = dict(tunnel_headers)
+        self._ssl_context = ssl_context
+        self._abort_handle = abort_handle
+        self.set_tunnel(target_host, target_port, headers=tunnel_headers or None)
+
+    def connect(self) -> None:
+        """连接代理、发送 CONNECT 隧道握手并按目标主机名完成端到端 TLS 校验。"""
+        raw_sock = _connect_proxy_socket(
+            self.host,
+            self.port,
+            self._proxy_label,
+            self.timeout,
+            self._abort_handle,
+        )
+        active_sock: socket.socket = raw_sock
+        try:
+            if self._proxy_scheme == "https":
+                active_sock = self._ssl_context.wrap_socket(
+                    raw_sock, server_hostname=self.host
+                )
+                self._abort_handle.set_socket(active_sock)
+            _negotiate_connect_tunnel(
+                active_sock,
+                target_host=self._target_host,
+                target_port=self._target_port,
+                tunnel_headers=self._tunnel_headers_map,
+                proxy_label=self._proxy_label,
+            )
+            tls_sock = self._ssl_context.wrap_socket(
+                active_sock, server_hostname=self._target_host
+            )
+            self._abort_handle.set_socket(tls_sock)
+            self.sock = tls_sock
+        except BaseException:
+            self._abort_handle.clear_socket(active_sock)
+            try:
+                active_sock.close()
+            except OSError:
+                pass
+            self.sock = None
+            raise
+
+
+def _negotiate_connect_tunnel(
+    sock: socket.socket,
+    *,
+    target_host: str,
+    target_port: int,
+    tunnel_headers: Mapping[str, str],
+    proxy_label: str,
+) -> None:
+    """向代理发送 CONNECT 隧道握手并校验响应状态码，不泄露任何代理凭据。"""
+    host_header = f"[{target_host}]" if ":" in target_host else target_host
+    authority = f"{host_header}:{target_port}"
+    lines = [
+        f"CONNECT {authority} HTTP/1.1",
+        f"Host: {authority}",
+    ]
+    for key, value in tunnel_headers.items():
+        lines.append(f"{key}: {value}")
+    lines.extend(("", ""))
+    sock.sendall("\r\n".join(lines).encode("ascii"))
+    response = http.client.HTTPResponse(sock, method="CONNECT")
+    try:
+        response.begin()
+        status = response.status
+    finally:
+        response.close()
+    if status == 200:
+        return
+    if 400 <= status < 500 and status != 429:
+        raise ToolError(f"代理服务器 {proxy_label} 拒绝隧道连接（HTTP {status}）。")
+    raise TransientToolError(
+        f"代理服务器 {proxy_label} 隧道握手遇瞬时状态码 {status}。",
+        side_effect_state="not_committed",
+    )
+
+
+def _build_proxy_auth_header(proxy_parsed: object) -> str | None:
+    """从已解析代理 URL 构造可选 Basic Proxy-Authorization 请求头值。"""
+    username = getattr(proxy_parsed, "username", None)
+    password = getattr(proxy_parsed, "password", None)
+    if username is None and password is None:
+        return None
+    raw_user = unquote(username or "")
+    raw_pass = unquote(password or "")
+    token = base64.b64encode(f"{raw_user}:{raw_pass}".encode()).decode("ascii")
+    return f"Basic {token}"
+
+
+def _open_proxy_connection(
+    target_scheme: str,
+    target_host: str,
+    target_port: int,
+    proxy_url: str,
+    ssl_context: ssl.SSLContext,
+    abort_handle: _AbortHandle,
+    timeout: float,
+) -> tuple[http.client.HTTPConnection, str | None]:
+    """通过 HTTP/HTTPS 代理建立到目标站点的连接，返回 (连接对象, Proxy-Authorization 头值)。"""
+    proxy_parsed = urlsplit(proxy_url)
+    proxy_scheme = proxy_parsed.scheme.lower()
+    proxy_host = proxy_parsed.hostname
+    if not proxy_host:
+        raise ToolError("代理配置缺少合法主机名。")
+    proxy_port = proxy_parsed.port or (443 if proxy_scheme == "https" else 80)
+    proxy_label = f"{proxy_host}:{proxy_port}"
+    proxy_auth = _build_proxy_auth_header(proxy_parsed)
+
+    conn: http.client.HTTPConnection
+    if target_scheme == "https":
+        tunnel_headers = {"Proxy-Authorization": proxy_auth} if proxy_auth else {}
+        conn = _ProxyTunnelHTTPSConnection(
+            proxy_host,
+            proxy_port,
+            proxy_scheme,
+            target_host=target_host,
+            target_port=target_port,
+            tunnel_headers=tunnel_headers,
+            ssl_context=ssl_context,
+            abort_handle=abort_handle,
+            timeout=timeout,
+        )
+    else:
+        conn = _ProxyHTTPConnection(
+            proxy_host,
+            proxy_port,
+            proxy_scheme,
+            ssl_context,
+            abort_handle,
+            timeout,
+        )
+    try:
+        conn.connect()
+        return conn, (proxy_auth if target_scheme != "https" else None)
+    except ToolError:
+        conn.close()
+        raise
+    except ssl.SSLError as error:
+        conn.close()
+        if abort_handle.aborted:
+            raise ToolError(INTERRUPTED) from error
+        raise ToolError(f"TLS 证书或握手校验失败：{error}") from error
+    except OSError as error:
+        conn.close()
+        if abort_handle.aborted:
+            raise ToolError(INTERRUPTED) from error
+        raise TransientToolError(
+            f"无法通过代理 {proxy_label} 连接到目标服务器 {target_host}。",
+            side_effect_state="not_committed",
+        ) from error
+
+
 def _open_pinned_connection(
     scheme: str,
     host: str,
@@ -421,19 +880,48 @@ def _open_pinned_connection(
     ) from last_error
 
 
-def _fetch_sync(
+def _merge_request_headers(
+    accept: str, extra_headers: Mapping[str, str] | None
+) -> dict[str, str]:
+    """合并默认安全请求头与调用方自定义请求头（按大小写不敏感覆盖）。"""
+    merged: dict[str, str] = {
+        "Accept": accept,
+        "Accept-Encoding": "identity",
+        "User-Agent": _USER_AGENT,
+        "Connection": "close",
+    }
+    if not extra_headers:
+        return merged
+    lowered_keys = {key.lower(): key for key in merged}
+    for key, value in extra_headers.items():
+        existing = lowered_keys.get(key.lower())
+        if existing is not None and existing != key:
+            merged.pop(existing, None)
+        merged[key] = value
+        lowered_keys[key.lower()] = key
+    return merged
+
+
+def _request_sync(
     url: str,
     *,
-    accept: str,
-    block_cross_url_redirects: bool,
+    method: Literal["GET", "POST"] = "GET",
+    headers: Mapping[str, str] | None = None,
+    body: bytes | None = None,
+    accept: str = DEFAULT_ACCEPT_HEADER,
+    block_cross_url_redirects: bool = False,
+    allow_redirects: bool = True,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
+    retry_all_5xx: bool = False,
     timeout_seconds: float,
     abort_handle: _AbortHandle,
     ssl_context: ssl.SSLContext | None,
 ) -> SafeFetchResponse:
-    """在线程中执行带逐跳 SSRF 校验、手工重定向与有界读取的同步 HTTP 请求。"""
+    """在线程中执行带逐跳 SSRF 校验、可选重定向控制与有界读取的同步 HTTP 请求。"""
     current_url = url
     deadline = monotonic() + timeout_seconds
     resolved_ssl = ssl_context or ssl.create_default_context()
+    req_headers = _merge_request_headers(accept, headers)
 
     for hop in range(MAX_REDIRECT_HOPS + 1):
         if abort_handle.aborted:
@@ -447,7 +935,9 @@ def _fetch_sync(
         if not host:
             raise ToolError("URL 缺少合法主机名。")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        addresses = resolve_and_verify_host(host, port)
+        proxy_url = _resolve_proxy_url(parsed.scheme, host)
+        if proxy_url is not None:
+            _verify_domain_before_proxy(host, port)
 
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -456,22 +946,47 @@ def _fetch_sync(
                 side_effect_state="not_committed",
             )
 
-        conn = _open_pinned_connection(
-            parsed.scheme, host, port, addresses, resolved_ssl, abort_handle, remaining
-        )
+        proxy_auth_for_hop: str | None = None
+        if proxy_url is not None:
+            conn, proxy_auth_for_hop = _open_proxy_connection(
+                parsed.scheme,
+                host,
+                port,
+                proxy_url,
+                resolved_ssl,
+                abort_handle,
+                remaining,
+            )
+        else:
+            addresses = resolve_and_verify_host(host, port)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TransientToolError(
+                    f"网页抓取超时（超过 {timeout_seconds:g} 秒）。",
+                    side_effect_state="not_committed",
+                )
+            conn = _open_pinned_connection(
+                parsed.scheme,
+                host,
+                port,
+                addresses,
+                resolved_ssl,
+                abort_handle,
+                remaining,
+            )
         response: http.client.HTTPResponse | None = None
         try:
-            target = parsed.path or "/"
-            if parsed.query:
-                target = f"{target}?{parsed.query}"
-            headers = {
-                "Accept": accept,
-                "Accept-Encoding": "identity",
-                "User-Agent": _USER_AGENT,
-                "Connection": "close",
-            }
+            hop_headers = dict(req_headers)
+            if proxy_url is not None and parsed.scheme == "http":
+                target = normalized_url
+                if proxy_auth_for_hop is not None:
+                    hop_headers["Proxy-Authorization"] = proxy_auth_for_hop
+            else:
+                target = parsed.path or "/"
+                if parsed.query:
+                    target = f"{target}?{parsed.query}"
             try:
-                conn.request("GET", target, headers=headers)
+                conn.request(method, target, body=body, headers=hop_headers)
                 response = conn.getresponse()
             except (TimeoutError, OSError, http.client.HTTPException) as error:
                 raise _translate_http_io_error(
@@ -480,6 +995,8 @@ def _fetch_sync(
 
             status = response.status
             if status in _REDIRECT_STATUSES:
+                if not allow_redirects:
+                    raise ToolError(f"请求遇到未预期的重定向状态码 HTTP {status}。")
                 location = response.getheader("Location")
                 if not location:
                     raise ToolError(f"HTTP {status} 重定向响应缺少 Location 头。")
@@ -498,7 +1015,9 @@ def _fetch_sync(
                 current_url = next_norm
                 continue
 
-            if status in _TRANSIENT_HTTP_STATUSES:
+            if status in _TRANSIENT_HTTP_STATUSES or (
+                retry_all_5xx and 500 <= status <= 599
+            ):
                 retry_after = _parse_retry_after(response.getheader("Retry-After"))
                 raise TransientToolError(
                     f"网页请求遇到瞬时状态码 {status}。",
@@ -521,7 +1040,9 @@ def _fetch_sync(
                 )
 
             try:
-                body_bytes = _read_bounded_body(response, abort_handle)
+                body_bytes = _read_bounded_body(
+                    response, abort_handle, max_response_bytes=max_response_bytes
+                )
             except ToolError:
                 raise
             except (TimeoutError, OSError, http.client.HTTPException) as error:
@@ -549,31 +1070,17 @@ def _fetch_sync(
     raise ToolError(f"网页重定向次数超过 {MAX_REDIRECT_HOPS} 次上限。")
 
 
-async def fetch_url_safe(
-    url: str,
+async def _run_with_abort(
+    call: Callable[[_AbortHandle], SafeFetchResponse],
     *,
-    accept: str = DEFAULT_ACCEPT_HEADER,
-    block_cross_url_redirects: bool = False,
-    timeout_seconds: float = FETCH_TIMEOUT_SECONDS,
-    stop: StopSignal | None = None,
-    ssl_context: ssl.SSLContext | None = None,
+    stop: StopSignal | None,
 ) -> SafeFetchResponse:
-    """异步执行防 SSRF 安全网页抓取，并在收到 StopSignal 时立刻关闭底层连接。"""
+    """在后台线程执行同步网络请求，并在收到 StopSignal 时立即关闭底层活动套接字。"""
     if stop is not None and stop.is_set():
         raise ToolError(INTERRUPTED)
 
     abort_handle = _AbortHandle()
-    fetch_task = asyncio.create_task(
-        asyncio.to_thread(
-            _fetch_sync,
-            url,
-            accept=accept,
-            block_cross_url_redirects=block_cross_url_redirects,
-            timeout_seconds=timeout_seconds,
-            abort_handle=abort_handle,
-            ssl_context=ssl_context,
-        )
-    )
+    fetch_task = asyncio.create_task(asyncio.to_thread(call, abort_handle))
     if stop is None:
         return await fetch_task
 
@@ -590,3 +1097,93 @@ async def fetch_url_safe(
             if not task.done():
                 task.cancel()
         await asyncio.gather(fetch_task, stop_task, return_exceptions=True)
+
+
+async def fetch_url_safe(
+    url: str,
+    *,
+    accept: str = DEFAULT_ACCEPT_HEADER,
+    block_cross_url_redirects: bool = False,
+    timeout_seconds: float = FETCH_TIMEOUT_SECONDS,
+    stop: StopSignal | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+) -> SafeFetchResponse:
+    """异步执行防 SSRF 安全网页抓取，并在收到 StopSignal 时立刻关闭底层连接。"""
+    return await _run_with_abort(
+        lambda abort_handle: _request_sync(
+            url,
+            method="GET",
+            accept=accept,
+            block_cross_url_redirects=block_cross_url_redirects,
+            allow_redirects=True,
+            max_response_bytes=MAX_RESPONSE_BYTES,
+            retry_all_5xx=False,
+            timeout_seconds=timeout_seconds,
+            abort_handle=abort_handle,
+            ssl_context=ssl_context,
+        ),
+        stop=stop,
+    )
+
+
+async def request_url_safe(
+    url: str,
+    *,
+    method: Literal["GET", "POST"] = "GET",
+    headers: Mapping[str, str] | None = None,
+    body: bytes | None = None,
+    accept: str = "application/json",
+    allow_redirects: bool = False,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
+    timeout_seconds: float = FETCH_TIMEOUT_SECONDS,
+    stop: StopSignal | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+) -> SafeFetchResponse:
+    """异步执行防 SSRF 的钉扎 HTTP/HTTPS 请求，支持自定义请求方法/头/体积上限与 429/5xx 瞬时重试分类。"""
+    return await _run_with_abort(
+        lambda abort_handle: _request_sync(
+            url,
+            method=method,
+            headers=headers,
+            body=body,
+            accept=accept,
+            block_cross_url_redirects=False,
+            allow_redirects=allow_redirects,
+            max_response_bytes=max_response_bytes,
+            retry_all_5xx=True,
+            timeout_seconds=timeout_seconds,
+            abort_handle=abort_handle,
+            ssl_context=ssl_context,
+        ),
+        stop=stop,
+    )
+
+
+async def post_json_safe(
+    url: str,
+    *,
+    payload: object,
+    headers: Mapping[str, str] | None = None,
+    accept: str = "application/json",
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
+    timeout_seconds: float = FETCH_TIMEOUT_SECONDS,
+    stop: StopSignal | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+) -> SafeFetchResponse:
+    """异步执行防 SSRF 的钉扎 JSON POST 请求（禁用自动重定向，支持 StopSignal 与瞬时失败分类）。"""
+    encoded_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    merged_headers: dict[str, str] = {"Content-Type": "application/json"}
+    if headers:
+        merged_headers.update(headers)
+    return await request_url_safe(
+        url,
+        method="POST",
+        headers=merged_headers,
+        body=encoded_body,
+        accept=accept,
+        allow_redirects=False,
+        max_response_bytes=max_response_bytes,
+        timeout_seconds=timeout_seconds,
+        stop=stop,
+        ssl_context=ssl_context,
+    )

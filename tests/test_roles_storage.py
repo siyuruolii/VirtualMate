@@ -600,7 +600,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                     content=(
                         ToolCallContent(
                             tool_call_id="tc-1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "app.log"},
                         ),
                     ),
@@ -609,7 +609,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 tool_1 = ToolResultMessage(
                     message_id="t-1",
                     tool_call_id="tc-1",
-                    name="read",
+                    name="read_file",
                     content=(TextContent(text="原始工具结果全文" * 100),),
                     is_error=False,
                 )

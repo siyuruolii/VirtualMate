@@ -6,6 +6,7 @@ import asyncio
 import errno
 import http.client
 import http.server
+import os
 import socket
 import sqlite3
 import ssl
@@ -39,6 +40,7 @@ from virtualmate.agent import (
     bash_tool,
     local_time_tool,
     memory_tools,
+    web_fetch_tool,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
@@ -271,13 +273,14 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
                 "get_local_time": "read_only",
                 "list_dir": "read_only",
                 "glob": "read_only",
-                "read": "read_only",
+                "read_file": "read_only",
                 "grep": "read_only",
                 "search_memories": "read_only",
                 "search_history": "read_only",
+                "web_search": "read_only",
                 "web_fetch": "read_only",
-                "write": "idempotent_write",
-                "edit": "idempotent_write",
+                "write_file": "idempotent_write",
+                "edit_file": "idempotent_write",
                 "delete_file": "idempotent_write",
                 "save_memory": "idempotent_write",
                 "archive_memory": "idempotent_write",
@@ -635,10 +638,11 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
             ]
 
         policy = RunPermissionPolicy(enabled_domains=frozenset({"web"}))
-        tool = web_tools()[0]
+        tool = web_fetch_tool()
 
         with _local_http_server(ResilienceHandler) as port:
             with (
+                patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}),
                 patch("socket.getaddrinfo", side_effect=public_dns),
                 patch(
                     "virtualmate.agent.tools._ssrf._create_socket",
@@ -759,6 +763,7 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
                 return
 
         with (
+            patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}),
             patch("socket.getaddrinfo", side_effect=multi_ip_dns),
             patch(
                 "virtualmate.agent.tools._ssrf._create_socket",
@@ -773,6 +778,7 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(connect_targets), 2)
 
         with (
+            patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}),
             patch("socket.getaddrinfo", side_effect=multi_ip_dns),
             patch(
                 "virtualmate.agent.tools._ssrf._PinnedHTTPSConnection.connect",
@@ -792,6 +798,7 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(body_or_req_exc=type(exc).__name__):
                 with (
+                    patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}),
                     patch("socket.getaddrinfo", side_effect=public_dns),
                     patch(
                         "virtualmate.agent.tools._ssrf._open_pinned_connection"
@@ -806,6 +813,7 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
 
         # Body read IncompleteRead / ConnectionResetError also raises TransientToolError
         with (
+            patch.dict(os.environ, {"VIRTUALMATE_WEB_PROXY": "off"}),
             patch("socket.getaddrinfo", side_effect=public_dns),
             patch("virtualmate.agent.tools._ssrf._open_pinned_connection") as mock_open,
         ):
@@ -868,7 +876,7 @@ class ToolResilienceUnitTest(unittest.IsolatedAsyncioTestCase):
                 msg_ok, _, _ = await _run_execute_tool(
                     ToolCallContent(
                         tool_call_id="wlock",
-                        name="write",
+                        name="write_file",
                         arguments={"path": "note.txt", "content": "after"},
                     ),
                     tools,

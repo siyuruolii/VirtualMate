@@ -172,6 +172,7 @@ class RoleMemoryLifecycle:
         *,
         conversations: Conversations | None = None,
         model: Model | None = None,
+        model_resolver: Callable[[], Model | None] | None = None,
         on_run_started: Callable[[str, str], None] | None = None,
         on_run_finished: Callable[[str, str], None] | None = None,
         on_consolidation: Callable[[MemoryConsolidationOutcome, bool], None]
@@ -187,6 +188,7 @@ class RoleMemoryLifecycle:
         self.runs = runs
         self.conversations = conversations
         self.model = model
+        self._model_resolver = model_resolver
         self._on_run_started = on_run_started
         self._on_run_finished = on_run_finished
         self._on_consolidation = on_consolidation
@@ -482,7 +484,10 @@ class RoleMemoryLifecycle:
 
     def start_consolidation(self, role_id: str) -> str:
         """校验模型与空闲状态后非阻塞启动异步记忆整理任务，立即返回 run_id。"""
-        if self.model is None:
+        active_model = (
+            self._model_resolver() if self._model_resolver is not None else self.model
+        )
+        if active_model is None:
             raise ValueError("当前未配置可用模型，无法整理记忆。")
         self._require_idle(role_id)
         run_id = uuid4().hex
@@ -490,7 +495,7 @@ class RoleMemoryLifecycle:
         if self._on_run_started is not None:
             self._on_run_started(role_id, run_id)
         task = asyncio.create_task(
-            self._drive_consolidation(role_id, run_id, stop, self.model)
+            self._drive_consolidation(role_id, run_id, stop, active_model)
         )
         active = _ActiveConsolidation(
             run_id=run_id, role_id=role_id, stop=stop, task=task

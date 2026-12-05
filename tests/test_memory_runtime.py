@@ -1825,7 +1825,7 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
 
         zh_with_en_tool = (
             "[用户] 帮我看看服务日志为什么超时了。\n\n"
-            "[工具结果 | tool=read | status=ok | path=app.log]\n"
+            "[工具结果 | tool=read_file | status=ok | path=app.log]\n"
             + ("Connection timed out while waiting for upstream socket response.\n" * 6)
             + "\n[助手] 日志显示上游连接超时。"
         )
@@ -1841,7 +1841,7 @@ class PreCompactionFlushAndTraceTest(unittest.IsolatedAsyncioTestCase):
 
         zh_with_tool_call_line = (
             "[用户] 帮我查下这个文档\n\n"
-            '[助手] [调用工具 read({"path": "docs/long_english_guide.md", "query": "detailed operational guide for clusters"})]\n\n'
+            '[助手] [调用工具 read_file({"path": "docs/long_english_guide.md", "query": "detailed operational guide for clusters"})]\n\n'
             "[助手] 找到了。"
         )
         await run_pre_compaction_flush(

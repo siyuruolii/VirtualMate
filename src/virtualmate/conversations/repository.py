@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import TypeGuard
 from uuid import uuid4
@@ -13,6 +13,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from virtualmate.messages import (
     AssistantMessage,
+    ImageContent,
     Message,
     TextContent,
     ToolCallContent,
@@ -301,7 +302,7 @@ def _centered_excerpt(text: str, terms: Sequence[str], *, max_chars: int = 600) 
 
 
 def _extract_preview_text(message: Message) -> str | None:
-    """从用户或助手消息中提取折叠空白并截断至 80 字的会话摘要，纯工具调用返回占位文案。"""
+    """从用户或助手消息中提取折叠空白并截断至 80 字的会话摘要，纯图片或纯工具调用返回占位文案。"""
     if not isinstance(message, (UserMessage, AssistantMessage)):
         return None
     raw = " ".join(
@@ -312,9 +313,26 @@ def _extract_preview_text(message: Message) -> str | None:
         if len(collapsed) > 80:
             return f"{collapsed[:79]}…"
         return collapsed
+    if any(isinstance(block, ImageContent) for block in message.content):
+        return "[图片]"
     if any(isinstance(block, ToolCallContent) for block in message.content):
         return "[工具调用]"
     return None
+
+
+def _collect_attachment_filenames(rows: Iterable[sqlite3.Row]) -> set[str]:
+    """从用户消息载荷行中安全提取所有被引用的托管图片附件文件名集合。"""
+    filenames: set[str] = set()
+    for row in rows:
+        try:
+            message = message_adapter.validate_json(row["payload"])
+        except ValidationError:
+            continue
+        if isinstance(message, UserMessage):
+            for block in message.content:
+                if isinstance(block, ImageContent):
+                    filenames.add(block.filename)
+    return filenames
 
 
 def _parse_persona_changed_fields(
@@ -664,6 +682,12 @@ class Conversations:
             if not isinstance(message, (UserMessage, AssistantMessage)):
                 continue
             text = message_text(message).strip()
+            if (
+                not text
+                and isinstance(message, UserMessage)
+                and any(isinstance(block, ImageContent) for block in message.content)
+            ):
+                text = "[图片]"
             pos = int(row["position"])
             if not text and pos not in matched_positions:
                 continue
@@ -1122,3 +1146,25 @@ class Conversations:
                 last_message_at=str(row["created_at"]),
             )
         return previews
+
+    def list_attachment_filenames(self, role_id: str) -> set[str]:
+        """返回指定角色历史用户消息中引用的全部托管图片附件文件名集合。"""
+        rows = self.connection.execute(
+            """SELECT payload
+               FROM conversation_entries
+               WHERE conversation_id = (SELECT id FROM conversations WHERE role_id = ?)
+                 AND kind = 'message'
+                 AND json_extract(payload, '$.role') = 'user'""",
+            (role_id,),
+        )
+        return _collect_attachment_filenames(rows)
+
+    def list_all_attachment_filenames(self) -> set[str]:
+        """返回全库所有角色历史用户消息中引用的托管图片附件文件名集合。"""
+        rows = self.connection.execute(
+            """SELECT payload
+               FROM conversation_entries
+               WHERE kind = 'message'
+                 AND json_extract(payload, '$.role') = 'user'"""
+        )
+        return _collect_attachment_filenames(rows)

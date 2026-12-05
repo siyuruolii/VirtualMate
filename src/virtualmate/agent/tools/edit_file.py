@@ -28,6 +28,7 @@ from ._file_io import (
 
 MAX_DIFF_LINES = 120
 MAX_DIFF_BYTES = 4 * 1024
+EDIT_FILE_TOOL = "edit_file"
 
 
 class _Replacement(BaseModel):
@@ -36,7 +37,7 @@ class _Replacement(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     oldText: str = Field(
         min_length=1,
-        description="要被替换的精确原文片段（非空，不含 read 行号前缀）。",
+        description="要被替换的精确原文片段（非空，不含 read_file 行号前缀）。",
     )
     newText: str = Field(
         description="替换后的新文本（可为空字符串以删除该片段）。",
@@ -146,7 +147,7 @@ def _edit(root: Path | None, request: _EditInput) -> ToolResult:
 
         if not positions:
             raise ToolError(
-                f"第 {index} 段原文未找到；请确保缩进、换行完全一致，且不要包含 read 输出的行号前缀（N→）；文件未修改。"
+                f"第 {index} 段原文未找到；请确保缩进、换行完全一致，且不要包含 read_file 输出的行号前缀（N→）；文件未修改。"
             )
         if len(positions) > 1 and not edit.replace_all:
             raise ToolError(
@@ -179,8 +180,8 @@ def _edit(root: Path | None, request: _EditInput) -> ToolResult:
     )
 
 
-def edit_tool(root: Path | None) -> Tool:
-    """为调用方指定的可选工作区根目录创建 edit 工具。"""
+def edit_file_tool(root: Path | None) -> Tool:
+    """为调用方指定的可选工作区根目录创建 edit_file 工具。"""
 
     async def execute(
         arguments: dict[str, JsonValue],
@@ -194,7 +195,7 @@ def edit_tool(root: Path | None) -> Tool:
 
     return Tool(
         ToolDefinition(
-            "edit",
+            EDIT_FILE_TOOL,
             "对已有 UTF-8 文件执行精确文本替换（支持工作区外路径、replace_all、BOM 与 CRLF），全部校验通过后一次性原子提交并输出 diff。",
             build_tool_parameters(_EditInput),
         ),

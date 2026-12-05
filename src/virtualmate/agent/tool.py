@@ -16,6 +16,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from virtualmate.adapters.provider import ToolDefinition
 from virtualmate.messages import (
+    ImageAttachment,
     TextContent,
     ToolCallContent,
     ToolResult,
@@ -36,6 +37,12 @@ _CONTROL_CHAR_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]+")
 _RUN_TAINTED_VAR: ContextVar[bool] = ContextVar(
     "virtualmate_run_tainted", default=False
 )
+_RUN_LOCAL_TAINTED_VAR: ContextVar[bool] = ContextVar(
+    "virtualmate_run_local_tainted", default=False
+)
+_RUN_SEARCH_RESULT_URLS_VAR: ContextVar[frozenset[str]] = ContextVar(
+    "virtualmate_run_search_result_urls", default=frozenset()
+)
 _CURRENT_TOOL_CALL_ID_VAR: ContextVar[str | None] = ContextVar(
     "virtualmate_current_tool_call_id", default=None
 )
@@ -52,32 +59,60 @@ def is_run_tainted() -> bool:
     return _RUN_TAINTED_VAR.get()
 
 
+def is_run_local_tainted() -> bool:
+    """返回当前工具执行上下文是否已触发本地工作区或命令数据污点。"""
+    return _RUN_LOCAL_TAINTED_VAR.get()
+
+
+def current_run_search_result_urls() -> frozenset[str]:
+    """返回当前工具执行上下文中已收录的联网搜索结果 URL 白名单。"""
+    return _RUN_SEARCH_RESULT_URLS_VAR.get()
+
+
 def current_tool_call_id() -> str | None:
     """返回当前工具执行上下文关联的 tool_call_id，不在工具执行期内则返回 None。"""
     return _CURRENT_TOOL_CALL_ID_VAR.get()
 
 
 @contextmanager
-def run_tainted_scope(tainted: bool) -> Iterator[None]:
-    """在单次工具执行上下文内设置运行污点标记并在退出时精准恢复。"""
-    token = _RUN_TAINTED_VAR.set(tainted)
+def run_tainted_scope(
+    tainted: bool,
+    *,
+    local_tainted: bool | None = None,
+    search_result_urls: frozenset[str] = frozenset(),
+) -> Iterator[None]:
+    """在单次工具执行上下文内设置运行污点与搜索 URL 白名单并在退出时精准恢复。"""
+    resolved_local = tainted if local_tainted is None else local_tainted
+    token = _RUN_TAINTED_VAR.set(tainted or resolved_local)
+    local_token = _RUN_LOCAL_TAINTED_VAR.set(resolved_local)
+    urls_token = _RUN_SEARCH_RESULT_URLS_VAR.set(search_result_urls)
     try:
         yield
     finally:
+        _RUN_SEARCH_RESULT_URLS_VAR.reset(urls_token)
+        _RUN_LOCAL_TAINTED_VAR.reset(local_token)
         _RUN_TAINTED_VAR.reset(token)
 
 
 @contextmanager
 def tool_execution_scope(
-    tainted: bool, tool_call_id: str | None = None
+    tainted: bool,
+    tool_call_id: str | None = None,
+    *,
+    local_tainted: bool = False,
+    search_result_urls: frozenset[str] = frozenset(),
 ) -> Iterator[None]:
-    """在单次工具执行上下文内设置运行污点标记与当前 tool_call_id，并在退出时精准恢复。"""
-    taint_token = _RUN_TAINTED_VAR.set(tainted)
+    """在单次工具执行上下文内设置运行污点、搜索 URL 白名单与 tool_call_id，退出时精准恢复。"""
+    taint_token = _RUN_TAINTED_VAR.set(tainted or local_tainted)
+    local_token = _RUN_LOCAL_TAINTED_VAR.set(local_tainted)
+    urls_token = _RUN_SEARCH_RESULT_URLS_VAR.set(search_result_urls)
     call_token = _CURRENT_TOOL_CALL_ID_VAR.set(tool_call_id)
     try:
         yield
     finally:
         _CURRENT_TOOL_CALL_ID_VAR.reset(call_token)
+        _RUN_SEARCH_RESULT_URLS_VAR.reset(urls_token)
+        _RUN_LOCAL_TAINTED_VAR.reset(local_token)
         _RUN_TAINTED_VAR.reset(taint_token)
 
 
@@ -153,6 +188,20 @@ class StopSignal(Protocol):
 
     async def wait(self) -> bool:
         """等待停止请求到达。"""
+        ...
+
+
+class ImageDescriber(Protocol):
+    """为不支持视觉的聊天模型提供独立识图文本描述的窄协议。"""
+
+    async def describe(
+        self,
+        image: ImageAttachment,
+        *,
+        path: str | None = None,
+        stop: StopSignal | None = None,
+    ) -> str:
+        """读取瞬态图片并返回客观纯文本描述，支持通过 StopSignal 取消。"""
         ...
 
 
@@ -452,7 +501,7 @@ def format_validation_error(
 
 
 def tool_result(call: ToolCallContent, result: ToolResult) -> ToolResultMessage:
-    """为工具结果附加原调用标识，生成可保存和回送模型的消息。"""
+    """为工具结果附加原调用标识并剥离瞬态图片载荷，生成可保存和回送模型的消息。"""
     return ToolResultMessage(
         message_id=uuid4().hex,
         tool_call_id=call.tool_call_id,

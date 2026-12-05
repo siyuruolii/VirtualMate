@@ -3,12 +3,13 @@
 from pathlib import Path
 
 from ..memory import HistoryReader, MemoryStore
-from ..tool import Tool
+from ..tool import ImageDescriber, Tool
 from .bash import COMMAND_TOOL_NAME as COMMAND_TOOL_NAME
 from .bash import bash_tool as bash_tool
 from .delete_file import DELETE_FILE_TOOL as DELETE_FILE_TOOL
 from .delete_file import delete_file_tool as delete_file_tool
-from .edit import edit_tool as edit_tool
+from .edit_file import EDIT_FILE_TOOL as EDIT_FILE_TOOL
+from .edit_file import edit_file_tool as edit_file_tool
 from .explore import EXPLORE_TOOL as EXPLORE_TOOL
 from .explore import explore_tool as explore_tool
 from .glob import GLOB_TOOL as GLOB_TOOL
@@ -27,26 +28,53 @@ from .memory_save import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
 from .memory_save import save_memory_tool
 from .memory_search import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .memory_search import search_memories_tool
-from .read import read_tool as read_tool
+from .read_file import READ_FILE_TOOL as READ_FILE_TOOL
+from .read_file import read_file_tool as read_file_tool
+from .tool_search import TOOL_SEARCH_TOOL as TOOL_SEARCH_TOOL
+from .tool_search import tool_search_tool as tool_search_tool
 from .web_fetch import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .web_fetch import web_fetch_tool as web_fetch_tool
-from .write import write_tool as write_tool
+from .web_search import WEB_SEARCH_TOOL as WEB_SEARCH_TOOL
+from .web_search import web_search_tool as web_search_tool
+from .write_file import WRITE_FILE_TOOL as WRITE_FILE_TOOL
+from .write_file import write_file_tool as write_file_tool
 
 
-def workspace_tools(project_root: Path) -> tuple[Tool, ...]:
+def workspace_tools(
+    project_root: Path,
+    *,
+    vision_enabled: bool = False,
+    image_describer: ImageDescriber | None = None,
+) -> tuple[Tool, ...]:
     """用显式配置的项目工作区装配基础文件读写与命令工具（保持向后兼容）。"""
     if not project_root.is_absolute() or not project_root.is_dir():
         raise ValueError("VIRTUALMATE_PROJECT_ROOT 必须是已存在目录的绝对路径。")
     root = project_root.resolve(strict=True) / ".virtualmate" / "workspace"
-    return read_tool(root), write_tool(root), edit_tool(root), bash_tool(root)
+    return (
+        read_file_tool(
+            root, vision_enabled=vision_enabled, image_describer=image_describer
+        ),
+        write_file_tool(root),
+        edit_file_tool(root),
+        bash_tool(root),
+    )
 
 
-def workspace_read_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
-    """按规范顺序装配绑定可选工作区根目录的四枚只读工具。"""
+def workspace_read_tools(
+    workspace_root: Path | None,
+    *,
+    vision_enabled: bool = False,
+    image_describer: ImageDescriber | None = None,
+) -> tuple[Tool, ...]:
+    """按规范顺序装配绑定可选工作区根目录的四枚只读工具，可选开启 read_file 视觉读图或独立识图桥接。"""
     return (
         list_dir_tool(workspace_root),
         glob_tool(workspace_root),
-        read_tool(workspace_root),
+        read_file_tool(
+            workspace_root,
+            vision_enabled=vision_enabled,
+            image_describer=image_describer,
+        ),
         grep_tool(workspace_root),
     )
 
@@ -54,8 +82,8 @@ def workspace_read_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
 def workspace_write_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
     """按规范顺序装配绑定可选工作区根目录的写入工具；无工作区时省略 delete_file。"""
     tools: list[Tool] = [
-        write_tool(workspace_root),
-        edit_tool(workspace_root),
+        write_file_tool(workspace_root),
+        edit_file_tool(workspace_root),
     ]
     if workspace_root is not None:
         tools.append(delete_file_tool(workspace_root))
@@ -63,8 +91,8 @@ def workspace_write_tools(workspace_root: Path | None) -> tuple[Tool, ...]:
 
 
 def web_tools() -> tuple[Tool, ...]:
-    """装配公开网页只读抓取工具。"""
-    return (web_fetch_tool(),)
+    """按规范顺序装配公开网页搜索与抓取工具。"""
+    return (web_search_tool(), web_fetch_tool())
 
 
 def memory_tools(

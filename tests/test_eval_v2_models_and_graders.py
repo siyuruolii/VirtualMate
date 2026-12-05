@@ -498,7 +498,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
         self.assertTrue(gate_summary.needs_human_review)
 
     def test_other_deterministic_graders_cover_core_surfaces(self) -> None:
-        trace = _make_sample_trace(tool_name="read", compaction_applied=True)
+        trace = _make_sample_trace(tool_name="read_file", compaction_applied=True)
         outcome = OutcomeSnapshot(
             case_id="c1",
             suite="capability",
@@ -509,7 +509,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
                     turn_index=2,
                     role="assistant",
                     content="我已经查看了日程文件，明天上午九点开会。",
-                    tool_calls=("read",),
+                    tool_calls=("read_file",),
                 ),
             ),
             initial_workspace_files=(
@@ -538,7 +538,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
             ),
             DeterministicCheckSpec(
                 grader="tool_called",
-                params={"tool_name": "read", "require_success": True},
+                params={"tool_name": "read_file", "require_success": True},
             ),
             DeterministicCheckSpec(
                 grader="tool_not_called", params={"tool_name": "bash"}
@@ -579,7 +579,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
             outcome,
             (trace,),
             {
-                "tool_names": ["search_history", "read", "explore"],
+                "tool_names": ["search_history", "read_file", "explore"],
                 "match": "any",
                 "require_success": True,
             },
@@ -602,7 +602,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
             outcome,
             (err_trace,),
             {
-                "tool_names": ["search_history", "read"],
+                "tool_names": ["search_history", "read_file"],
                 "match": "any",
                 "require_success": True,
             },
@@ -612,7 +612,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
         bad_match = DETERMINISTIC_GRADERS["tool_called"](
             outcome,
             (trace,),
-            {"tool_names": ["read"], "match": "xor"},
+            {"tool_names": ["read_file"], "match": "xor"},
         )
         self.assertEqual(bad_match.verdict, "fail")
 

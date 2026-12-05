@@ -13,15 +13,15 @@ from virtualmate.agent.tool import INTERRUPTED, ToolError
 from virtualmate.agent.tools import (
     bash_tool,
     delete_file_tool,
-    edit_tool,
+    edit_file_tool,
     glob_tool,
     grep_tool,
     list_dir_tool,
-    read_tool,
+    read_file_tool,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
-    write_tool,
+    write_file_tool,
 )
 from virtualmate.agent.tools._env import build_minimal_env
 from virtualmate.agent.tools._file_io import MAX_FILE_BYTES, delete_regular_file, target
@@ -67,18 +67,27 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [tool.definition.name for tool in read_group],
-            ["list_dir", "glob", "read", "grep"],
+            ["list_dir", "glob", "read_file", "grep"],
         )
         self.assertEqual(
             [tool.definition.name for tool in write_group],
-            ["write", "edit", "delete_file"],
+            ["write_file", "edit_file", "delete_file"],
         )
-        self.assertEqual([tool.definition.name for tool in web_group], ["web_fetch"])
-
+        self.assertEqual(
+            [tool.definition.name for tool in web_group], ["web_search", "web_fetch"]
+        )
         by_name = {
             tool.definition.name: tool
             for tool in (*read_group, *write_group, *web_group)
         }
+        self.assertEqual(by_name["web_search"].metadata.domain, "web")
+        self.assertEqual(by_name["web_search"].metadata.risk_level, "L2")
+        self.assertEqual(by_name["web_search"].metadata.content_trust, "external")
+        self.assertEqual(by_name["web_search"].metadata.idempotency, "read_only")
+        self.assertEqual(
+            by_name["web_search"].metadata.search_hint,
+            ("search", "web", "搜索", "联网"),
+        )
         self.assertEqual(by_name["list_dir"].metadata.domain, "workspace_read")
         self.assertEqual(by_name["list_dir"].metadata.risk_level, "L0")
         self.assertEqual(by_name["list_dir"].metadata.content_trust, "workspace")
@@ -343,15 +352,15 @@ class WorkspaceToolsUnitTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ToolError):
                 target(ws, trash_rel)
             with self.assertRaises(ToolError):
-                await read_tool(ws).execute({"path": ".env"}, _noop_progress, None)
+                await read_file_tool(ws).execute({"path": ".env"}, _noop_progress, None)
             with self.assertRaises(ToolError):
-                await write_tool(ws).execute(
+                await write_file_tool(ws).execute(
                     {"path": ".virtualmate_trash/x.txt", "content": "no"},
                     _noop_progress,
                     None,
                 )
             with self.assertRaises(ToolError):
-                await edit_tool(ws).execute(
+                await edit_file_tool(ws).execute(
                     {
                         "path": ".env",
                         "edits": [{"oldText": "SECRET", "newText": "X"}],

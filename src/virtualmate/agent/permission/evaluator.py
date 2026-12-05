@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,9 +38,9 @@ WORKSPACE_PATH_TOOLS: frozenset[str] = frozenset(
         "list_dir",
         "glob",
         "grep",
-        "read",
-        "write",
-        "edit",
+        "read_file",
+        "write_file",
+        "edit_file",
         "delete_file",
     }
 )
@@ -55,18 +56,20 @@ _DOMAIN_ORDER: dict[CapabilityDomain, int] = {
 }
 _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "get_local_time": 0,
+    "tool_search": 1,
     "search_memories": 0,
     "search_history": 1,
     "save_memory": 2,
     "archive_memory": 3,
     "list_dir": 0,
     "glob": 1,
-    "read": 2,
+    "read_file": 2,
     "grep": 3,
-    "write": 0,
-    "edit": 1,
+    "write_file": 0,
+    "edit_file": 1,
     "delete_file": 2,
-    "web_fetch": 0,
+    "web_search": 0,
+    "web_fetch": 1,
     "bash": 0,
 }
 _EXPLORE_DOMAIN_RANK = 6
@@ -75,6 +78,11 @@ _EXPLORE_DOMAIN_RANK = 6
 def is_explore_permitted(policy: RunPermissionPolicy) -> bool:
     """判定运行策略是否启用了工作区只读或网页域，作为 explore 暴露的纵深门禁。"""
     return "workspace_read" in policy.enabled_domains or "web" in policy.enabled_domains
+
+
+def should_expose_tool_search(permitted_tools: Sequence[Tool]) -> bool:
+    """当且仅当已授权工具集合中存在至少 1 枚延迟加载工具时返回 True。"""
+    return any(not tool.metadata.always_on for tool in permitted_tools)
 
 
 def _tool_sort_rank(tool: Tool) -> tuple[int, int]:
@@ -244,12 +252,15 @@ def _build_approval_display(
     if tool_name == "delete_file":
         path = str(normalized_args.get("path", ""))
         return f"软删除文件至恢复区：{path}", {"path": path}
-    if tool_name in ("write", "edit"):
+    if tool_name in ("write_file", "edit_file"):
         raw_path = str(normalized_args.get("path", ""))
         resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
         display_path = str(resolved_target) if resolved_target is not None else raw_path
-        verb = "写入工作区外文件" if tool_name == "write" else "编辑工作区外文件"
+        verb = "写入工作区外文件" if tool_name == "write_file" else "编辑工作区外文件"
         return f"{verb}：{display_path}", {"path": display_path}
+    if tool_name == "web_search":
+        query = str(normalized_args.get("query", ""))
+        return f"联网搜索：{query}", {"query": query}
     if tool_name == "web_fetch":
         url = str(normalized_args.get("url", ""))
         return f"抓取外部网页：{url}", {"url": url}
@@ -305,6 +316,8 @@ def evaluate_decision(
     tools: Mapping[str, Tool],
     policy: RunPermissionPolicy,
     security: RunSecurityState = RunSecurityState(),
+    *,
+    loaded_tool_names: AbstractSet[str] | None = None,
 ) -> tuple[PolicyDecision, RunSecurityState]:
     """按 1A（登记/意图剥离/Schema/循环熔断）-> 1B（不可绕过底线）-> 1C（审批判定）纯同步求值。"""
     tool = tools.get(tool_name)
@@ -344,6 +357,23 @@ def evaluate_decision(
                 reason="当前未启用有效工作区只读或网页能力域，不允许调用 explore。",
                 error_type="denied",
                 code="domain_disabled",
+            ),
+            security,
+        )
+
+    if (
+        not tool.metadata.always_on
+        and loaded_tool_names is not None
+        and tool_name not in loaded_tool_names
+    ):
+        return (
+            Deny(
+                reason=(
+                    f"工具 {tool_name} 尚未加载，"
+                    f"请先调用 tool_search(query='select:{tool_name}') 解锁后再使用。"
+                ),
+                error_type="denied",
+                code="tool_not_loaded",
             ),
             security,
         )
@@ -440,16 +470,23 @@ def evaluate_decision(
     needs_approval = (
         tool.metadata.source == "external" or tool.metadata.requires_approval_always
     )
-    if not needs_approval and tool_name in ("write", "edit"):
+    if not needs_approval and tool_name in ("write_file", "edit_file"):
         raw_path = str(final_args.get("path", ""))
         resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
         if resolved_target is None or not is_in_trusted_write_zone(
             resolved_target, workspace_root, policy.allowed_directories
         ):
             needs_approval = True
-    if not needs_approval and tool_name == "web_fetch" and next_security.tainted:
+    if not needs_approval and tool_name == "web_search" and next_security.local_tainted:
+        needs_approval = True
+    if not needs_approval and tool_name == "web_fetch":
         target_url = str(final_args.get("url", ""))
-        if target_url not in policy.user_provided_urls:
+        allowed_by_user = target_url in policy.user_provided_urls
+        allowed_by_search = (
+            not next_security.local_tainted
+            and target_url in next_security.search_result_urls
+        )
+        if next_security.tainted and not allowed_by_user and not allowed_by_search:
             needs_approval = True
 
     if not needs_approval:
@@ -458,11 +495,15 @@ def evaluate_decision(
     summary, display = _build_approval_display(
         tool_name, final_args, workspace_root=workspace_root
     )
-    taint_warning = (
-        f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
-        if next_security.tainted
-        else None
-    )
+    if next_security.local_tainted:
+        sources_text = ", ".join(next_security.taint_sources) or "local_workspace"
+        taint_warning: str | None = (
+            f"本轮已接触本地工作区或命令输出（来源：{sources_text}），请核对原始参数后再授权以防数据外泄。"
+        )
+    elif next_security.tainted:
+        taint_warning = f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
+    else:
+        taint_warning = None
     details = ApprovalDetails(
         approval_id=uuid4().hex,
         tool_call_id=tool_call_id,

@@ -81,6 +81,7 @@ from virtualmate.messages import (
 )
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import AvatarStore, Roles
+from virtualmate.settings import AppSettings, GlobalCapabilitySettings
 from virtualmate.storage import connect
 from virtualmate.traces import (
     FailingTraceSink,
@@ -980,7 +981,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={
                     "type": "object",
@@ -1005,7 +1006,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/a.log"},
                         )
                     )
@@ -1097,7 +1098,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={
                     "type": "object",
@@ -1123,7 +1124,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-a",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/a.log"},
                         )
                     )
@@ -1135,7 +1136,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-b",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/b.log"},
                         )
                     )
@@ -1225,7 +1226,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(turn3_tools), 2)
                 placeholder_a = message_text(turn3_tools[0])
                 self.assertIn("历史工具输出已省略", placeholder_a)
-                self.assertIn("tool=read", placeholder_a)
+                self.assertIn("tool=read_file", placeholder_a)
                 self.assertIn("path=logs/a.log", placeholder_a)
                 self.assertIn("next_offset=2401", placeholder_a)
                 self.assertIn("original_chars=2400", placeholder_a)
@@ -1319,7 +1320,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={"type": "object", "properties": {}},
             ),
@@ -1341,7 +1342,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-curr",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/current.log"},
                         )
                     )
@@ -1431,7 +1432,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_log_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={"type": "object", "properties": {}},
             ),
@@ -1461,7 +1462,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                             yield ProviderToolCallEvent(
                                 tool_call=ToolCallContent(
                                     tool_call_id="tc-warn",
-                                    name="read",
+                                    name="read_file",
                                     arguments={"path": "logs/warn.log"},
                                 )
                             )
@@ -1569,7 +1570,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool_stub = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={
                     "type": "object",
@@ -1608,14 +1609,14 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-a",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/a.log"},
                             )
                         )
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-b",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/b.log"},
                             )
                         )
@@ -1727,14 +1728,14 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-a",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/a.log"},
                             )
                         )
                         yield ProviderToolCallEvent(
                             tool_call=ToolCallContent(
                                 tool_call_id="tc-b",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "logs/b.log"},
                             )
                         )
@@ -1843,7 +1844,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool_stub = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取日志",
                 parameters={"type": "object", "properties": {}},
             ),
@@ -1867,7 +1868,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-err",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "logs/err.log"},
                         )
                     )
@@ -1968,7 +1969,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读取文件",
                 parameters={
                     "type": "object",
@@ -1983,7 +1984,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         )
         write_tool = Tool(
             definition=ToolDefinition(
-                name="write",
+                name="write_file",
                 description="写入文件",
                 parameters={
                     "type": "object",
@@ -2035,7 +2036,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-r",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "docs/spec.md"},
                         )
                     )
@@ -2050,7 +2051,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="tc-w",
-                            name="write",
+                            name="write_file",
                             arguments={"path": "src/main.py", "content": "print(1)"},
                         )
                     )
@@ -3499,3 +3500,164 @@ class ReferenceWallClockTest(unittest.IsolatedAsyncioTestCase):
                 )
             finally:
                 await chat.close()
+
+    async def test_chat_vision_image_read_zero_persistence_and_no_next_turn_replay(
+        self,
+    ) -> None:
+        """验证 Chat 读图仅经瞬态旁路送模，SQLite/Trace/ChatUpdate 零 Base64，且下一用户轮不重放旧图。"""
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), (200, 40, 40)).save(buf, format="PNG")
+        raw_png = buf.getvalue()
+        expected_b64 = base64.b64encode(raw_png).decode("ascii")
+
+        recorded_requests: list[ModelInput] = []
+
+        class VisionTurnModel(StreamingProvider):
+            """第 1 轮调用 read_file，第 2 轮基于图片回复，第 2 次对话仅纯文本回复。"""
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                self.calls += 1
+                recorded_requests.append(request)
+                yield ProviderResponseStartEvent(model="fixture")
+                if self.calls == 1:
+                    yield ProviderToolCallEvent(
+                        tool_call=ToolCallContent(
+                            tool_call_id="call-img-1",
+                            name="read_file",
+                            arguments={"path": "red.png"},
+                        )
+                    )
+                    yield ProviderResponseEndEvent(
+                        finish_reason="tool_calls", message=AssistantSnapshot()
+                    )
+                    return
+                if self.calls == 2:
+                    yield ProviderTextDeltaEvent(delta="这是一张红色图片。")
+                else:
+                    yield ProviderTextDeltaEvent(delta="好的，收到。")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "vision_chat.sqlite3")) as conn,
+            closing(
+                connect_traces(Path(directory) / "vision_traces.sqlite3")
+            ) as trace_conn,
+        ):
+            ws = (Path(directory) / "ws").resolve()
+            ws.mkdir()
+            (ws / "red.png").write_bytes(raw_png)
+
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            app_settings = AppSettings(conn)
+            app_settings.update(
+                GlobalCapabilitySettings(
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=False,
+                    web_enabled=False,
+                    host_command_enabled=False,
+                )
+            )
+            role = roles.create("画师", "细心", workspace_dir=str(ws))
+            trace_store = TraceStore(trace_conn)
+            ended = asyncio.Event()
+            updates: list[ChatUpdate] = []
+
+            def notify(update: ChatUpdate) -> None:
+                updates.append(update)
+                if update.outcome is not None:
+                    ended.set()
+
+            model = VisionTurnModel()
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                model,
+                trace_store,
+                notify,
+                settings=app_settings,
+                capture=TraceCaptureConfig(capture_content=True),
+                vision_enabled=True,
+            )
+            try:
+                ended.clear()
+                chat.start(role.id, text="帮我看下 red.png")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+
+                ended.clear()
+                chat.start(role.id, text="下一轮纯文本问题")
+                async with asyncio.timeout(5):
+                    await ended.wait()
+            finally:
+                await chat.close()
+
+            self.assertEqual(len(recorded_requests), 3)
+            # Round 1: no images yet
+            self.assertEqual(recorded_requests[0].ephemeral_tool_images, ())
+            # Round 2 (same run): ephemeral image attached for call-img-1
+            self.assertEqual(len(recorded_requests[1].ephemeral_tool_images), 1)
+            call_id, imgs = recorded_requests[1].ephemeral_tool_images[0]
+            self.assertEqual(call_id, "call-img-1")
+            self.assertEqual(len(imgs), 1)
+            self.assertEqual(imgs[0].mime_type, "image/png")
+            self.assertEqual(imgs[0].data_base64, expected_b64)
+            self.assertEqual((imgs[0].width, imgs[0].height), (32, 24))
+            # Next user turn (round 3): must NOT replay old image
+            self.assertEqual(recorded_requests[2].ephemeral_tool_images, ())
+
+            # Zero base64 in SQLite conversation_entries
+            raw_rows = conn.execute(
+                "SELECT payload FROM conversation_entries"
+            ).fetchall()
+            self.assertGreater(len(raw_rows), 0)
+            for row in raw_rows:
+                self.assertNotIn(expected_b64, row[0])
+                self.assertNotIn("ephemeral_images", row[0])
+
+            # Zero base64 in ToolResultMessage models
+            tool_msgs = [
+                entry.message
+                for entry in chat.history(role.id).entries
+                if isinstance(entry.message, ToolResultMessage)
+            ]
+            self.assertEqual(len(tool_msgs), 1)
+            self.assertEqual(tool_msgs[0].ephemeral_images, ())
+            self.assertEqual(tool_msgs[0].metadata.get("kind"), "image")
+            self.assertIs(tool_msgs[0].metadata.get("vision_enabled"), True)
+
+            # Zero base64 in TraceStore (even with capture_content=True)
+            run_rows = trace_conn.execute(
+                "SELECT attributes_json, context_budget_json FROM runs"
+            ).fetchall()
+            self.assertEqual(len(run_rows), 2)
+            for row in run_rows:
+                for col in row:
+                    if col is not None:
+                        self.assertNotIn(expected_b64, col)
+            span_rows = trace_conn.execute(
+                "SELECT payload_json, attributes_json FROM spans"
+            ).fetchall()
+            self.assertGreater(len(span_rows), 0)
+            for row in span_rows:
+                for col in row:
+                    if col is not None:
+                        self.assertNotIn(expected_b64, col)
+
+            # Zero base64 in ChatUpdate notifications
+            for update in updates:
+                self.assertNotIn(expected_b64, update.model_dump_json())

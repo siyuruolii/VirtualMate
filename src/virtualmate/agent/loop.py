@@ -1,8 +1,8 @@
 """流式消费模型轮次，串行执行工具并发布一次运行终态。"""
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import uuid4
@@ -10,6 +10,7 @@ from uuid import uuid4
 from virtualmate.adapters.provider import Model, ModelInput
 from virtualmate.messages import (
     AssistantMessage,
+    ImageAttachment,
     Message,
     ToolCallContent,
     ToolResult,
@@ -44,6 +45,7 @@ from .permission import (
     RunSecurityState,
     default_permission_policy,
     filter_permitted_tools,
+    should_expose_tool_search,
 )
 from .permission.evaluator import should_trip_consecutive_failures
 from .provider_events import (
@@ -55,7 +57,14 @@ from .provider_events import (
     AssistantStartEvent,
     ProviderErrorKind,
 )
-from .tool import INTERRUPTED, Tool, failed_tool_result, tool_result, with_intent_schema
+from .tool import (
+    INTERRUPTED,
+    Tool,
+    ToolError,
+    failed_tool_result,
+    tool_result,
+    with_intent_schema,
+)
 from .tool_execution import (
     ToolApprovalFinished,
     ToolApprovalPending,
@@ -64,6 +73,8 @@ from .tool_execution import (
     ToolProgressSnapshot,
     execute_tool,
 )
+from .tools._tool_catalog import tool_search_visibility_scope
+from .tools.tool_search import TOOL_SEARCH_TOOL, tool_search_tool
 
 MAX_MODEL_REQUESTS = 8
 REQUEST_LIMIT = "本次运行已达到 8 次模型请求上限。"
@@ -170,6 +181,22 @@ def _format_model_error_message(
     return "模型回复失败，请检查模型配置或稍后重试。"
 
 
+def _select_ephemeral_tool_images(
+    messages: Sequence[Message],
+    run_ephemeral_images: Mapping[str, tuple[ImageAttachment, ...]],
+) -> tuple[tuple[str, tuple[ImageAttachment, ...]], ...]:
+    """按消息序列中仍存在的 ToolResultMessage 筛选当前轮次有效的瞬态图片旁路。"""
+    if not run_ephemeral_images:
+        return ()
+    selected: list[tuple[str, tuple[ImageAttachment, ...]]] = []
+    for msg in messages:
+        if isinstance(msg, ToolResultMessage) and not msg.is_error:
+            images = run_ephemeral_images.get(msg.tool_call_id)
+            if images:
+                selected.append((msg.tool_call_id, images))
+    return tuple(selected)
+
+
 async def run_agent_loop(
     context: ModelInput,
     model: Model,
@@ -181,8 +208,12 @@ async def run_agent_loop(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    initial_local_tainted: bool = False,
+    initial_search_result_urls: frozenset[str] = frozenset(),
     max_model_requests: int = MAX_MODEL_REQUESTS,
     final_round_wrap_up: bool = False,
+    prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
+    | None = None,
 ) -> AsyncGenerator[AgentEvent]:
     """发布完整运行事件，执行轮前/轮间/超限治理、审批映射与安全状态传递。"""
     if max_model_requests < 1:
@@ -207,21 +238,69 @@ async def run_agent_loop(
         )
         tools = {tool.definition.name: tool for tool in registered_tools}
         permitted_tools = filter_permitted_tools(registered_tools, resolved_policy)
+        has_deferred = should_expose_tool_search(permitted_tools)
+        if has_deferred:
+            if (
+                TOOL_SEARCH_TOOL not in tools
+                and "core" in resolved_policy.enabled_domains
+            ):
+                search_tool = tool_search_tool()
+                tools[TOOL_SEARCH_TOOL] = search_tool
+                permitted_tools = filter_permitted_tools(
+                    (*registered_tools, search_tool), resolved_policy
+                )
+            visible_tools: list[Tool] = [
+                tool for tool in permitted_tools if tool.metadata.always_on
+            ]
+            if (
+                TOOL_SEARCH_TOOL in tools
+                and "core" in resolved_policy.enabled_domains
+                and not any(
+                    tool.definition.name == TOOL_SEARCH_TOOL for tool in visible_tools
+                )
+            ):
+                visible_tools.append(tools[TOOL_SEARCH_TOOL])
+        else:
+            tools.pop(TOOL_SEARCH_TOOL, None)
+            visible_tools = [
+                tool
+                for tool in permitted_tools
+                if tool.definition.name != TOOL_SEARCH_TOOL
+            ]
+        visible_name_set: set[str] = {tool.definition.name for tool in visible_tools}
+        permitted_by_name = {tool.definition.name: tool for tool in permitted_tools}
         request = replace(
             context,
-            tools=tuple(
-                with_intent_schema(tool.definition) for tool in permitted_tools
-            ),
+            tools=tuple(with_intent_schema(tool.definition) for tool in visible_tools),
         )
-        security = (
-            RunSecurityState(
-                tainted=True,
-                taint_sources=("prior_untrusted_output",),
-            )
-            if initial_tainted
-            else RunSecurityState()
+        if stop.is_set():
+            yield finish("cancelled")
+            return
+        if prepare_context is not None:
+            try:
+                request = await prepare_context(request, stop)
+            except ToolError as exc:
+                if stop.is_set() or str(exc) == INTERRUPTED:
+                    yield finish("cancelled")
+                else:
+                    yield finish("error", str(exc))
+                return
+            if stop.is_set():
+                yield finish("cancelled")
+                return
+        effective_initial_tainted = initial_tainted or initial_local_tainted
+        security = RunSecurityState(
+            tainted=effective_initial_tainted,
+            local_tainted=initial_local_tainted,
+            taint_sources=("prior_untrusted_output",)
+            if effective_initial_tainted
+            else (),
+            search_result_urls=initial_search_result_urls,
         )
         wrap_up_only = False
+        run_ephemeral_images: dict[str, tuple[ImageAttachment, ...]] = dict(
+            context.ephemeral_tool_images
+        )
         for number in range(1, max_model_requests + 1):
             if stop.is_set():
                 yield finish("cancelled")
@@ -230,6 +309,7 @@ async def run_agent_loop(
                 request, should_compact = compactor.prepare_before_round(
                     request, round_number=number
                 )
+                run_ephemeral_images = dict(request.ephemeral_tool_images)
                 if should_compact:
                     trigger: CompactionTrigger = (
                         "watermark" if number == 1 else "inter_round"
@@ -260,6 +340,7 @@ async def run_agent_loop(
                         yield finish("error", step.error or RUN_FAILURE)
                         return
                     request = step.request
+                    run_ephemeral_images = dict(request.ephemeral_tool_images)
 
             if (
                 final_round_wrap_up
@@ -346,6 +427,7 @@ async def run_agent_loop(
                         yield finish("error", step.error or error)
                         return
                     request = step.request
+                    run_ephemeral_images = dict(request.ephemeral_tool_images)
                     continue
                 if status == "ok" and compactor is not None:
                     compactor.on_round_succeeded()
@@ -357,6 +439,7 @@ async def run_agent_loop(
             tool_results: list[ToolResultMessage] = []
             capped = number == max_model_requests
             finalize_reason: Literal["repeat", "consecutive_failures"] | None = None
+            tools_updated = False
             for call in calls:
                 if stop.is_set() or status == "cancelled":
                     result = failed_tool_result(
@@ -384,64 +467,99 @@ async def run_agent_loop(
                     )
                 else:
                     outcome: ToolCallOutcome | None = None
-                    async with aclosing(
-                        execute_tool(
-                            call,
-                            tools,
-                            stop,
-                            policy=resolved_policy,
-                            security=security,
-                            approval_gate=approval_gate,
+                    loaded_names = frozenset(visible_name_set) if has_deferred else None
+                    visibility_scope = (
+                        tool_search_visibility_scope(
+                            catalog=permitted_tools,
+                            visible_names=loaded_names or frozenset(),
                         )
-                    ) as steps:
-                        async for exec_step in steps:
-                            match exec_step:
-                                case ToolApprovalPending(details=details):
-                                    yield ToolApprovalRequestedEvent(
-                                        run_id=run_id,
-                                        approval_id=details.approval_id,
-                                        tool_call_id=details.tool_call_id,
-                                        tool_name=details.tool_name,
-                                        domain=details.domain,
-                                        risk_level=details.risk_level,
-                                        source=details.source,
-                                        summary=details.summary,
-                                        display=details.display,
-                                        tainted=details.tainted,
-                                        taint_warning=details.taint_warning,
-                                        claimed_intent=details.claimed_intent,
-                                    )
-                                case ToolApprovalFinished(
-                                    details=details, resolution=resolution
-                                ):
-                                    yield ToolApprovalResolvedEvent(
-                                        run_id=run_id,
-                                        approval_id=details.approval_id,
-                                        tool_call_id=details.tool_call_id,
-                                        tool_name=details.tool_name,
-                                        decision=resolution.decision,
-                                        reason=resolution.reason,
-                                    )
-                                case ToolExecutionStarted(intent=intent):
-                                    yield ToolExecutionStartEvent(
-                                        run_id=run_id,
-                                        tool_call_id=call.tool_call_id,
-                                        tool_name=call.name,
-                                        args=call.arguments,
-                                        intent=intent,
-                                    )
-                                case ToolProgressSnapshot(content=content):
-                                    yield ToolExecutionUpdateEvent(
-                                        run_id=run_id,
-                                        tool_call_id=call.tool_call_id,
-                                        tool_name=call.name,
-                                        args=call.arguments,
-                                        partial_result=AgentToolResult(content=content),
-                                    )
-                                case ToolCallOutcome():
-                                    outcome = exec_step
+                        if has_deferred and call.name == TOOL_SEARCH_TOOL
+                        else nullcontext()
+                    )
+                    with visibility_scope:
+                        async with aclosing(
+                            execute_tool(
+                                call,
+                                tools,
+                                stop,
+                                policy=resolved_policy,
+                                security=security,
+                                approval_gate=approval_gate,
+                                loaded_tool_names=loaded_names,
+                            )
+                        ) as steps:
+                            async for exec_step in steps:
+                                match exec_step:
+                                    case ToolApprovalPending(details=details):
+                                        yield ToolApprovalRequestedEvent(
+                                            run_id=run_id,
+                                            approval_id=details.approval_id,
+                                            tool_call_id=details.tool_call_id,
+                                            tool_name=details.tool_name,
+                                            domain=details.domain,
+                                            risk_level=details.risk_level,
+                                            source=details.source,
+                                            summary=details.summary,
+                                            display=details.display,
+                                            tainted=details.tainted,
+                                            taint_warning=details.taint_warning,
+                                            claimed_intent=details.claimed_intent,
+                                        )
+                                    case ToolApprovalFinished(
+                                        details=details, resolution=resolution
+                                    ):
+                                        yield ToolApprovalResolvedEvent(
+                                            run_id=run_id,
+                                            approval_id=details.approval_id,
+                                            tool_call_id=details.tool_call_id,
+                                            tool_name=details.tool_name,
+                                            decision=resolution.decision,
+                                            reason=resolution.reason,
+                                        )
+                                    case ToolExecutionStarted(intent=intent):
+                                        yield ToolExecutionStartEvent(
+                                            run_id=run_id,
+                                            tool_call_id=call.tool_call_id,
+                                            tool_name=call.name,
+                                            args=call.arguments,
+                                            intent=intent,
+                                        )
+                                    case ToolProgressSnapshot(content=content):
+                                        yield ToolExecutionUpdateEvent(
+                                            run_id=run_id,
+                                            tool_call_id=call.tool_call_id,
+                                            tool_name=call.name,
+                                            args=call.arguments,
+                                            partial_result=AgentToolResult(
+                                                content=content
+                                            ),
+                                        )
+                                    case ToolCallOutcome():
+                                        outcome = exec_step
                     assert outcome is not None
                     result = outcome.message
+                    if (
+                        has_deferred
+                        and call.name == TOOL_SEARCH_TOOL
+                        and not result.is_error
+                    ):
+                        raw_unlocked = result.metadata.get("unlocked_tools")
+                        if isinstance(raw_unlocked, list):
+                            for unlocked_name in raw_unlocked:
+                                if (
+                                    isinstance(unlocked_name, str)
+                                    and unlocked_name in permitted_by_name
+                                    and unlocked_name not in visible_name_set
+                                ):
+                                    visible_tools.append(
+                                        permitted_by_name[unlocked_name]
+                                    )
+                                    visible_name_set.add(unlocked_name)
+                                    tools_updated = True
+                    if outcome.ephemeral_images and not result.is_error:
+                        run_ephemeral_images[call.tool_call_id] = (
+                            outcome.ephemeral_images
+                        )
                     security = outcome.security.record_tool_outcome(
                         is_error=result.is_error,
                         error_type=_extract_tool_error_type(result),
@@ -494,11 +612,32 @@ async def run_agent_loop(
                 return
             if compactor is not None:
                 compactor.on_round_succeeded()
+            selected_images = _select_ephemeral_tool_images(
+                history, run_ephemeral_images
+            )
             if finalize_reason is not None:
                 wrap_up_only = True
-                request = replace(request, messages=tuple(history), tools=())
+                request = replace(
+                    request,
+                    messages=tuple(history),
+                    tools=(),
+                    ephemeral_tool_images=selected_images,
+                )
+            elif tools_updated:
+                request = replace(
+                    request,
+                    messages=tuple(history),
+                    tools=tuple(
+                        with_intent_schema(tool.definition) for tool in visible_tools
+                    ),
+                    ephemeral_tool_images=selected_images,
+                )
             else:
-                request = replace(request, messages=tuple(history))
+                request = replace(
+                    request,
+                    messages=tuple(history),
+                    ephemeral_tool_images=selected_images,
+                )
     except Exception:
         yield finish("error", RUN_FAILURE)
 

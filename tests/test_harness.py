@@ -481,7 +481,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 content=(
                     ToolCallContent(
                         tool_call_id="call-1",
-                        name="read",
+                        name="read_file",
                         arguments={"path": "notes/secret.md"},
                     ),
                 ),
@@ -490,7 +490,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             ToolResultMessage(
                 message_id="t1",
                 tool_call_id="call-1",
-                name="read",
+                name="read_file",
                 content=(TextContent(text=raw_output),),
                 is_error=False,
                 metadata={"path": "notes/secret.md", "truncated": True},
@@ -574,7 +574,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
 
         cjk_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="查询中文笔记内容",
                 parameters={
                     "type": "object",
@@ -601,7 +601,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="call-cjk",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "camping.md"},
                         )
                     )
@@ -627,7 +627,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 content=(
                     ToolCallContent(
                         tool_call_id="call-old",
-                        name="read",
+                        name="read_file",
                         arguments={"query": "旧记录"},
                     ),
                 ),
@@ -636,7 +636,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             ToolResultMessage(
                 message_id="t0",
                 tool_call_id="call-old",
-                name="read",
+                name="read_file",
                 content=(TextContent(text="旧内容" * 400),),
                 is_error=False,
             ),
@@ -775,7 +775,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
                 content=(
                     ToolCallContent(
                         tool_call_id="c1",
-                        name="read",
+                        name="read_file",
                         arguments={"path": "secrets/private.txt"},
                     ),
                 ),
@@ -784,7 +784,7 @@ class HarnessTest(unittest.IsolatedAsyncioTestCase):
             ToolResultMessage(
                 message_id="t1",
                 tool_call_id="c1",
-                name="read",
+                name="read_file",
                 content=(TextContent(text="密文内容" * 80),),
                 is_error=False,
                 metadata={"path": "secrets/private.txt"},
@@ -1195,7 +1195,7 @@ class BuildInstructionsTest(unittest.TestCase):
 
     def test_workspace_vs_non_workspace_tool_names_and_time_tool(self) -> None:
         role = RoleProfile(name="小岚", soul="温和务实")
-        for workspace_tool in ("read", "write", "edit", "bash"):
+        for workspace_tool in ("read_file", "write_file", "edit_file", "bash"):
             with self.subTest(workspace_tool=workspace_tool):
                 instructions = build_instructions(role, tool_names=(workspace_tool,))
                 self.assertIn("## 行动、工具与记忆准则", instructions)
@@ -1283,7 +1283,7 @@ class BuildInstructionsTest(unittest.TestCase):
         both_search = build_instructions(
             role,
             tool_names=(
-                "read",
+                "read_file",
                 "get_local_time",
                 "save_memory",
                 "archive_memory",

@@ -8,11 +8,16 @@ import {
   type MemoryConsolidationOutcome,
   type MemoryMaintenanceState,
   type MessageEntry,
+  type ModelCreateInput,
+  type ModelSelectInput,
+  type ModelsState,
+  type ModelUpdateInput,
   type Role,
   type RoleMemory,
 } from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
 import { ChatSidebar } from "./chat/ChatSidebar";
+import type { PendingImage } from "./chat/imageHelpers";
 import {
   acceptRun,
   applyUpdate,
@@ -28,7 +33,7 @@ import type { MemoryFilters } from "./role-memory/MemoryPanel";
 import { RoleAvatar } from "./roles/RoleAvatar";
 import { RoleHubPanel } from "./roles/RoleHubPanel";
 import { RoleSidebar, type RoleHubMode } from "./roles/RoleSidebar";
-import { SettingsPanel } from "./settings/SettingsPanel";
+import { SettingsPanel, type SettingsTab } from "./settings/SettingsPanel";
 
 const defaultMemoryFilters: MemoryFilters = {
   status: "active",
@@ -109,6 +114,12 @@ export function App() {
   >({});
   const [settingsState, setSettingsState] =
     useState<DesktopSettingsState | null>(null);
+  const [modelsState, setModelsState] = useState<ModelsState | null>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
+  const [modelUpdating, setModelUpdating] = useState(false);
+  const [pendingImagesByRole, setPendingImagesByRole] = useState<
+    Record<string, PendingImage[]>
+  >({});
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
 
@@ -327,17 +338,24 @@ export function App() {
       },
     );
     void perform(async () => {
-      const [items, initialPreviews, initialPending, initialSettings] =
-        await Promise.all([
-          api.roles(),
-          api.chatPreviews(),
-          api.pendingApprovals(),
-          api.getSettings(),
-        ]);
+      const [
+        items,
+        initialPreviews,
+        initialPending,
+        initialSettings,
+        initialModels,
+      ] = await Promise.all([
+        api.roles(),
+        api.chatPreviews(),
+        api.pendingApprovals(),
+        api.getSettings(),
+        api.modelsState(),
+      ]);
       setRoles(items);
       setPreviews(initialPreviews);
       setPendingApprovals(initialPending);
       setSettingsState(initialSettings);
+      setModelsState(initialModels);
       const initialRole = pickInitialRole(items, initialPreviews);
       if (initialRole) {
         await selectRole(initialRole, { nextSection: "chat" });
@@ -381,6 +399,65 @@ export function App() {
     });
   }
 
+  async function refreshActiveContextStats() {
+    const currentRole = roleRef.current;
+    if (!currentRole) return;
+    const history = await api.history(currentRole.id);
+    setContextStatsByRole((current) => ({
+      ...current,
+      [currentRole.id]: history.context_stats ?? null,
+    }));
+  }
+
+  async function handleCreateModel(input: ModelCreateInput) {
+    const next = await api.createModel(input);
+    setModelsState(next);
+    await refreshActiveContextStats().catch(() => {});
+  }
+
+  async function handleUpdateModel(input: ModelUpdateInput) {
+    const next = await api.updateModel(input);
+    setModelsState(next);
+    await refreshActiveContextStats().catch(() => {});
+  }
+
+  async function handleDeleteModel(id: string) {
+    const next = await api.deleteModel(id);
+    setModelsState(next);
+    await refreshActiveContextStats().catch(() => {});
+  }
+
+  async function handleSelectModels(input: ModelSelectInput) {
+    setError("");
+    setModelUpdating(true);
+    try {
+      const next = await api.selectModel(input);
+      setModelsState(next);
+      await refreshActiveContextStats().catch(() => {});
+    } catch (failure) {
+      setError(formatError(failure));
+    } finally {
+      setModelUpdating(false);
+    }
+  }
+
+  function openSettings(initialTab: SettingsTab = "models") {
+    setError("");
+    setSettingsTab(initialTab);
+    if (section !== "settings") {
+      setPreviousSection(section);
+    }
+    void perform(async () => {
+      const [nextSettings, nextModels] = await Promise.all([
+        api.getSettings(),
+        api.modelsState(),
+      ]);
+      setSettingsState(nextSettings);
+      setModelsState(nextModels);
+      setSection("settings");
+    });
+  }
+
   function openCreateRole(fromSection: "chat" | "roles") {
     setError("");
     setPreviousSection(fromSection);
@@ -391,13 +468,7 @@ export function App() {
   function handleNavSelect(target: AppSection) {
     setError("");
     if (target === "settings") {
-      if (section !== "settings") {
-        setPreviousSection(section);
-      }
-      void perform(async () => {
-        setSettingsState(await api.getSettings());
-        setSection("settings");
-      });
+      openSettings("models");
       return;
     }
     if (target === "chat") {
@@ -522,6 +593,8 @@ export function App() {
           {section === "settings" && settingsState ? (
             <SettingsPanel
               state={settingsState}
+              modelsState={modelsState}
+              initialTab={settingsTab}
               busy={busy}
               onCancel={() => {
                 setError("");
@@ -533,6 +606,10 @@ export function App() {
                   setSection(previousSection);
                 });
               }}
+              onCreateModel={handleCreateModel}
+              onUpdateModel={handleUpdateModel}
+              onDeleteModel={handleDeleteModel}
+              onTestModel={(input) => api.testModel(input)}
             />
           ) : section === "roles" ? (
             <RoleHubPanel
@@ -616,6 +693,12 @@ export function App() {
                     return next;
                   });
                   setPendingApprovals((current) => {
+                    if (!(deletingId in current)) return current;
+                    const next = { ...current };
+                    delete next[deletingId];
+                    return next;
+                  });
+                  setPendingImagesByRole((current) => {
                     if (!(deletingId in current)) return current;
                     const next = { ...current };
                     delete next[deletingId];
@@ -729,10 +812,22 @@ export function App() {
               role={role}
               chat={chat}
               contextStats={contextStatsByRole[role.id] ?? null}
+              modelsState={modelsState}
+              modelUpdating={modelUpdating}
+              pendingImages={pendingImagesByRole[role.id] ?? []}
               busy={busy || Boolean(activeConsolidationRunId)}
-              onSend={(text) =>
+              onPendingImagesChange={(updater) =>
+                setPendingImagesByRole((current) => ({
+                  ...current,
+                  [role.id]: updater(current[role.id] ?? []),
+                }))
+              }
+              onSend={(text, images) =>
                 perform(async () => {
-                  recordAcceptedRun(role.id, await api.send(role.id, text));
+                  recordAcceptedRun(
+                    role.id,
+                    await api.send(role.id, text, images),
+                  );
                 })
               }
               onRecover={(action) =>
@@ -788,6 +883,8 @@ export function App() {
                   }));
                 }
               }}
+              onSelectModels={handleSelectModels}
+              onManageModels={() => openSettings("models")}
             />
           ) : (
             <section className="welcome">

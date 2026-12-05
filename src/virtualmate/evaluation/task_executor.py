@@ -1174,7 +1174,7 @@ def _build_expected_fail_fixture(
         return passing_outcome, (bad_trace,)
     if g == "max_tool_errors":
         limit = _param_int(target, "max_errors", "max_tool_errors") or 0
-        bad_calls = [("read", True, None) for _ in range(limit + 1)]
+        bad_calls = [("read_file", True, None) for _ in range(limit + 1)]
         bad_trace = _build_synthetic_trace(run_id="b" * 32, tool_calls=bad_calls)
         return passing_outcome, (bad_trace,)
     if g == "tool_policy":

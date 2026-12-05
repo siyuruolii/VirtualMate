@@ -122,6 +122,7 @@ async function enableHostCommandInSettings(page, { allowedDirectories } = {}) {
   await page.getByRole("button", { name: "全局设置", exact: true }).click();
   const panel = page.locator('section[aria-label="全局设置"]');
   await panel.waitFor();
+  await panel.getByTestId("settings-tab-capabilities").click();
   if (allowedDirectories !== undefined) {
     for (const dir of allowedDirectories) {
       await panel.getByTestId("allowed-dir-input").fill(dir);
@@ -297,11 +298,12 @@ test(
             "archive_memory",
             "list_dir",
             "glob",
-            "read",
+            "read_file",
             "grep",
-            "write",
-            "edit",
+            "write_file",
+            "edit_file",
             "delete_file",
+            "web_search",
             "web_fetch",
             "bash",
             "explore",
@@ -422,6 +424,7 @@ test(
       await page.getByRole("button", { name: "全局设置", exact: true }).click();
       const settingsPanel = page.locator('section[aria-label="全局设置"]');
       await settingsPanel.waitFor();
+      await settingsPanel.getByTestId("settings-tab-capabilities").click();
       await settingsPanel
         .getByTestId("allowed-dir-list")
         .getByText(resolvedAllowedDir, { exact: false })
@@ -550,12 +553,12 @@ test(
       await send(page, "读取 seed.txt 后写出到工作区外");
       const t1 = await model.accept();
       t1.start();
-      t1.tool("r-seed", "read", { path: "seed.txt" });
+      t1.tool("r-seed", "read_file", { path: "seed.txt" });
       t1.finish("tool_calls");
 
       const t2 = await model.accept();
       t2.start();
-      t2.tool("w-outside", "write", {
+      t2.tool("w-outside", "write_file", {
         path: outsideFile,
         content: "outside-v1",
       });
@@ -589,6 +592,7 @@ test(
       await page.getByRole("button", { name: "全局设置", exact: true }).click();
       const settingsPanel = page.locator('section[aria-label="全局设置"]');
       await settingsPanel.waitFor();
+      await settingsPanel.getByTestId("settings-tab-capabilities").click();
       await settingsPanel.getByTestId("allowed-dir-input").fill(outsideDir);
       await settingsPanel.getByTestId("add-allowed-dir").click();
       await settingsPanel
@@ -599,7 +603,7 @@ test(
       await send(page, "修改白名单目录中的 note.txt");
       const t4 = await model.accept();
       t4.start();
-      t4.tool("e-allowed", "edit", {
+      t4.tool("e-allowed", "edit_file", {
         path: outsideFile,
         edits: [{ oldText: "outside-v1", newText: "outside-v2" }],
       });

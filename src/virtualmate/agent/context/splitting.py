@@ -11,6 +11,7 @@ from typing import Literal
 
 from virtualmate.messages import (
     AssistantMessage,
+    ImageContent,
     Message,
     TextContent,
     ToolCallContent,
@@ -329,9 +330,9 @@ def extract_workspace_file_tracks(
         path = msg.metadata.get("path")
         if not isinstance(path, str) or not path.strip():
             continue
-        if msg.name == "read":
+        if msg.name == "read_file":
             read_set.add(path)
-        elif msg.name in ("write", "edit"):
+        elif msg.name in ("write_file", "edit_file"):
             modified_set.add(path)
 
     return WorkspaceFileTracks(
@@ -373,7 +374,15 @@ def format_compaction_summary_section(
 def _render_transcript_message(message: Message) -> str:
     """将单条消息渲染为带中文角色标签与受控工具元数据的转写文本，不修改原消息。"""
     if isinstance(message, UserMessage):
-        return f"[用户] {message_text(message)}"
+        user_parts: list[str] = []
+        text = message_text(message).strip()
+        if text:
+            user_parts.append(text)
+        for user_block in message.content:
+            if isinstance(user_block, ImageContent):
+                user_parts.append("[用户发送了图片]")
+        user_body = " ".join(user_parts) if user_parts else "[用户发送了图片]"
+        return f"[用户] {user_body}"
 
     if isinstance(message, AssistantMessage):
         label = (

@@ -182,11 +182,12 @@ test(
           "archive_memory",
           "list_dir",
           "glob",
-          "read",
+          "read_file",
           "grep",
-          "write",
-          "edit",
+          "write_file",
+          "edit_file",
           "delete_file",
+          "web_search",
           "web_fetch",
           "explore",
         ],
@@ -245,6 +246,7 @@ test(
           .click();
         const settingsSection = page.locator('section[aria-label="全局设置"]');
         await settingsSection.waitFor();
+        await settingsSection.getByTestId("settings-tab-capabilities").click();
         await settingsSection.getByText("环境变量覆盖生效中").waitFor();
         await settingsSection
           .getByLabel("允许执行本机宿主命令（bash 总开关）")

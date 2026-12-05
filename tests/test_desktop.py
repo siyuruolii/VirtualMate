@@ -805,7 +805,7 @@ class DesktopTest(unittest.TestCase):
                         tool_calls=(
                             ScriptedToolCall(
                                 tool_call_id="desk-read-1",
-                                name="read",
+                                name="read_file",
                                 arguments={"path": "notes/large.txt"},
                             ),
                         ),
@@ -863,7 +863,7 @@ class DesktopTest(unittest.TestCase):
                 )
                 if expect_pruned:
                     self.assertIn("历史工具输出已省略", delivered_text)
-                    self.assertIn("tool=read", delivered_text)
+                    self.assertIn("tool=read_file", delivered_text)
                     self.assertIn("path=notes/large.txt", delivered_text)
                     self.assertNotIn("LOG_LINE_0123456789", delivered_text)
                 else:
@@ -1788,6 +1788,10 @@ class DesktopTest(unittest.TestCase):
                         "workspace_write_enabled": True,
                         "web_enabled": True,
                         "host_command_enabled": False,
+                        "models": [],
+                        "active_chat_model_id": None,
+                        "reasoning_effort": "off",
+                        "vision_model_id": None,
                     },
                     "project_root_override": None,
                 },
@@ -1804,6 +1808,10 @@ class DesktopTest(unittest.TestCase):
                     "workspace_write_enabled": False,
                     "web_enabled": True,
                     "host_command_enabled": True,
+                    "models": [],
+                    "active_chat_model_id": None,
+                    "reasoning_effort": "off",
+                    "vision_model_id": None,
                 },
             )
             self.assertNotIn("capabilities", pure_role["result"])

@@ -79,7 +79,7 @@ def _assistant(
 def _tool_turn(
     turn_id: str,
     *,
-    tool_name: str = "read",
+    tool_name: str = "read_file",
     path: str = "src/app.py",
     tool_text: str = "工具输出",
     is_error: bool = False,
@@ -204,7 +204,9 @@ class CompactionPromptsAndGovernorTest(unittest.TestCase):
                 message_id="a-call",
                 content=(
                     ToolCallContent(
-                        tool_call_id="tc1", name="read", arguments={"path": "app.log"}
+                        tool_call_id="tc1",
+                        name="read_file",
+                        arguments={"path": "app.log"},
                     ),
                 ),
                 finish_reason="tool_calls",
@@ -212,7 +214,7 @@ class CompactionPromptsAndGovernorTest(unittest.TestCase):
             ToolResultMessage(
                 message_id="t1",
                 tool_call_id="tc1",
-                name="read",
+                name="read_file",
                 content=(
                     TextContent(
                         text=(
@@ -330,9 +332,11 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
             return f"entry-{len(persisted_attempts)}"
 
         messages: tuple[Message, ...] = (
-            *_tool_turn("1", tool_name="read", path="docs/a.md", tool_text="甲" * 150),
             *_tool_turn(
-                "2", tool_name="write", path="src/mod.py", tool_text="乙" * 150
+                "1", tool_name="read_file", path="docs/a.md", tool_text="甲" * 150
+            ),
+            *_tool_turn(
+                "2", tool_name="write_file", path="src/mod.py", tool_text="乙" * 150
             ),
             _user("u-3", "较近轮1"),
             _assistant("a-3", "收到1"),
@@ -409,8 +413,12 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
             modified_files=persisted_attempts[0].modified_files,
         )
         rolling_messages: tuple[Message, ...] = (
-            *_tool_turn("3", tool_name="edit", path="docs/a.md", tool_text="丙" * 150),
-            *_tool_turn("4", tool_name="read", path="docs/b.md", tool_text="丁" * 150),
+            *_tool_turn(
+                "3", tool_name="edit_file", path="docs/a.md", tool_text="丙" * 150
+            ),
+            *_tool_turn(
+                "4", tool_name="read_file", path="docs/b.md", tool_text="丁" * 150
+            ),
             _user("u-6", "保留1"),
             _assistant("a-6", "答1"),
             _user("u-7", "保留2"),
@@ -682,7 +690,7 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
         read_tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读文件",
                 parameters={
                     "type": "object",
@@ -709,7 +717,7 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="c1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "1.log"},
                         )
                     )
@@ -721,7 +729,7 @@ class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="c2",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "2.log"},
                         )
                     )
@@ -853,7 +861,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
 
         tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读",
                 parameters={
                     "type": "object",
@@ -893,7 +901,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                 yield ProviderToolCallEvent(
                     tool_call=ToolCallContent(
                         tool_call_id=f"c-{self.main_calls}",
-                        name="read",
+                        name="read_file",
                         arguments={"path": "t.txt"},
                     )
                 )
@@ -958,7 +966,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                 message_id="a-c1",
                 content=(
                     ToolCallContent(
-                        tool_call_id="c-1", name="read", arguments={"path": "a.py"}
+                        tool_call_id="c-1", name="read_file", arguments={"path": "a.py"}
                     ),
                 ),
                 finish_reason="tool_calls",
@@ -966,7 +974,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             ToolResultMessage(
                 message_id="tr-1",
                 tool_call_id="c-1",
-                name="read",
+                name="read_file",
                 content=(TextContent(text="A" * 1600),),
                 is_error=False,
             ),
@@ -974,7 +982,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                 message_id="a-c2",
                 content=(
                     ToolCallContent(
-                        tool_call_id="c-2", name="read", arguments={"path": "b.py"}
+                        tool_call_id="c-2", name="read_file", arguments={"path": "b.py"}
                     ),
                 ),
                 finish_reason="tool_calls",
@@ -982,7 +990,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             ToolResultMessage(
                 message_id="tr-2",
                 tool_call_id="c-2",
-                name="read",
+                name="read_file",
                 content=(TextContent(text="B" * 1600),),
                 is_error=False,
             ),
@@ -1037,7 +1045,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
 
         tool = Tool(
             definition=ToolDefinition(
-                name="read",
+                name="read_file",
                 description="读日志",
                 parameters={
                     "type": "object",
@@ -1064,7 +1072,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
                     yield ProviderToolCallEvent(
                         tool_call=ToolCallContent(
                             tool_call_id="c-round1",
-                            name="read",
+                            name="read_file",
                             arguments={"path": "big.log"},
                         )
                     )
@@ -1326,7 +1334,7 @@ class OverflowCapAndNoProgressTest(unittest.IsolatedAsyncioTestCase):
             ToolResultMessage(
                 message_id="t1",
                 tool_call_id="c1",
-                name="read",
+                name="read_file",
                 content=(
                     TextContent(
                         text=(

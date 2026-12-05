@@ -8,9 +8,15 @@ from dataclasses import dataclass
 from time import perf_counter
 from uuid import uuid4
 
-from virtualmate.adapters.provider import InlineUserNotice, Model, ToolDefinition
+from virtualmate.adapters.provider import (
+    InlineUserNotice,
+    Model,
+    ModelInput,
+    ToolDefinition,
+)
 from virtualmate.messages import (
     AssistantMessage,
+    ImageAttachment,
     Message,
     TextContent,
     ToolCallContent,
@@ -46,6 +52,7 @@ from .permission import (
     default_permission_policy,
     extract_user_urls,
     filter_permitted_tools,
+    should_expose_tool_search,
 )
 from .tool import (
     INTERRUPTED,
@@ -54,6 +61,7 @@ from .tool import (
     run_subagent_trace_scope,
     with_intent_schema,
 )
+from .tools.tool_search import TOOL_SEARCH_TOOL, tool_search_tool
 from .trace import (
     CompactionRecorded,
     ContextBudget,
@@ -154,8 +162,25 @@ def _assemble_context_inputs(
     recalled_tuple = tuple(recalled_memories)
     recalled_section = format_recalled_memories_section(recalled_tuple)
     permitted_tools = filter_permitted_tools(tools, policy)
+    if should_expose_tool_search(permitted_tools):
+        if (
+            not any(
+                tool.definition.name == TOOL_SEARCH_TOOL for tool in permitted_tools
+            )
+            and "core" in policy.enabled_domains
+        ):
+            permitted_tools = filter_permitted_tools(
+                (*permitted_tools, tool_search_tool()), policy
+            )
+        visible_tools = tuple(
+            tool for tool in permitted_tools if tool.metadata.always_on
+        )
+    else:
+        visible_tools = tuple(
+            tool for tool in permitted_tools if tool.definition.name != TOOL_SEARCH_TOOL
+        )
     permitted_definitions = tuple(
-        with_intent_schema(tool.definition) for tool in permitted_tools
+        with_intent_schema(tool.definition) for tool in visible_tools
     )
     instructions = build_instructions(
         role,
@@ -163,7 +188,7 @@ def _assemble_context_inputs(
         overflow_memories=effective_overflow,
         has_tools=bool(permitted_definitions),
         tool_names=tuple(definition.name for definition in permitted_definitions),
-        tool_metadata=tuple(tool.metadata for tool in permitted_tools),
+        tool_metadata=tuple(tool.metadata for tool in visible_tools),
     )
     recalled_units = text_token_units(recalled_section) if recalled_section else 0
     inline_notice_units = sum(
@@ -336,6 +361,9 @@ async def run_turn(
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
     inline_notices: Sequence[InlineUserNotice] = (),
+    ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]] = (),
+    prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
+    | None = None,
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -348,6 +376,8 @@ async def run_turn(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    initial_local_tainted: bool = False,
+    initial_search_result_urls: frozenset[str] = frozenset(),
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     compaction_policy: CompactionPolicy = CompactionPolicy(),
@@ -477,6 +507,7 @@ async def run_turn(
         model_history(messages),
         recalled_memories=current_inputs.recalled_section,
         inline_notices=inline_notices,
+        ephemeral_user_images=ephemeral_user_images,
     )
     context = initial.context
     pruned = initial.pruning
@@ -541,6 +572,9 @@ async def run_turn(
             policy=resolved_policy,
             approval_gate=approval_gate,
             initial_tainted=initial_tainted,
+            initial_local_tainted=initial_local_tainted,
+            initial_search_result_urls=initial_search_result_urls,
+            prepare_context=prepare_context,
         )
     ) as events:
         async for event in events:
@@ -556,6 +590,9 @@ async def run_observed_turn(
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
     inline_notices: Sequence[InlineUserNotice] = (),
+    ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]] = (),
+    prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
+    | None = None,
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -568,6 +605,8 @@ async def run_observed_turn(
     policy: RunPermissionPolicy | None = None,
     approval_gate: ApprovalGate | None = None,
     initial_tainted: bool = False,
+    initial_local_tainted: bool = False,
+    initial_search_result_urls: frozenset[str] = frozenset(),
     already_pruned_ids: frozenset[str] = frozenset(),
     pruning_policy: ToolResultPruningPolicy = ToolResultPruningPolicy(),
     compaction_policy: CompactionPolicy = CompactionPolicy(),
@@ -601,6 +640,8 @@ async def run_observed_turn(
                 overflow_memories=overflow_memories,
                 recalled_memories=recalled_memories,
                 inline_notices=inline_notices,
+                ephemeral_user_images=ephemeral_user_images,
+                prepare_context=prepare_context,
                 active_memory_total=active_memory_total,
                 expired_note_count=expired_note_count,
                 memory_store=memory_store,
@@ -613,6 +654,8 @@ async def run_observed_turn(
                 policy=policy,
                 approval_gate=approval_gate,
                 initial_tainted=initial_tainted,
+                initial_local_tainted=initial_local_tainted,
+                initial_search_result_urls=initial_search_result_urls,
                 already_pruned_ids=already_pruned_ids,
                 pruning_policy=pruning_policy,
                 compaction_policy=compaction_policy,

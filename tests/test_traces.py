@@ -1385,7 +1385,7 @@ class TracesStoreTest(unittest.TestCase):
                 ToolExecutionStartEvent(
                     run_id=run_id,
                     tool_call_id=tc_id,
-                    tool_name="read",
+                    tool_name="read_file",
                     args={"path": secret_arg},
                 )
             )
@@ -1393,7 +1393,7 @@ class TracesStoreTest(unittest.TestCase):
                 ToolExecutionEndEvent(
                     run_id=run_id,
                     tool_call_id=tc_id,
-                    tool_name="read",
+                    tool_name="read_file",
                     result=AgentToolResult(
                         content=(TextContent(text=secret_out),),
                         details=details,
@@ -1481,14 +1481,14 @@ class TracesStoreTest(unittest.TestCase):
                         parent_span_id="child-root",
                         sequence=2,
                         operation="subagent_execute_tool",
-                        name="subagent_execute_tool:read",
+                        name="subagent_execute_tool:read_file",
                         status="error",
                         error_type="tool_error",
                         round_number=1,
                         started_at=future_start,
                         ended_at=future_end,
                         elapsed_ms=25.0,
-                        tool_name="read",
+                        tool_name="read_file",
                         tool_call_id="sub-call-1",
                         tool_is_error=True,
                         payload=ExecuteToolPayload(tool_result_summary="LEAK"),

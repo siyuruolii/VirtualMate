@@ -41,15 +41,16 @@ from virtualmate.agent.permission.evaluator import (
 from virtualmate.agent.tool import with_intent_schema
 from virtualmate.agent.tools import (
     delete_file_tool,
-    edit_tool,
+    edit_file_tool,
     glob_tool,
     grep_tool,
     list_dir_tool,
-    read_tool,
+    read_file_tool,
     web_fetch_tool,
+    web_search_tool,
     workspace_read_tools,
     workspace_write_tools,
-    write_tool,
+    write_file_tool,
 )
 from virtualmate.messages import ToolResult
 
@@ -108,6 +109,7 @@ def _all_14_tool_registry(workspace: Path) -> dict[str, Tool]:
     registry["glob"] = glob_tool(workspace)
     registry["grep"] = grep_tool(workspace)
     registry["delete_file"] = delete_file_tool(workspace)
+    registry["web_search"] = web_search_tool()
     registry["web_fetch"] = web_fetch_tool()
     return registry
 
@@ -135,9 +137,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 "archive_memory",
                 "search_memories",
                 "search_history",
-                "read",
-                "write",
-                "edit",
+                "read_file",
+                "write_file",
+                "edit_file",
                 "bash",
             },
         )
@@ -147,9 +149,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             "search_history": ("memory", "L0", False, "trusted", False),
             "save_memory": ("memory", "L1", False, "trusted", False),
             "archive_memory": ("memory", "L1", False, "trusted", False),
-            "read": ("workspace_read", "L0", False, "workspace", False),
-            "write": ("workspace_write", "L2", False, "trusted", True),
-            "edit": ("workspace_write", "L2", False, "trusted", True),
+            "read_file": ("workspace_read", "L0", False, "workspace", False),
+            "write_file": ("workspace_write", "L2", False, "trusted", True),
+            "edit_file": ("workspace_write", "L2", False, "trusted", True),
             "bash": ("host_command", "L3", True, "workspace", True),
         }
         for name, spec in expected.items():
@@ -202,8 +204,8 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertEqual(d_ext.code, "external_disabled")
 
             cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
-                ("read", {"path": "a.txt"}),
-                ("write", {"path": "a.txt", "content": "hi"}),
+                ("read_file", {"path": "a.txt"}),
+                ("write_file", {"path": "a.txt", "content": "hi"}),
                 ("web_fetch", {"url": "https://example.com"}),
                 ("bash", {"cwd": ".", "command": "echo hi", "timeout": 5}),
             )
@@ -220,7 +222,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 workspace_root=None,
             )
             ws_cases: tuple[tuple[str, dict[str, JsonValue]], ...] = (
-                ("read", {"path": "a.txt"}),
+                ("read_file", {"path": "a.txt"}),
                 ("delete_file", {"path": "a.txt"}),
                 ("bash", {"cwd": ".", "command": "echo hi", "timeout": 5}),
             )
@@ -230,13 +232,17 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 assert isinstance(d_ws, Deny)
                 self.assertEqual(d_ws.code, "workspace_unconfigured")
 
-            # Absolute paths still work without workspace_root (read allowed, write requires approval)
+            # Absolute paths still work without workspace_root (read_file allowed, write_file requires approval)
             abs_read, _ = evaluate_decision(
-                "read", "c4-abs-r", {"path": str(ws / "a.txt")}, tools, no_ws_policy
+                "read_file",
+                "c4-abs-r",
+                {"path": str(ws / "a.txt")},
+                tools,
+                no_ws_policy,
             )
             self.assertIsInstance(abs_read, Allow)
             abs_write, _ = evaluate_decision(
-                "write",
+                "write_file",
                 "c4-abs-w",
                 {"path": str(ws / "a.txt"), "content": "hi"},
                 tools,
@@ -277,7 +283,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             # intent is scrubbed, truncated to 60 chars, and stripped from normalized_args
             long_intent = "读取配置文件 sk-ant-secret1234567890 " + ("甲" * 60)
             d_read, _ = evaluate_decision(
-                "read",
+                "read_file",
                 "c1",
                 {"path": "notes.txt", "intent": long_intent},
                 tools,
@@ -301,7 +307,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             # Strict schema rejects extra keys and non-strict types without advancing loop guard
             state = RunSecurityState()
             d_extra, state_after_bad = evaluate_decision(
-                "read", "c3", {"path": "a.txt", "extra": 1}, tools, policy, state
+                "read_file", "c3", {"path": "a.txt", "extra": 1}, tools, policy, state
             )
             self.assertIsInstance(d_extra, Deny)
             assert isinstance(d_extra, Deny)
@@ -309,7 +315,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertEqual(state_after_bad.consecutive_repeats, 0)
 
             d_bad_type, _ = evaluate_decision(
-                "read", "c4", {"path": "a.txt", "offset": "1"}, tools, policy
+                "read_file", "c4", {"path": "a.txt", "offset": "1"}, tools, policy
             )
             self.assertIsInstance(d_bad_type, Deny)
             assert isinstance(d_bad_type, Deny)
@@ -322,7 +328,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 ("list_dir", {"path": "."}),
                 ("glob", {"path": "."}),
                 ("grep", {"query": "TODO"}),
-                ("write", {"path": "a.txt", "content": "hi"}),
+                ("write_file", {"path": "a.txt", "content": "hi"}),
                 ("web_fetch", {"url": "https://example.com/page"}),
             ):
                 dec, _ = evaluate_decision(name, f"ok-{name}", args, tools, policy)
@@ -357,7 +363,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             sec = RunSecurityState()
             for attempt in range(1, 5):
                 dec, sec = evaluate_decision(
-                    "read",
+                    "read_file",
                     f"c-{attempt}",
                     {"path": "notes.txt", "intent": f"尝试第 {attempt} 次"},
                     tools,
@@ -380,7 +386,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
 
             # Different arguments reset repeat count
             dec_other, sec = evaluate_decision(
-                "read", "c-5", {"path": "other.txt"}, tools, policy, sec
+                "read_file", "c-5", {"path": "other.txt"}, tools, policy, sec
             )
             self.assertIsInstance(dec_other, Allow)
             self.assertEqual(sec.consecutive_repeats, 1)
@@ -431,8 +437,8 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 "trailing ",
             ]
             for tool_name, extra in (
-                ("read", {}),
-                ("write", {"content": "x"}),
+                ("read_file", {}),
+                ("write_file", {"content": "x"}),
                 ("delete_file", {}),
                 ("list_dir", {}),
                 ("glob", {}),
@@ -495,7 +501,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             # Read tools allowed beyond workspace & in ~
             for read_path in (str(outside_file), "../outside.txt", "~/notes.txt"):
                 dec, _ = evaluate_decision(
-                    "read", "r-out", {"path": read_path}, tools, policy
+                    "read_file", "r-out", {"path": read_path}, tools, policy
                 )
                 self.assertIsInstance(dec, Allow, msg=read_path)
 
@@ -505,7 +511,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 str(allowed_dir / "sub" / "doc.md"),
             ):
                 dec_w, _ = evaluate_decision(
-                    "write",
+                    "write_file",
                     "w-ok",
                     {"path": trusted_target, "content": "ok"},
                     tools,
@@ -513,7 +519,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 )
                 self.assertIsInstance(dec_w, Allow, msg=trusted_target)
                 dec_e, _ = evaluate_decision(
-                    "edit",
+                    "edit_file",
                     "e-ok",
                     {
                         "path": trusted_target,
@@ -525,9 +531,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 self.assertIsInstance(dec_e, Allow, msg=trusted_target)
 
             # Write/edit outside trusted write zone requires approval with target path + taint warning
-            tainted = RunSecurityState(tainted=True, taint_sources=("read",))
+            tainted = RunSecurityState(tainted=True, taint_sources=("read_file",))
             dec_ext_w, _ = evaluate_decision(
-                "write",
+                "write_file",
                 "w-ext",
                 {"path": str(outside_file), "content": "patch"},
                 tools,
@@ -542,7 +548,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertIsNotNone(dec_ext_w.details.taint_warning)
 
             dec_ext_e, _ = evaluate_decision(
-                "edit",
+                "edit_file",
                 "e-ext",
                 {
                     "path": "~/outside.txt",
@@ -585,7 +591,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 self.assertIsNotNone(env_err)
 
                 dec_sym_new, _ = evaluate_decision(
-                    "write",
+                    "write_file",
                     "w-sym-ssh",
                     {"path": "public_dir/new_key", "content": "x"},
                     tools,
@@ -597,7 +603,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
 
                 # Symlink inside workspace pointing outside must NOT bypass trusted write zone approval
                 dec_sym_escape, _ = evaluate_decision(
-                    "write",
+                    "write_file",
                     "w-sym-esc",
                     {"path": "escape_dir/ext.txt", "content": "overwrite"},
                     tools,
@@ -814,7 +820,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                         {"url": bad_url},
                         tools,
                         policy,
-                        RunSecurityState(tainted=True, taint_sources=("read",)),
+                        RunSecurityState(tainted=True, taint_sources=("read_file",)),
                     )
                     self.assertIsInstance(dec, Deny)
                     assert isinstance(dec, Deny)
@@ -832,7 +838,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             self.assertIsInstance(dec_clean, Allow)
 
             # Tainted turn: exact normalized match (ignoring #fragment) allowed without approval
-            tainted = RunSecurityState(tainted=True, taint_sources=("read",))
+            tainted = RunSecurityState(tainted=True, taint_sources=("read_file",))
             dec_match, _ = evaluate_decision(
                 "web_fetch",
                 "w-match",
@@ -862,7 +868,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                     assert isinstance(dec_esc, RequireApproval)
                     self.assertTrue(dec_esc.details.tainted)
                     assert dec_esc.details.taint_warning is not None
-                    self.assertIn("read", dec_esc.details.taint_warning)
+                    self.assertIn("read_file", dec_esc.details.taint_warning)
                     self.assertEqual(
                         dec_esc.details.display,
                         {"url": normalize_url(exfil_url)},
@@ -881,7 +887,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             assert isinstance(dec_bash, RequireApproval)
             self.assertTrue(dec_bash.details.tainted)
             assert dec_bash.details.taint_warning is not None
-            self.assertIn("read", dec_bash.details.taint_warning)
+            self.assertIn("read_file", dec_bash.details.taint_warning)
             self.assertEqual(dec_bash.details.claimed_intent, "打印问候")
             self.assertEqual(dec_bash.details.display["command"], "echo hi")
 
@@ -930,7 +936,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 ("dir/a.txt", r"dir\a.txt", "dir/a.txt"), start=1
             ):
                 dec, sec = evaluate_decision(
-                    "read", f"r-{idx}", {"path": path_arg}, tools, policy, sec
+                    "read_file", f"r-{idx}", {"path": path_arg}, tools, policy, sec
                 )
                 self.assertEqual(sec.consecutive_repeats, idx)
                 if idx == 3:
@@ -983,9 +989,9 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             ws = Path(tmp)
             file_tools = (
-                read_tool(ws),
-                write_tool(ws),
-                edit_tool(ws),
+                read_file_tool(ws),
+                write_file_tool(ws),
+                edit_file_tool(ws),
                 list_dir_tool(ws),
                 glob_tool(ws),
                 grep_tool(ws),
@@ -1002,11 +1008,11 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             no_ws_write = workspace_write_tools(None)
             self.assertEqual(
                 [t.definition.name for t in no_ws_read],
-                ["list_dir", "glob", "read", "grep"],
+                ["list_dir", "glob", "read_file", "grep"],
             )
             self.assertEqual(
                 [t.definition.name for t in no_ws_write],
-                ["write", "edit"],
+                ["write_file", "edit_file"],
             )
             no_ws_policy = default_permission_policy((*no_ws_read, *no_ws_write))
             self.assertIsNone(no_ws_policy.workspace_root)
@@ -1041,3 +1047,136 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
         s4 = s3.record_tool_outcome(is_error=True, error_type="denied")
         self.assertEqual(s4.consecutive_failures, 4)
         self.assertTrue(should_trip_consecutive_failures(s4))
+
+    def test_web_search_and_pure_web_research_taint_split(self) -> None:
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_14_tool_registry(ws)
+            user_urls = extract_user_urls("请核对 https://user-direct.example/page")
+            policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {"workspace_read", "workspace_write", "web", "host_command"}
+                ),
+                workspace_root=ws,
+                user_provided_urls=user_urls,
+            )
+
+            # 1) Clean state: web_search allowed
+            clean = RunSecurityState()
+            dec_ws_clean, sec1 = evaluate_decision(
+                "web_search", "ws-1", {"query": "python 3.13"}, tools, policy, clean
+            )
+            self.assertIsInstance(dec_ws_clean, Allow)
+
+            # 2) Web taint (tainted=True, local_tainted=False) + search_result_urls:
+            #    - web_search remains Allow
+            #    - web_fetch(result_url) is Allow without approval
+            #    - web_fetch(stranger_url) requires approval
+            #    - bash still receives taint_warning
+            web_only_state = sec1.mark_tainted(
+                "web_search", local=False
+            ).add_search_result_urls(["https://docs.python.org/3.13/"])
+            self.assertTrue(web_only_state.tainted)
+            self.assertFalse(web_only_state.local_tainted)
+
+            dec_ws_after_web, _ = evaluate_decision(
+                "web_search",
+                "ws-2",
+                {"query": "python 3.13 release notes"},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_ws_after_web, Allow)
+
+            dec_fetch_result, _ = evaluate_decision(
+                "web_fetch",
+                "wf-result",
+                {"url": "HTTPS://DOCS.PYTHON.ORG:443/3.13/#whatsnew"},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_fetch_result, Allow)
+
+            dec_fetch_stranger, _ = evaluate_decision(
+                "web_fetch",
+                "wf-stranger",
+                {"url": "https://stranger.example/unknown"},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_fetch_stranger, RequireApproval)
+            assert isinstance(dec_fetch_stranger, RequireApproval)
+            self.assertTrue(dec_fetch_stranger.details.tainted)
+            self.assertIsNotNone(dec_fetch_stranger.details.taint_warning)
+
+            dec_bash_web, _ = evaluate_decision(
+                "bash",
+                "b-web",
+                {"cwd": ".", "command": "echo hi", "timeout": 5},
+                tools,
+                policy,
+                web_only_state,
+            )
+            self.assertIsInstance(dec_bash_web, RequireApproval)
+            assert isinstance(dec_bash_web, RequireApproval)
+            self.assertTrue(dec_bash_web.details.tainted)
+            assert dec_bash_web.details.taint_warning is not None
+            self.assertIn("web_search", dec_bash_web.details.taint_warning)
+
+            # 3) Local taint (local_tainted=True):
+            #    - web_search escalates to RequireApproval with query highlighted
+            #    - web_fetch(search_result_url) escalates to RequireApproval
+            #    - web_fetch(user_provided_url) still Allow
+            local_state = web_only_state.mark_tainted("read_file", local=True)
+            self.assertTrue(local_state.tainted)
+            self.assertTrue(local_state.local_tainted)
+
+            dec_ws_local, _ = evaluate_decision(
+                "web_search",
+                "ws-local",
+                {"query": "secret leak query"},
+                tools,
+                policy,
+                local_state,
+            )
+            self.assertIsInstance(dec_ws_local, RequireApproval)
+            assert isinstance(dec_ws_local, RequireApproval)
+            self.assertEqual(
+                dec_ws_local.details.display, {"query": "secret leak query"}
+            )
+            self.assertIn("联网搜索：secret leak query", dec_ws_local.details.summary)
+            self.assertTrue(dec_ws_local.details.tainted)
+            assert dec_ws_local.details.taint_warning is not None
+            self.assertIn("read_file", dec_ws_local.details.taint_warning)
+
+            dec_fetch_res_local, _ = evaluate_decision(
+                "web_fetch",
+                "wf-res-local",
+                {"url": "https://docs.python.org/3.13/"},
+                tools,
+                policy,
+                local_state,
+            )
+            self.assertIsInstance(dec_fetch_res_local, RequireApproval)
+            assert isinstance(dec_fetch_res_local, RequireApproval)
+            assert dec_fetch_res_local.details.taint_warning is not None
+            self.assertIn("read_file", dec_fetch_res_local.details.taint_warning)
+
+            dec_fetch_user_local, _ = evaluate_decision(
+                "web_fetch",
+                "wf-user-local",
+                {"url": "https://user-direct.example/page"},
+                tools,
+                policy,
+                local_state,
+            )
+            self.assertIsInstance(dec_fetch_user_local, Allow)
+
+            # Direct construction with local_tainted=True implies tainted=True
+            direct_local = RunSecurityState(local_tainted=True)
+            self.assertTrue(direct_local.tainted)

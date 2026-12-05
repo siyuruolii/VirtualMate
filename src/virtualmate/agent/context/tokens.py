@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 
-from virtualmate.messages import Message, TextContent, ToolCallContent
+from virtualmate.messages import (
+    ImageAttachment,
+    ImageContent,
+    Message,
+    TextContent,
+    ToolCallContent,
+    user_image_placeholder,
+)
 
 DEFAULT_MODEL_CONTEXT_WINDOW = 64_000
 
@@ -45,12 +53,47 @@ def estimate_text_tokens(text: str) -> int:
     return tokens_from_units(text_token_units(text))
 
 
+def estimate_image_tokens(width: int, height: int) -> int:
+    """按高分辨率视觉切片规则（85 + 512px 网格数 * 170）确定性估算单张图片 token 数。"""
+    if width <= 0 or height <= 0:
+        return 0
+    scaled_w, scaled_h = width, height
+    max_dim = max(scaled_w, scaled_h)
+    if max_dim > 2048:
+        scale = 2048 / max_dim
+        scaled_w = max(1, int(scaled_w * scale))
+        scaled_h = max(1, int(scaled_h * scale))
+    min_dim = min(scaled_w, scaled_h)
+    if min_dim > 768:
+        scale = 768 / min_dim
+        scaled_w = max(1, int(scaled_w * scale))
+        scaled_h = max(1, int(scaled_h * scale))
+    tiles_x = math.ceil(scaled_w / 512)
+    tiles_y = math.ceil(scaled_h / 512)
+    return 85 + (tiles_x * tiles_y) * 170
+
+
+def estimate_ephemeral_images_tokens(
+    ephemeral_tool_images: Sequence[tuple[str, Sequence[ImageAttachment]]] = (),
+    ephemeral_user_images: Sequence[tuple[str, Sequence[ImageAttachment]]] = (),
+) -> int:
+    """汇总当前请求中所有瞬态工具图片与用户图片的估算视觉输入 token 总数。"""
+    return sum(
+        estimate_image_tokens(image.width, image.height)
+        for group in (ephemeral_tool_images, ephemeral_user_images)
+        for _, images in group
+        for image in images
+    )
+
+
 def estimate_message_chars(message: Message) -> int:
     """确定性估算单条消息送入模型时的字符数，不依赖特定分词器。"""
     total = 0
     for block in message.content:
         if isinstance(block, TextContent):
             total += len(block.text)
+        elif isinstance(block, ImageContent):
+            total += len(user_image_placeholder(block))
         elif isinstance(block, ToolCallContent):
             total += len(block.name) + len(
                 json.dumps(block.arguments, ensure_ascii=False)
@@ -64,6 +107,8 @@ def estimate_message_token_units(message: Message) -> int:
     for block in message.content:
         if isinstance(block, TextContent):
             total += text_token_units(block.text)
+        elif isinstance(block, ImageContent):
+            total += text_token_units(user_image_placeholder(block))
         elif isinstance(block, ToolCallContent):
             total += text_token_units(block.name) + text_token_units(
                 json.dumps(block.arguments, ensure_ascii=False)

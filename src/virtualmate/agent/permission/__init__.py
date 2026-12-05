@@ -32,6 +32,9 @@ from .evaluator import (
 from .evaluator import (
     filter_permitted_tools as filter_permitted_tools,
 )
+from .evaluator import (
+    should_expose_tool_search as should_expose_tool_search,
+)
 from .models import (
     Allow as Allow,
 )
@@ -99,7 +102,7 @@ from .shell_guard import (
     check_shell_command as check_shell_command,
 )
 
-FILE_TOOL_NAMES = frozenset(("read", "write", "edit"))
+FILE_TOOL_NAMES = frozenset(("read_file", "write_file", "edit_file"))
 MEMORY_TOOL_NAMES = frozenset(
     (
         SAVE_MEMORY_TOOL,

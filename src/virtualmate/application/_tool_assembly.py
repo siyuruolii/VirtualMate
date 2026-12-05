@@ -7,8 +7,10 @@ from datetime import datetime
 from pathlib import Path
 
 from virtualmate.agent import (
+    TOOL_SEARCH_TOOL,
     CapabilityDomain,
     HistoryReader,
+    ImageDescriber,
     MemoryStore,
     Model,
     RunPermissionPolicy,
@@ -16,12 +18,15 @@ from virtualmate.agent import (
     Tool,
     TraceCaptureConfig,
     bash_tool,
+    check_url_ssrf_precheck,
     create_explore_tool,
     extract_user_urls,
     filter_permitted_tools,
     local_time_tool,
     memory_tools,
     should_expose_explore,
+    should_expose_tool_search,
+    tool_search_tool,
     web_tools,
     workspace_read_tools,
     workspace_write_tools,
@@ -35,11 +40,13 @@ from ._memory_adapters import _latest_user_text, _merge_turn_tools
 
 @dataclass(frozen=True)
 class _AssembledTurnPolicy:
-    """封装单次运行冻结的规范序工具列表、权限策略与初始污点标记。"""
+    """封装单次运行冻结的规范序工具列表、权限策略与初始污点/搜索白名单状态。"""
 
     tools: tuple[Tool, ...]
     policy: RunPermissionPolicy
     initial_tainted: bool
+    initial_local_tainted: bool = False
+    initial_search_result_urls: frozenset[str] = frozenset()
 
 
 def _resolve_existing_directory(path: Path) -> Path | None:
@@ -128,17 +135,40 @@ def compute_effective_domains(
     return frozenset(effective)
 
 
-def has_untrusted_history_since_last_user(history: Sequence[Message]) -> bool:
-    """检查最新用户消息之后是否已有带 untrusted=True 的已落盘工具结果，用于续跑继承污点。"""
+def analyze_history_security_since_last_user(
+    history: Sequence[Message],
+) -> tuple[bool, bool, frozenset[str]]:
+    """分析最新用户消息之后的已落盘工具结果，返回 (tainted, local_tainted, search_result_urls)。"""
+    initial_tainted = False
+    initial_local_tainted = False
+    search_urls: set[str] = set()
     for message in reversed(history):
         if isinstance(message, UserMessage):
-            return False
-        if (
-            isinstance(message, ToolResultMessage)
-            and message.metadata.get("untrusted") is True
-        ):
-            return True
-    return False
+            break
+        if not isinstance(message, ToolResultMessage):
+            continue
+        trust = message.metadata.get("content_trust")
+        untrusted_flag = message.metadata.get("untrusted") is True
+        explicit_local = message.metadata.get("local_tainted") is True
+        if untrusted_flag or explicit_local or trust in ("workspace", "external"):
+            initial_tainted = True
+            if explicit_local or trust == "workspace" or trust is None:
+                initial_local_tainted = True
+        if not message.is_error and message.name in ("web_search", "explore"):
+            raw_urls = message.metadata.get("result_urls")
+            if isinstance(raw_urls, list):
+                for raw_url in raw_urls:
+                    if isinstance(raw_url, str):
+                        normalized_url, ssrf_error = check_url_ssrf_precheck(raw_url)
+                        if ssrf_error is None and normalized_url is not None:
+                            search_urls.add(normalized_url)
+    return initial_tainted, initial_local_tainted, frozenset(search_urls)
+
+
+def has_untrusted_history_since_last_user(history: Sequence[Message]) -> bool:
+    """检查最新用户消息之后是否已有带不可信输出的已落盘工具结果，用于续跑继承污点。"""
+    tainted, _, _ = analyze_history_security_since_last_user(history)
+    return tainted
 
 
 def extract_latest_user_urls(
@@ -171,6 +201,8 @@ def assemble_turn_tools(
     on_subagent: Callable[[SubagentRecorded], None] | None = None,
     trace_capture: TraceCaptureConfig | None = None,
     wall_clock: Callable[[], datetime] | None = None,
+    vision_enabled: bool = False,
+    image_describer: ImageDescriber | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(
@@ -196,7 +228,13 @@ def assemble_turn_tools(
     if "memory" in enabled_domains:
         assembled.extend(memory_tools(memory_store, history_reader))
     if "workspace_read" in enabled_domains:
-        assembled.extend(workspace_read_tools(workspace_root))
+        assembled.extend(
+            workspace_read_tools(
+                workspace_root,
+                vision_enabled=vision_enabled,
+                image_describer=image_describer,
+            )
+        )
     if "workspace_write" in enabled_domains:
         assembled.extend(workspace_write_tools(workspace_root))
     if "web" in enabled_domains:
@@ -219,8 +257,26 @@ def assemble_turn_tools(
             ),
         )
     permitted_tools = filter_permitted_tools(merged, policy)
+    if should_expose_tool_search(permitted_tools):
+        if (
+            not any(
+                tool.definition.name == TOOL_SEARCH_TOOL for tool in permitted_tools
+            )
+            and "core" in policy.enabled_domains
+        ):
+            merged = _merge_turn_tools(merged, (tool_search_tool(),))
+            permitted_tools = filter_permitted_tools(merged, policy)
+    elif any(tool.definition.name == TOOL_SEARCH_TOOL for tool in permitted_tools):
+        permitted_tools = tuple(
+            tool for tool in permitted_tools if tool.definition.name != TOOL_SEARCH_TOOL
+        )
+    initial_tainted, initial_local_tainted, initial_search_urls = (
+        analyze_history_security_since_last_user(history)
+    )
     return _AssembledTurnPolicy(
         tools=permitted_tools,
         policy=policy,
-        initial_tainted=has_untrusted_history_since_last_user(history),
+        initial_tainted=initial_tainted,
+        initial_local_tainted=initial_local_tainted,
+        initial_search_result_urls=initial_search_urls,
     )

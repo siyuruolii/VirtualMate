@@ -49,7 +49,7 @@ def _tool_turn(
     turn_id: str,
     *,
     user_text: str = "请处理任务",
-    tool_name: str = "read",
+    tool_name: str = "read_file",
     path: str | None = None,
     tool_text: str = "工具输出",
     is_error: bool = False,
@@ -330,7 +330,7 @@ class SelectCompactionSplitTest(unittest.TestCase):
                 content=(
                     ToolCallContent(
                         tool_call_id="call-cross",
-                        name="read",
+                        name="read_file",
                         arguments={"path": "a.py"},
                     ),
                 ),
@@ -340,7 +340,7 @@ class SelectCompactionSplitTest(unittest.TestCase):
             ToolResultMessage(
                 message_id="t-bad",
                 tool_call_id="call-cross",
-                name="read",
+                name="read_file",
                 content=(TextContent(text="结果" * 200),),
                 is_error=False,
             ),
@@ -370,16 +370,20 @@ class WorkspaceFileTracksAndFormattingTest(unittest.TestCase):
             modified_files=("src/old_mod.py",),
         )
         messages: tuple[Message, ...] = (
-            *_tool_turn("1", tool_name="read", path="src/a.py", is_error=False),
-            *_tool_turn("2", tool_name="read", path="src/err.py", is_error=True),
-            *_tool_turn("3", tool_name="write", path="src/old_read.py", is_error=False),
-            *_tool_turn("4", tool_name="edit", path="src/a.py", is_error=False),
-            *_tool_turn("5", tool_name="edit", path="src/fail_edit.py", is_error=True),
+            *_tool_turn("1", tool_name="read_file", path="src/a.py", is_error=False),
+            *_tool_turn("2", tool_name="read_file", path="src/err.py", is_error=True),
+            *_tool_turn(
+                "3", tool_name="write_file", path="src/old_read.py", is_error=False
+            ),
+            *_tool_turn("4", tool_name="edit_file", path="src/a.py", is_error=False),
+            *_tool_turn(
+                "5", tool_name="edit_file", path="src/fail_edit.py", is_error=True
+            ),
             *_tool_turn(
                 "6", tool_name="exec", path="src/ignored_exec.py", is_error=False
             ),
-            *_tool_turn("7", tool_name="read", path="   ", is_error=False),
-            *_tool_turn("8", tool_name="read", path="", is_error=False),
+            *_tool_turn("7", tool_name="read_file", path="   ", is_error=False),
+            *_tool_turn("8", tool_name="read_file", path="", is_error=False),
         )
         tracks = extract_workspace_file_tracks(messages, previous=previous)
         self.assertEqual(tracks.read_files, ("README.md",))
@@ -416,7 +420,7 @@ class WorkspaceFileTracksAndFormattingTest(unittest.TestCase):
         turn1 = _tool_turn(
             "1",
             user_text="帮我查日志",
-            tool_name="read",
+            tool_name="read_file",
             path="logs/app.log",
             tool_text="ERR_TIMEOUT " * 20,
             is_error=True,
@@ -435,9 +439,10 @@ class WorkspaceFileTracksAndFormattingTest(unittest.TestCase):
         self.assertIn("<new_messages>", transcript)
         self.assertIn("</new_messages>", transcript)
         self.assertIn("[用户] 帮我查日志", transcript)
-        self.assertIn("[调用工具 read(", transcript)
+        self.assertIn("[调用工具 read_file(", transcript)
         self.assertIn(
-            "[工具结果 | tool=read | status=error | path=logs/app.log]", transcript
+            "[工具结果 | tool=read_file | status=error | path=logs/app.log]",
+            transcript,
         )
         self.assertIn("[助手（已中断）] 半截话", transcript)
 
@@ -445,7 +450,7 @@ class WorkspaceFileTracksAndFormattingTest(unittest.TestCase):
         huge_turn = _tool_turn(
             "huge",
             user_text="请分析超大日志",
-            tool_name="read",
+            tool_name="read_file",
             path="logs/huge.log",
             tool_text="L" * 20_000,
             reply_text="分析完毕",

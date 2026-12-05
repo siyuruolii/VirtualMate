@@ -286,6 +286,7 @@ async def run_pre_compaction_flush(
             ),
         ),
         tools=(),
+        ephemeral_tool_images=(),
         max_retries_override=1,
     )
 

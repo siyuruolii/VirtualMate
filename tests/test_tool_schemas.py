@@ -50,11 +50,11 @@ from virtualmate.messages import ToolCallContent, ToolResult, message_text
 
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_CAMEL_CASE_ALLOWLIST = frozenset({("edit", "oldText"), ("edit", "newText")})
+_CAMEL_CASE_ALLOWLIST = frozenset({("edit_file", "oldText"), ("edit_file", "newText")})
 _FORBIDDEN_SCHEMA_KEYS = frozenset(
     {"title", "$defs", "$ref", "anyOf", "oneOf", "allOf"}
 )
-_BASELINE_SERIALIZED_CHARS = 10500
+_BASELINE_SERIALIZED_CHARS = 11200
 
 
 class _StubMemoryStore:
@@ -129,7 +129,7 @@ class _StubHistoryReader:
         raise NotImplementedError
 
 
-def _collect_all_14_tools(workspace: Path) -> tuple[Tool, ...]:
+def _collect_all_15_tools(workspace: Path) -> tuple[Tool, ...]:
     return (
         local_time_tool(),
         *memory_tools(_StubMemoryStore(), _StubHistoryReader()),
@@ -206,11 +206,11 @@ class _OpenNestedOuterModel(BaseModel):
 
 
 class ToolSchemaContractTests(unittest.TestCase):
-    def test_all_14_builtin_tools_use_ssot_and_clean_schema_subset(self) -> None:
+    def test_all_15_builtin_tools_use_ssot_and_clean_schema_subset(self) -> None:
         self.assertFalse(hasattr(evaluator_mod, "_BUILTIN_INPUT_SCHEMAS"))
         with TemporaryDirectory() as tmp:
-            tools = _collect_all_14_tools(Path(tmp))
-            self.assertEqual(len(tools), 14)
+            tools = _collect_all_15_tools(Path(tmp))
+            self.assertEqual(len(tools), 15)
 
             total_projected_chars = 0
             for tool in tools:
@@ -353,9 +353,9 @@ class ToolSchemaContractTests(unittest.TestCase):
         self,
     ) -> None:
         with TemporaryDirectory() as tmp:
-            tools = {t.definition.name: t for t in _collect_all_14_tools(Path(tmp))}
+            tools = {t.definition.name: t for t in _collect_all_15_tools(Path(tmp))}
             save_model = tools["save_memory"].input_model
-            edit_model = tools["edit"].input_model
+            edit_model = tools["edit_file"].input_model
             bash_model = tools["bash"].input_model
             assert save_model and edit_model and bash_model
 
@@ -445,7 +445,7 @@ class ToolSchemaContractTests(unittest.TestCase):
             self.assertLess(len(msg_key_scrub), 220)
 
             # Multi-key object containing unexpected _raw_arguments reports real field errors
-            read_model = tools["read"].input_model
+            read_model = tools["read_file"].input_model
             assert read_model is not None
             msg_multi_raw = format_validation_error(
                 _capture_validation_error(
@@ -464,7 +464,7 @@ class ToolSchemaContractTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             ws = Path(tmp)
             (ws / "note.txt").write_text("hello\n", encoding="utf-8")
-            tools = {t.definition.name: t for t in _collect_all_14_tools(ws)}
+            tools = {t.definition.name: t for t in _collect_all_15_tools(ws)}
             policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
                     {"core", "memory", "workspace_read", "workspace_write", "web"}
@@ -474,7 +474,7 @@ class ToolSchemaContractTests(unittest.TestCase):
 
             # Flattened optional nullable fields still accept explicit None at runtime
             allow_read, _ = evaluate_decision(
-                "read",
+                "read_file",
                 "c1",
                 {"path": "note.txt", "limit": None, "intent": None},
                 tools,
@@ -512,7 +512,7 @@ class ToolSchemaContractTests(unittest.TestCase):
             # Evaluator returns field-level invalid_args without leaking raw values
             secret_token = "sk-leak-check-12345"
             deny_decision, _ = evaluate_decision(
-                "read",
+                "read_file",
                 "c5",
                 {"path": "", "offset": 0, "extra": secret_token},
                 tools,
@@ -534,7 +534,7 @@ class ToolSchemaContractTests(unittest.TestCase):
                     async for step in execute_tool(
                         ToolCallContent(
                             tool_call_id="c6",
-                            name="edit",
+                            name="edit_file",
                             arguments={"path": "note.txt", "edits": []},
                         ),
                         tools,

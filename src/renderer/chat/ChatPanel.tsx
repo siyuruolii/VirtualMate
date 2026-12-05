@@ -3,18 +3,36 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
-import type {
-  ApprovalDecision,
-  ApprovalDetails,
-  Content,
-  ContextStats,
-  Role,
+import {
+  attachmentUrl,
+  type ApprovalDecision,
+  type ApprovalDetails,
+  type ChatImageUpload,
+  type Content,
+  type ContextStats,
+  type ImageContent,
+  type ImageMimeType,
+  type ModelSelectInput,
+  type ModelsState,
+  type Role,
 } from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
 import { ContextUsageBar } from "./ContextUsageBar";
+import {
+  ACCEPTED_IMAGE_MIME_TYPES,
+  MAX_PENDING_IMAGES,
+  planImageAdditions,
+  resolveVisionCapability,
+  type PendingImage,
+} from "./imageHelpers";
+import { ModelPicker } from "./ModelPicker";
 import type { ActiveRun, ChatState, RetryStatus } from "./state";
 import { formatMessageDividerTime, shouldShowTimeDivider } from "./timeFormat";
 import { computeChatUsageMetrics } from "./usage";
@@ -67,26 +85,110 @@ function formatRunStatus(
   return "正在回复…";
 }
 
+function readImageFile(
+  file: File,
+  mimeType: ImageMimeType,
+  label: string,
+): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error("读取图片文件失败，请重试。"));
+        return;
+      }
+      const commaIndex = reader.result.indexOf(",");
+      if (commaIndex === -1) {
+        reject(new Error("图片数据无效，请重试。"));
+        return;
+      }
+      const base64 = reader.result.slice(commaIndex + 1);
+      const previewUrl = reader.result.startsWith("data:image/")
+        ? reader.result
+        : `data:${mimeType};base64,${base64}`;
+      const id =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      resolve({
+        id,
+        label,
+        mimeType,
+        base64,
+        previewUrl,
+        sizeBytes: file.size,
+      });
+    };
+    reader.onerror = () => {
+      reject(new Error("读取图片文件失败，请重试。"));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function ContentBlocks({
   blocks,
   toolIntents,
+  onOpenImage,
 }: {
   blocks: Content[];
   toolIntents?: Record<string, string>;
+  onOpenImage?: (image: ImageContent) => void;
 }) {
-  return blocks.map((block, index) => {
+  const nodes: ReactNode[] = [];
+  let imageBatch: ImageContent[] = [];
+
+  function flushImages(keyPrefix: string) {
+    if (!imageBatch.length) return;
+    const batch = imageBatch;
+    imageBatch = [];
+    nodes.push(
+      <div
+        key={keyPrefix}
+        className={`message-image-grid ${batch.length === 1 ? "single" : ""}`}
+      >
+        {batch.map((img, idx) => (
+          <button
+            key={`${img.filename}-${idx}`}
+            type="button"
+            className="message-image-thumb-btn"
+            aria-label={`查看大图${img.label ? `：${img.label}` : ""}`}
+            onClick={() => onOpenImage?.(img)}
+          >
+            <img
+              data-testid="message-image-thumb"
+              src={attachmentUrl(img.filename)}
+              alt={img.label || "图片附件"}
+              loading="lazy"
+            />
+          </button>
+        ))}
+      </div>,
+    );
+  }
+
+  blocks.forEach((block, index) => {
+    if (block.type === "image") {
+      imageBatch.push(block);
+      return;
+    }
+    flushImages(`img-batch-${index}`);
     if (block.type === "text") {
-      return <p key={index}>{block.text}</p>;
+      nodes.push(<p key={index}>{block.text}</p>);
+      return;
     }
     const intent = toolIntents?.[block.tool_call_id];
-    return (
+    nodes.push(
       <details key={index}>
         <summary>{intent ?? `调用工具 ${block.name}`}</summary>
         {intent && <small className="tool-name-note">工具：{block.name}</small>}
         <p>{JSON.stringify(block.arguments)}</p>
-      </details>
+      </details>,
     );
   });
+  flushImages("img-batch-end");
+
+  return nodes;
 }
 
 function ApprovalCard({
@@ -203,17 +305,29 @@ export function ChatPanel({
   role,
   chat,
   contextStats,
+  modelsState,
+  modelUpdating = false,
+  pendingImages,
   busy,
+  onPendingImagesChange,
   onSend,
   onStop,
   onRecover,
   onResolveApproval,
+  onSelectModels,
+  onManageModels,
 }: {
   role: Role;
   chat: ChatState;
   contextStats?: ContextStats | null;
+  modelsState: ModelsState | null;
+  modelUpdating?: boolean;
+  pendingImages: PendingImage[];
   busy: boolean;
-  onSend: (text: string) => Promise<boolean>;
+  onPendingImagesChange: (
+    updater: (current: PendingImage[]) => PendingImage[],
+  ) => void;
+  onSend: (text: string, images: ChatImageUpload[]) => Promise<boolean>;
   onStop: (id: string) => void;
   onRecover: (action: "continue" | "retry") => void;
   onResolveApproval: (
@@ -222,13 +336,28 @@ export function ChatPanel({
     decision: ApprovalDecision,
     reason?: string | null,
   ) => Promise<void>;
+  onSelectModels: (input: ModelSelectInput) => Promise<void>;
+  onManageModels: () => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [imageError, setImageError] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<ImageContent | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const lightboxCloseRef = useRef<HTMLButtonElement>(null);
   const { entries, run, toolIntents } = chat;
   const recovery = chat.recovery;
   const blocked = busy || !!run;
   const pendingApproval = run?.pendingApproval;
+  const visionStatus = useMemo(
+    () => resolveVisionCapability(modelsState),
+    [modelsState],
+  );
+  const hasPendingImages = pendingImages.length > 0;
+  const visionMissing = hasPendingImages && !visionStatus.enabled;
+  const canSubmit =
+    !blocked && (Boolean(draft.trim()) || hasPendingImages) && !visionMissing;
 
   const usageMetrics = useMemo(
     () => computeChatUsageMetrics(entries, contextStats),
@@ -239,9 +368,130 @@ export function ChatPanel({
     end.current?.scrollIntoView({ block: "end" });
   }, [entries, run, pendingApproval]);
 
+  useEffect(() => {
+    if (!lightboxImage) return;
+    lightboxCloseRef.current?.focus();
+    function handleEscape(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setLightboxImage(null);
+      }
+    }
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [lightboxImage]);
+
+  async function addImageFiles(files: File[]) {
+    if (!files.length || blocked) return;
+    const plan = planImageAdditions(
+      pendingImages.length,
+      files.map((file) => ({
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      })),
+    );
+    setImageError(plan.error ?? "");
+    if (!plan.accepted.length) return;
+    try {
+      const loaded = await Promise.all(
+        plan.accepted.map((item) =>
+          readImageFile(files[item.index], item.mimeType, item.label),
+        ),
+      );
+      onPendingImagesChange((current) =>
+        [...current, ...loaded].slice(0, MAX_PENDING_IMAGES),
+      );
+    } catch (failure) {
+      setImageError(
+        failure instanceof Error
+          ? failure.message
+          : "读取图片文件失败，请重试。",
+      );
+    }
+  }
+
+  function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const selected = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = "";
+    if (selected.length > 0) {
+      void addImageFiles(selected);
+    }
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (blocked) return;
+    const files: File[] = [];
+    const items = event.clipboardData?.items;
+    if (items) {
+      for (const item of items) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+    } else if (event.clipboardData?.files?.length) {
+      for (const file of event.clipboardData.files) {
+        if (file.type.startsWith("image/")) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      void addImageFiles(files);
+    }
+  }
+
+  function hasDraggedFiles(dataTransfer: DataTransfer | null): boolean {
+    if (!dataTransfer) return false;
+    return Array.from(dataTransfer.types ?? []).includes("Files");
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    if (blocked || !hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragActive) {
+      setDragActive(true);
+    }
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>) {
+    const related = event.relatedTarget as Node | null;
+    if (!related || !event.currentTarget.contains(related)) {
+      setDragActive(false);
+    }
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    setDragActive(false);
+    if (blocked) return;
+    const dropped = Array.from(event.dataTransfer.files ?? []);
+    if (dropped.length > 0) {
+      void addImageFiles(dropped);
+    }
+  }
+
+  function removePendingImage(id: string) {
+    setImageError("");
+    onPendingImagesChange((current) =>
+      current.filter((item) => item.id !== id),
+    );
+  }
+
   async function submitDraft() {
-    if (!draft.trim() || blocked) return;
-    if (await onSend(draft)) setDraft("");
+    if (!canSubmit) return;
+    const uploads: ChatImageUpload[] = pendingImages.map((item) => ({
+      base64: item.base64,
+      label: item.label,
+    }));
+    if (await onSend(draft, uploads)) {
+      setDraft("");
+      setImageError("");
+      onPendingImagesChange(() => []);
+    }
   }
 
   async function send(event: FormEvent) {
@@ -264,7 +514,12 @@ export function ChatPanel({
   let prevVisibleIso: string | null = null;
 
   return (
-    <>
+    <div
+      className={`chat-pane ${dragActive && !blocked ? "drag-active" : ""}`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div className="messages" aria-live="polite" aria-busy={blocked}>
         {!entries.length && !run && (
           <div className="chat-empty">
@@ -315,6 +570,7 @@ export function ChatPanel({
                       <ContentBlocks
                         blocks={message.content}
                         toolIntents={toolIntents}
+                        onOpenImage={setLightboxImage}
                       />
                     </div>
                     <span className="user-avatar" aria-hidden="true">
@@ -376,6 +632,89 @@ export function ChatPanel({
         <div ref={end} />
       </div>
       <form className="composer" onSubmit={send}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={ACCEPTED_IMAGE_MIME_TYPES.join(",")}
+          multiple
+          className="sr-only"
+          data-testid="attach-image-input"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={handleFileInputChange}
+        />
+
+        {hasPendingImages && (
+          <div
+            className="pending-images-strip"
+            data-testid="pending-images-strip"
+          >
+            <div className="pending-images-list">
+              {pendingImages.map((img) => (
+                <div key={img.id} className="pending-image-item">
+                  <img
+                    src={img.previewUrl}
+                    alt={img.label || "待发送图片"}
+                    className="pending-image-thumb"
+                  />
+                  <button
+                    type="button"
+                    className="pending-image-remove"
+                    aria-label={
+                      img.label ? `移除图片 ${img.label}` : "移除图片"
+                    }
+                    data-testid={`remove-pending-image-${img.id}`}
+                    disabled={blocked}
+                    onClick={() => removePendingImage(img.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+            <span
+              className="pending-images-count"
+              data-testid="pending-images-count"
+            >
+              {pendingImages.length}/{MAX_PENDING_IMAGES}
+            </span>
+          </div>
+        )}
+
+        {imageError && (
+          <p
+            className="composer-inline-error"
+            role="alert"
+            data-testid="image-upload-error"
+          >
+            {imageError}
+          </p>
+        )}
+
+        {visionMissing && (
+          <div
+            className="composer-vision-warning"
+            role="status"
+            data-testid="vision-unsupported-banner"
+          >
+            <span>
+              当前模型未开启视觉能力，且未选择识图模型；
+              {visionStatus.hasVisionProfiles
+                ? "请在左下角模型选择器中选择「识图模型」，或前往模型设置开启。"
+                : "请前往「全局设置 → 模型」开启视觉支持，或移除图片后发送纯文本。"}
+            </span>
+            <button
+              type="button"
+              className="quiet"
+              data-testid="vision-open-settings-btn"
+              disabled={blocked}
+              onClick={onManageModels}
+            >
+              前往模型设置
+            </button>
+          </div>
+        )}
+
         <label className="sr-only" htmlFor="message">
           消息
         </label>
@@ -385,12 +724,33 @@ export function ChatPanel({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           rows={3}
           placeholder={`和${role.name}说点什么…（Enter 发送，Shift+Enter 换行）`}
           disabled={blocked}
         />
         <div className="composer-toolbar">
-          <ContextUsageBar metrics={usageMetrics} />
+          <div className="composer-tools">
+            <button
+              type="button"
+              className="attach-image-button"
+              data-testid="attach-image-btn"
+              aria-label="添加图片"
+              title="添加图片（最多 4 张，支持 PNG/JPEG/WebP/GIF）"
+              disabled={blocked || pendingImages.length >= MAX_PENDING_IMAGES}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              +
+            </button>
+            <ModelPicker
+              modelsState={modelsState}
+              disabled={blocked}
+              updating={modelUpdating}
+              onSelectModels={onSelectModels}
+              onManageModels={onManageModels}
+            />
+            <ContextUsageBar metrics={usageMetrics} />
+          </div>
           <div className="composer-actions">
             {run ? (
               <button
@@ -412,7 +772,7 @@ export function ChatPanel({
                     {recovery === "continue" ? "继续" : "重试"}
                   </button>
                 )}
-                <button disabled={blocked || !draft.trim()} type="submit">
+                <button disabled={!canSubmit} type="submit">
                   发送
                 </button>
               </>
@@ -420,6 +780,54 @@ export function ChatPanel({
           </div>
         </div>
       </form>
-    </>
+
+      {dragActive && !blocked && (
+        <div
+          className="chat-drop-overlay"
+          data-testid="chat-drop-overlay"
+          aria-hidden="true"
+        >
+          <div className="chat-drop-overlay-card">
+            松开即可添加图片（最多 {MAX_PENDING_IMAGES} 张）
+          </div>
+        </div>
+      )}
+
+      {lightboxImage && (
+        <div
+          className="image-lightbox-backdrop"
+          data-testid="image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.label || "图片预览"}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setLightboxImage(null);
+            }
+          }}
+        >
+          <div className="image-lightbox-panel">
+            <button
+              ref={lightboxCloseRef}
+              type="button"
+              className="image-lightbox-close"
+              data-testid="image-lightbox-close"
+              aria-label="关闭预览"
+              onClick={() => setLightboxImage(null)}
+            >
+              ×
+            </button>
+            <img
+              className="image-lightbox-img"
+              src={attachmentUrl(lightboxImage.filename)}
+              alt={lightboxImage.label || "图片预览"}
+            />
+            {lightboxImage.label && (
+              <p className="image-lightbox-caption">{lightboxImage.label}</p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

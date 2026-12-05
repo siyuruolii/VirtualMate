@@ -577,20 +577,27 @@ class EvalSession:
         host_command_enabled: bool | None = None,
     ) -> dict[str, Any]:
         """合并更新应用级全局能力配置并返回最新的 DesktopSettingsState 字典。"""
-        current = dict(self.get_settings()["settings"])
+        raw = self.get_settings()["settings"]
+        payload: dict[str, Any] = {
+            "allowed_directories": list(raw["allowed_directories"]),
+            "workspace_read_enabled": raw["workspace_read_enabled"],
+            "workspace_write_enabled": raw["workspace_write_enabled"],
+            "web_enabled": raw["web_enabled"],
+            "host_command_enabled": raw["host_command_enabled"],
+        }
         if allowed_directories is not _UNSET and isinstance(
             allowed_directories, Sequence
         ):
-            current["allowed_directories"] = list(allowed_directories)
+            payload["allowed_directories"] = list(allowed_directories)
         if workspace_read_enabled is not None:
-            current["workspace_read_enabled"] = workspace_read_enabled
+            payload["workspace_read_enabled"] = workspace_read_enabled
         if workspace_write_enabled is not None:
-            current["workspace_write_enabled"] = workspace_write_enabled
+            payload["workspace_write_enabled"] = workspace_write_enabled
         if web_enabled is not None:
-            current["web_enabled"] = web_enabled
+            payload["web_enabled"] = web_enabled
         if host_command_enabled is not None:
-            current["host_command_enabled"] = host_command_enabled
-        result: dict[str, Any] = self.call("settings.update", **current)
+            payload["host_command_enabled"] = host_command_enabled
+        result: dict[str, Any] = self.call("settings.update", **payload)
         return result
 
     def update_role(
