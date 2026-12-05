@@ -13,11 +13,15 @@ const { createModelSecretStore, dispatchModelCall } = require("./secrets.cjs");
 
 const root = path.resolve(__dirname, "../..");
 const MAX_AVATAR_BASE64_CHARS = 4_000_000;
+const MAX_CHAT_IMAGES = 4;
+const MAX_CHAT_IMAGE_BASE64_CHARS = 28_000_000;
 const AVATAR_FILENAME_RE = /^\/([0-9a-f]{32}\.(png|jpg|webp))$/;
-const AVATAR_MIME_TYPES = {
+const ATTACHMENT_FILENAME_RE = /^\/([0-9a-f]{32}\.(png|jpg|webp|gif))$/;
+const IMAGE_MIME_TYPES = {
   png: "image/png",
   jpg: "image/jpeg",
   webp: "image/webp",
+  gif: "image/gif",
 };
 const methods = new Set([
   "roles.list",
@@ -66,9 +70,18 @@ protocol.registerSchemesAsPrivileged([
       bypassCSP: false,
     },
   },
+  {
+    scheme: "virtualmate-attachment",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: false,
+      bypassCSP: false,
+    },
+  },
 ]);
 
-async function handleAvatarRequest(avatarsDir, request) {
+async function handleManagedImageRequest(rootDir, filenameRe, request) {
   if (request.method !== "GET") return new Response(null, { status: 405 });
   let url;
   try {
@@ -76,27 +89,26 @@ async function handleAvatarRequest(avatarsDir, request) {
   } catch {
     return new Response(null, { status: 400 });
   }
-  const match =
-    url.hostname === "file" ? AVATAR_FILENAME_RE.exec(url.pathname) : null;
+  const match = url.hostname === "file" ? filenameRe.exec(url.pathname) : null;
   if (!match) return new Response(null, { status: 400 });
 
   try {
-    const dirStat = await fs.promises.lstat(avatarsDir);
+    const dirStat = await fs.promises.lstat(rootDir);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
       return new Response(null, { status: 400 });
     }
-    const avatarsReal = await fs.promises.realpath(avatarsDir);
-    const candidate = path.join(avatarsReal, match[1]);
+    const dirReal = await fs.promises.realpath(rootDir);
+    const candidate = path.join(dirReal, match[1]);
     const stat = await fs.promises.lstat(candidate);
     if (!stat.isFile() || stat.isSymbolicLink()) {
       return new Response(null, { status: 400 });
     }
     const realCandidate = await fs.promises.realpath(candidate);
-    if (path.dirname(realCandidate) !== avatarsReal) {
+    if (path.dirname(realCandidate) !== dirReal) {
       return new Response(null, { status: 400 });
     }
     const buffer = await fs.promises.readFile(realCandidate);
-    const mime = AVATAR_MIME_TYPES[match[2]];
+    const mime = IMAGE_MIME_TYPES[match[2]];
     return new Response(buffer, {
       status: 200,
       headers: {
@@ -172,6 +184,7 @@ else {
   app.whenReady().then(async () => {
     const dataDir = process.env.VIRTUALMATE_DATA_DIR || app.getPath("userData");
     const avatarsDir = path.join(dataDir, "avatars");
+    const attachmentsDir = path.join(dataDir, "attachments");
     backend = new Backend(
       root,
       dataDir,
@@ -202,6 +215,30 @@ else {
         if (hasOversizedBase64)
           throw new Error("头像图片过大，不能超过 2 MB。");
       }
+      if (method === "chat.send" && params && typeof params === "object") {
+        const { images } = params;
+        if (images !== undefined) {
+          if (!Array.isArray(images)) {
+            throw new Error("图片参数无效。");
+          }
+          if (images.length > MAX_CHAT_IMAGES) {
+            throw new Error(`单条消息最多只能发送 ${MAX_CHAT_IMAGES} 张图片。`);
+          }
+          for (const item of images) {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              typeof item.base64 !== "string" ||
+              item.base64.length === 0
+            ) {
+              throw new Error("图片数据无效。");
+            }
+            if (item.base64.length > MAX_CHAT_IMAGE_BASE64_CHARS) {
+              throw new Error("单张图片大小不能超过 20 MB。");
+            }
+          }
+        }
+      }
       return dispatchModelCall(
         method,
         params,
@@ -221,7 +258,14 @@ else {
       return result.filePaths[0];
     });
     protocol.handle("virtualmate-avatar", (request) =>
-      handleAvatarRequest(avatarsDir, request),
+      handleManagedImageRequest(avatarsDir, AVATAR_FILENAME_RE, request),
+    );
+    protocol.handle("virtualmate-attachment", (request) =>
+      handleManagedImageRequest(
+        attachmentsDir,
+        ATTACHMENT_FILENAME_RE,
+        request,
+      ),
     );
     await hydrationPromise;
     await openWindow();

@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { ChatPanel } from "./chat/ChatPanel";
 import { ChatSidebar } from "./chat/ChatSidebar";
+import type { PendingImage } from "./chat/imageHelpers";
 import {
   acceptRun,
   applyUpdate,
@@ -116,6 +117,9 @@ export function App() {
   const [modelsState, setModelsState] = useState<ModelsState | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
   const [modelUpdating, setModelUpdating] = useState(false);
+  const [pendingImagesByRole, setPendingImagesByRole] = useState<
+    Record<string, PendingImage[]>
+  >({});
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
 
@@ -694,6 +698,12 @@ export function App() {
                     delete next[deletingId];
                     return next;
                   });
+                  setPendingImagesByRole((current) => {
+                    if (!(deletingId in current)) return current;
+                    const next = { ...current };
+                    delete next[deletingId];
+                    return next;
+                  });
                   setMemories([]);
                   setMemoryMaintenance(null);
                   const [items, nextPreviews] = await Promise.all([
@@ -804,10 +814,20 @@ export function App() {
               contextStats={contextStatsByRole[role.id] ?? null}
               modelsState={modelsState}
               modelUpdating={modelUpdating}
+              pendingImages={pendingImagesByRole[role.id] ?? []}
               busy={busy || Boolean(activeConsolidationRunId)}
-              onSend={(text) =>
+              onPendingImagesChange={(updater) =>
+                setPendingImagesByRole((current) => ({
+                  ...current,
+                  [role.id]: updater(current[role.id] ?? []),
+                }))
+              }
+              onSend={(text, images) =>
                 perform(async () => {
-                  recordAcceptedRun(role.id, await api.send(role.id, text));
+                  recordAcceptedRun(
+                    role.id,
+                    await api.send(role.id, text, images),
+                  );
                 })
               }
               onRecover={(action) =>

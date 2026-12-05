@@ -907,7 +907,11 @@ async def serve(
                         message = SendMessage.model_validate(request.params)
                         if memory_lifecycle.has_active_consolidation(message.role_id):
                             raise ValueError("当前角色正在整理记忆，请等待结束。")
-                        return chat.start(message.role_id, text=message.text)
+                        return chat.send(
+                            message.role_id,
+                            message.text,
+                            images=[(img.base64, img.label) for img in message.images],
+                        )
                     case "chat.continue":
                         choice = ForRole.model_validate(request.params)
                         if memory_lifecycle.has_active_consolidation(choice.role_id):

@@ -87,11 +87,14 @@ export function extractEntryPreview(entry: MessageEntry): {
 
   const textParts: string[] = [];
   let hasToolCall = false;
+  let hasImage = false;
   for (const block of entry.message.content) {
     if (block.type === "text") {
       textParts.push(block.text);
     } else if (block.type === "tool_call") {
       hasToolCall = true;
+    } else if (block.type === "image") {
+      hasImage = true;
     }
   }
   const text = textParts.join(" ").replace(/\s+/g, " ").trim();
@@ -103,6 +106,8 @@ export function extractEntryPreview(entry: MessageEntry): {
       chars.length > PREVIEW_MAX_CHARS
         ? `${chars.slice(0, PREVIEW_MAX_CHARS - 1).join("")}…`
         : text;
+  } else if (entry.message.role === "user" && hasImage) {
+    previewText = "[图片]";
   } else if (entry.message.role === "assistant" && hasToolCall) {
     previewText = "[工具调用]";
   }

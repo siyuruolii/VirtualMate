@@ -160,15 +160,30 @@ export type RoleUpdateInput = {
 };
 
 export type TextContent = { type: "text"; text: string };
+export type ImageMimeType =
+  "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+export type ImageContent = {
+  type: "image";
+  filename: string;
+  mime_type: ImageMimeType;
+  width: number;
+  height: number;
+  label?: string;
+};
+export type UserContent = TextContent | ImageContent;
+export interface ChatImageUpload {
+  base64: string;
+  label?: string;
+}
 type ToolCallContent = {
   type: "tool_call";
   tool_call_id: string;
   name: string;
   arguments: Record<string, unknown>;
 };
-export type Content = TextContent | ToolCallContent;
+export type Content = TextContent | ImageContent | ToolCallContent;
 export type Message =
-  | { message_id: string; role: "user"; content: TextContent[] }
+  | { message_id: string; role: "user"; content: UserContent[] }
   | {
       message_id: string;
       role: "assistant";
@@ -448,6 +463,10 @@ declare global {
 }
 
 // Only this transport boundary converts responses to the protocol's documented shapes.
+export function attachmentUrl(filename: string): string {
+  return `virtualmate-attachment://file/${filename}`;
+}
+
 export const api = {
   deleteMemory: (role_id: string, memory_id: string) =>
     window.virtualmate.call("memories.delete", {
@@ -527,8 +546,12 @@ export const api = {
     window.virtualmate.call("chat.previews") as Promise<
       Record<string, ConversationPreview>
     >,
-  send: (role_id: string, text: string) =>
-    window.virtualmate.call("chat.send", { role_id, text }) as Promise<string>,
+  send: (role_id: string, text: string, images?: ChatImageUpload[]) =>
+    window.virtualmate.call("chat.send", {
+      role_id,
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+    }) as Promise<string>,
   recover: (role_id: string, action: "continue" | "retry") =>
     window.virtualmate.call(`chat.${action}`, { role_id }) as Promise<string>,
   stop: (run_id: string) =>

@@ -1,8 +1,15 @@
 """定义桌面请求、操作参数、结果与通知的结构和严格校验规则。"""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from virtualmate.agent import ApprovalDetails
 from virtualmate.application import (
@@ -10,7 +17,7 @@ from virtualmate.application import (
     ChatUpdate,
 )
 from virtualmate.conversations import ConversationPreview, MessageEntry
-from virtualmate.messages import UserText
+from virtualmate.messages import MAX_USER_IMAGES
 from virtualmate.role_memory import (
     IsoDate,
     MemoryCategory,
@@ -43,11 +50,29 @@ from virtualmate.settings import (
     ReasoningEffort,
 )
 
+MAX_CHAT_IMAGE_BASE64_CHARS = 28_000_000
+MAX_CHAT_IMAGE_LABEL_CHARS = 256
+
 type ApiKeyChange = Literal["keep", "replace", "clear"]
 
 type AvatarBase64 = Annotated[
     str, StringConstraints(min_length=1, max_length=MAX_BASE64_CHARS)
 ]
+
+type ChatImageBase64 = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_CHAT_IMAGE_BASE64_CHARS)
+]
+
+type ChatImageLabel = Annotated[
+    str, StringConstraints(max_length=MAX_CHAT_IMAGE_LABEL_CHARS)
+]
+
+
+def _coerce_json_tuple(value: object) -> object:
+    """允许将 JSON 反序列化产生的列表转换为元组，同时保留严格类型校验。"""
+    if isinstance(value, list):
+        return tuple(value)
+    return value
 
 
 class Params(BaseModel):
@@ -126,10 +151,29 @@ class RoleView(Params):
     updated_at: str
 
 
-class SendMessage(ForRole):
-    """发送用户聊天消息的请求参数。"""
+class ChatImageUpload(Params):
+    """单张聊天图片上传请求载荷，限制 Base64 正文与可选标签长度。"""
 
-    text: UserText
+    base64: ChatImageBase64
+    label: ChatImageLabel = ""
+
+
+class SendMessage(ForRole):
+    """发送用户聊天消息（支持纯文本、纯图片或图文混发）的请求参数。"""
+
+    text: str = ""
+    images: Annotated[
+        tuple[ChatImageUpload, ...],
+        Field(max_length=MAX_USER_IMAGES),
+        BeforeValidator(_coerce_json_tuple),
+    ] = ()
+
+    @model_validator(mode="after")
+    def validate_text_or_images(self) -> Self:
+        """无图片附件时要求至少包含非空白文本，保留空消息中文错误提示。"""
+        if not self.text.strip() and not self.images:
+            raise ValueError("请输入消息。")
+        return self
 
 
 class ListMemories(ForRole):

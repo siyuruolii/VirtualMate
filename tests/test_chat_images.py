@@ -56,6 +56,12 @@ from virtualmate.conversations import (
     attachments as att_mod,
 )
 from virtualmate.desktop import __main__ as desktop_main
+from virtualmate.desktop.protocol import (
+    MAX_CHAT_IMAGE_BASE64_CHARS,
+    MAX_CHAT_IMAGE_LABEL_CHARS,
+    ChatImageUpload,
+    SendMessage,
+)
 from virtualmate.messages import (
     MAX_USER_IMAGES,
     AssistantMessage,
@@ -987,6 +993,140 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue((attachments_dir / referenced.filename).exists())
             self.assertFalse((attachments_dir / orphan.filename).exists())
+
+
+class DesktopSendMessageProtocolTest(unittest.IsolatedAsyncioTestCase):
+    """覆盖桌面协议 SendMessage / ChatImageUpload 校验与 chat.send 端到端转发。"""
+
+    def test_send_message_protocol_validation(self) -> None:
+        # Image-only via JSON list payload
+        img_only = SendMessage.model_validate(
+            {
+                "role_id": "role-1",
+                "text": "   ",
+                "images": [{"base64": "AAAA", "label": "shot.png"}],
+            }
+        )
+        self.assertEqual(img_only.text, "   ")
+        self.assertEqual(len(img_only.images), 1)
+        self.assertEqual(img_only.images[0].label, "shot.png")
+
+        # Text + up to 4 images via tuple
+        four_images = tuple(
+            ChatImageUpload(base64=f"img{i}", label=f"p{i}.png") for i in range(4)
+        )
+        mixed = SendMessage(role_id="role-1", text="看下这四张图", images=four_images)
+        self.assertEqual(len(mixed.images), 4)
+
+        # Reject > 4 images
+        with self.assertRaises(ValidationError):
+            SendMessage.model_validate(
+                {
+                    "role_id": "role-1",
+                    "text": "",
+                    "images": [{"base64": f"img{i}"} for i in range(5)],
+                }
+            )
+
+        # Reject empty text + empty images with canonical Chinese message
+        with self.assertRaises(ValidationError) as ctx:
+            SendMessage.model_validate(
+                {"role_id": "role-1", "text": "  \n ", "images": []}
+            )
+        self.assertEqual(
+            desktop_main._validation_error_message(ctx.exception),
+            "请输入消息。",
+        )
+
+        # Reject empty/oversized base64 and oversized label
+        with self.assertRaises(ValidationError):
+            ChatImageUpload(base64="")
+        with self.assertRaises(ValidationError):
+            ChatImageUpload(base64="a" * (MAX_CHAT_IMAGE_BASE64_CHARS + 1))
+        with self.assertRaises(ValidationError):
+            ChatImageUpload(base64="AAAA", label="x" * (MAX_CHAT_IMAGE_LABEL_CHARS + 1))
+
+    async def test_desktop_serve_forwards_chat_send_images(self) -> None:
+        import json
+        import threading
+
+        captured_inputs: list[ModelInput] = []
+
+        class VisionStubModel(StreamingProvider):
+            async def _stream_provider_events(
+                self, request: ModelInput
+            ) -> AsyncGenerator[ProviderEvent]:
+                captured_inputs.append(request)
+                yield ProviderResponseStartEvent(model="fixture-vision")
+                yield ProviderTextDeltaEvent(delta="收到图片")
+                yield ProviderResponseEndEvent(
+                    finish_reason="stop", message=AssistantSnapshot()
+                )
+
+        with TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as conn:
+                role = Roles(conn).create("小岚", "温柔")
+
+            png_b64 = _encode_b64(_make_png_bytes(20, 16))
+            req_line = (
+                json.dumps(
+                    {
+                        "id": 1,
+                        "method": "chat.send",
+                        "params": {
+                            "role_id": role.id,
+                            "text": "",
+                            "images": [{"base64": png_b64, "label": "clip.png"}],
+                        },
+                    }
+                )
+                + "\n"
+            )
+            lines = iter([req_line, ""])
+            emitted: list[dict[str, object]] = []
+            done = threading.Event()
+
+            def fake_write(message: object) -> None:
+                payload = message.model_dump(mode="json")  # type: ignore[attr-defined]
+                emitted.append(payload)
+                update = payload.get("update")
+                if isinstance(update, dict) and update.get("outcome") is not None:
+                    done.set()
+
+            def fake_readline() -> str:
+                value = next(lines)
+                if value == "":
+                    assert done.wait(timeout=5), "Timed out waiting for chat outcome"
+                return value
+
+            with (
+                patch.object(desktop_main, "write", side_effect=fake_write),
+                patch.object(sys.stdin, "readline", side_effect=fake_readline),
+            ):
+                await desktop_main.serve(
+                    data_dir, VisionStubModel(), vision_enabled=True
+                )
+
+            success = [item for item in emitted if item.get("id") == 1]
+            self.assertEqual(len(success), 1)
+            self.assertIn("result", success[0])
+            self.assertEqual(len(captured_inputs), 1)
+            self.assertEqual(len(captured_inputs[0].ephemeral_user_images), 1)
+            _, attachments = captured_inputs[0].ephemeral_user_images[0]
+            self.assertEqual(len(attachments), 1)
+            self.assertEqual(attachments[0].label, "clip.png")
+
+            with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as conn:
+                entries = Conversations(conn).entries_for_role(role.id)
+                self.assertEqual(len(entries), 2)
+                user_msg = entries[0].message
+                assert isinstance(user_msg, UserMessage)
+                self.assertEqual(len(user_msg.content), 1)
+                assert isinstance(user_msg.content[0], ImageContent)
+                self.assertTrue(
+                    (data_dir / "attachments" / user_msg.content[0].filename).exists()
+                )
 
 
 if __name__ == "__main__":
