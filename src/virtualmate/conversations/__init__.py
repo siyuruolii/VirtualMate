@@ -1,5 +1,8 @@
 """公开对话、会话记录项和会话仓储，供应用层读写聊天历史与上下文事实流。"""
 
+from .attachments import MAX_ATTACHMENT_BASE64_CHARS as MAX_ATTACHMENT_BASE64_CHARS
+from .attachments import MAX_RAW_ATTACHMENT_BYTES as MAX_RAW_ATTACHMENT_BYTES
+from .attachments import AttachmentStore as AttachmentStore
 from .conversation import Conversation as Conversation
 from .entry import CompactionEntry as CompactionEntry
 from .entry import CompactionEntryTrigger as CompactionEntryTrigger

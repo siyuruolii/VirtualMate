@@ -8,7 +8,12 @@ from dataclasses import replace
 from time import perf_counter
 
 from virtualmate.adapters.provider import InlineUserNotice, Model, ModelInput
-from virtualmate.messages import ImageAttachment, Message, ToolResultMessage
+from virtualmate.messages import (
+    ImageAttachment,
+    Message,
+    ToolResultMessage,
+    UserMessage,
+)
 
 from ..context import (
     CompactionPolicy,
@@ -85,6 +90,21 @@ def _retain_ephemeral_images(
         (call_id, images)
         for call_id, images in ephemeral_tool_images
         if call_id in kept_call_ids and images
+    )
+
+
+def _retain_ephemeral_user_images(
+    ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]],
+    kept: Sequence[Message],
+) -> tuple[tuple[str, tuple[ImageAttachment, ...]], ...]:
+    """仅保留 message_id 仍存在于 kept 中的用户消息瞬态图片。"""
+    if not ephemeral_user_images:
+        return ()
+    kept_user_ids = {msg.message_id for msg in kept if isinstance(msg, UserMessage)}
+    return tuple(
+        (message_id, images)
+        for message_id, images in ephemeral_user_images
+        if message_id in kept_user_ids and images
     )
 
 
@@ -344,9 +364,11 @@ class ContextGovernor:
         *,
         recalled_memories: str | None = None,
         inline_notices: Sequence[InlineUserNotice] = (),
+        ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]] = (),
     ) -> InitialContextResult:
-        """包装既有摘要、内联提醒与按需召回记忆，并执行轮前 Layer 1 历史裁剪。"""
+        """包装既有摘要、内联提醒、瞬态用户图片与按需召回记忆，并执行轮前 Layer 1 历史裁剪。"""
         notices_tuple = tuple(inline_notices)
+        user_images_tuple = tuple(ephemeral_user_images)
         if self._prompt_base_token_units is None:
             self._prompt_base_token_units = text_token_units(instructions) + sum(
                 text_token_units(notice.content) for notice in notices_tuple
@@ -369,9 +391,10 @@ class ContextGovernor:
             compacted_message_count = 0
 
         effective_base_units = self._effective_base_token_units()
+        user_image_units = estimate_ephemeral_images_tokens(user_images_tuple) * 4
         pruned = prune_historical_tool_results(
             normalized_messages,
-            base_token_units=effective_base_units,
+            base_token_units=effective_base_units + user_image_units,
             already_pruned_ids=self._already_pruned_ids,
             policy=self._pruning_policy,
             allow_usage_anchor=self._allow_usage_anchor,
@@ -398,9 +421,12 @@ class ContextGovernor:
             compaction_summary=self._summary_section,
             recalled_memories=recalled_memories,
             inline_notices=notices_tuple,
+            ephemeral_user_images=user_images_tuple,
         )
-        total_units = effective_base_units + sum(
-            estimate_message_token_units(msg) for msg in pruned.messages
+        total_units = (
+            effective_base_units
+            + user_image_units
+            + sum(estimate_message_token_units(msg) for msg in pruned.messages)
         )
         return InitialContextResult(
             context=context,
@@ -429,7 +455,10 @@ class ContextGovernor:
     ) -> tuple[ModelInput, bool]:
         """按轮次执行轮间 Layer 1 裁剪并判定是否需要触发 Layer 2 摘要压缩。"""
         image_units = (
-            estimate_ephemeral_images_tokens(request.ephemeral_tool_images) * 4
+            estimate_ephemeral_images_tokens(
+                request.ephemeral_tool_images, request.ephemeral_user_images
+            )
+            * 4
         )
         if round_number <= 1:
             effective_tokens = _resolve_trigger_tokens(
@@ -467,7 +496,12 @@ class ContextGovernor:
                 updated_messages,
                 excluded_call_ids=pruned_call_ids,
             )
-            retained_image_units = estimate_ephemeral_images_tokens(retained_images) * 4
+            retained_image_units = (
+                estimate_ephemeral_images_tokens(
+                    retained_images, request.ephemeral_user_images
+                )
+                * 4
+            )
             request = replace(
                 request,
                 messages=updated_messages,
@@ -539,7 +573,9 @@ class ContextGovernor:
         self._overflow_pending_success = True
         started_at = _utc_now_iso()
         started_perf = perf_counter()
-        image_tokens = estimate_ephemeral_images_tokens(request.ephemeral_tool_images)
+        image_tokens = estimate_ephemeral_images_tokens(
+            request.ephemeral_tool_images, request.ephemeral_user_images
+        )
         image_units = image_tokens * 4
         before_tokens = self._estimate_request_tokens(
             request.messages,
@@ -605,7 +641,7 @@ class ContextGovernor:
 
         if pruned.newly_pruned_ids:
             after_image_tokens = estimate_ephemeral_images_tokens(
-                request.ephemeral_tool_images
+                request.ephemeral_tool_images, request.ephemeral_user_images
             )
             after_tokens = self._estimate_request_tokens(
                 request.messages,
@@ -693,7 +729,7 @@ class ContextGovernor:
             request.messages,
             summary_units=self._summary_token_units,
             ephemeral_image_tokens=estimate_ephemeral_images_tokens(
-                request.ephemeral_tool_images
+                request.ephemeral_tool_images, request.ephemeral_user_images
             ),
         )
         previous_state = self._active_state
@@ -815,7 +851,12 @@ class ContextGovernor:
 
         kept = split.kept
         retained_images = _retain_ephemeral_images(request.ephemeral_tool_images, kept)
-        retained_image_tokens = estimate_ephemeral_images_tokens(retained_images)
+        retained_user_images = _retain_ephemeral_user_images(
+            request.ephemeral_user_images, kept
+        )
+        retained_image_tokens = estimate_ephemeral_images_tokens(
+            retained_images, retained_user_images
+        )
         newly_compacted = len(split.prefix)
         total_compacted = self._current_compacted_count() + newly_compacted
         after_tokens = self._estimate_request_tokens(
@@ -910,6 +951,7 @@ class ContextGovernor:
                 compaction_summary=summary_result.summary_section,
                 inline_notices=retained_notices,
                 ephemeral_tool_images=retained_images,
+                ephemeral_user_images=retained_user_images,
             ),
             event_status="ok",
             attempt=final_attempt,
@@ -979,7 +1021,12 @@ class ContextGovernor:
 
         kept, dropped_count = truncate_for_compaction_fallback(split)
         retained_images = _retain_ephemeral_images(request.ephemeral_tool_images, kept)
-        retained_image_tokens = estimate_ephemeral_images_tokens(retained_images)
+        retained_user_images = _retain_ephemeral_user_images(
+            request.ephemeral_user_images, kept
+        )
+        retained_image_tokens = estimate_ephemeral_images_tokens(
+            retained_images, retained_user_images
+        )
         self._usage_anchor_min_index = len(kept)
         self._dropped_message_count += dropped_count
         self._refresh_pruned_stats(kept)
@@ -1041,6 +1088,7 @@ class ContextGovernor:
                 messages=kept,
                 inline_notices=retained_notices,
                 ephemeral_tool_images=retained_images,
+                ephemeral_user_images=retained_user_images,
             ),
             event_status="fallback",
             warning=warning,

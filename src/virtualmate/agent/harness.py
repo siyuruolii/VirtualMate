@@ -8,9 +8,15 @@ from dataclasses import dataclass
 from time import perf_counter
 from uuid import uuid4
 
-from virtualmate.adapters.provider import InlineUserNotice, Model, ToolDefinition
+from virtualmate.adapters.provider import (
+    InlineUserNotice,
+    Model,
+    ModelInput,
+    ToolDefinition,
+)
 from virtualmate.messages import (
     AssistantMessage,
+    ImageAttachment,
     Message,
     TextContent,
     ToolCallContent,
@@ -355,6 +361,9 @@ async def run_turn(
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
     inline_notices: Sequence[InlineUserNotice] = (),
+    ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]] = (),
+    prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
+    | None = None,
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -498,6 +507,7 @@ async def run_turn(
         model_history(messages),
         recalled_memories=current_inputs.recalled_section,
         inline_notices=inline_notices,
+        ephemeral_user_images=ephemeral_user_images,
     )
     context = initial.context
     pruned = initial.pruning
@@ -564,6 +574,7 @@ async def run_turn(
             initial_tainted=initial_tainted,
             initial_local_tainted=initial_local_tainted,
             initial_search_result_urls=initial_search_result_urls,
+            prepare_context=prepare_context,
         )
     ) as events:
         async for event in events:
@@ -579,6 +590,9 @@ async def run_observed_turn(
     overflow_memories: Sequence[Memory] = (),
     recalled_memories: Sequence[Memory] = (),
     inline_notices: Sequence[InlineUserNotice] = (),
+    ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]] = (),
+    prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
+    | None = None,
     active_memory_total: int | None = None,
     expired_note_count: int = 0,
     memory_store: MemoryStore | None = None,
@@ -626,6 +640,8 @@ async def run_observed_turn(
                 overflow_memories=overflow_memories,
                 recalled_memories=recalled_memories,
                 inline_notices=inline_notices,
+                ephemeral_user_images=ephemeral_user_images,
+                prepare_context=prepare_context,
                 active_memory_total=active_memory_total,
                 expired_note_count=expired_note_count,
                 memory_store=memory_store,

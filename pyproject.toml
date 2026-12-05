@@ -140,7 +140,7 @@ allowed_importers = ["virtualmate.roles"]
 [[tool.importlinter.contracts]]
 name = "Conversation callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.conversations.repository", "virtualmate.conversations.conversation", "virtualmate.conversations.entry"]
+protected_modules = ["virtualmate.conversations.attachments", "virtualmate.conversations.repository", "virtualmate.conversations.conversation", "virtualmate.conversations.entry"]
 allowed_importers = ["virtualmate.conversations"]
 
 [[tool.importlinter.contracts]]

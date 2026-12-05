@@ -29,11 +29,13 @@ from virtualmate.agent.provider_events import AssistantSnapshot, ProviderErrorKi
 from virtualmate.messages import (
     AssistantMessage,
     ImageAttachment,
+    ImageContent,
     ToolCallContent,
     ToolResultMessage,
     Usage,
     UserMessage,
     message_text,
+    user_image_placeholder,
 )
 
 from ._provider_events import (
@@ -290,8 +292,26 @@ def _build_synthetic_image_user_message(
     return {"role": "user", "content": parts}
 
 
+def _format_user_message_text(message: UserMessage) -> str:
+    """提取用户消息文本并将附带图片引用投影为轻量占位，确保历史与无视觉回退消息非空。"""
+    text = message_text(message)
+    placeholders = [
+        user_image_placeholder(block)
+        for block in message.content
+        if isinstance(block, ImageContent)
+    ]
+    if not placeholders:
+        return text
+    joined_placeholders = "\n".join(placeholders)
+    if text and text.strip():
+        return f"{text}\n{joined_placeholders}"
+    if text:
+        return f"{text}{joined_placeholders}"
+    return joined_placeholders
+
+
 def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageParam]:
-    """组装协议层消息列表，保持 system 纯净，按 summary -> inline_notices -> recalled -> user_text 注入，并在含图工具批次后追加合成 user 图片消息。"""
+    """组装协议层消息列表，保持 system 纯净，按 summary -> inline_notices -> recalled -> user_text 注入，并投射瞬态用户图片与工具图片。"""
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": request.instructions}
     ]
@@ -313,6 +333,9 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
             )
     images_by_call_id: dict[str, tuple[ImageAttachment, ...]] = dict(
         request.ephemeral_tool_images
+    )
+    user_images_by_id: dict[str, tuple[ImageAttachment, ...]] = dict(
+        request.ephemeral_user_images
     )
 
     last_user_idx = next(
@@ -361,8 +384,37 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
                 prefixes.extend(target_notices)
             if index == last_user_idx and recalled is not None:
                 prefixes.append(recalled)
+            attached_user_images = user_images_by_id.get(message.message_id)
+            if attached_user_images:
+                raw_text = message_text(message)
+                text_part = (
+                    "\n\n".join((*prefixes, raw_text))
+                    if prefixes and raw_text
+                    else ("\n\n".join(prefixes) if prefixes else raw_text)
+                )
+                parts: list[ChatCompletionContentPartParam] = []
+                if text_part:
+                    parts.append(
+                        ChatCompletionContentPartTextParam(type="text", text=text_part)
+                    )
+                parts.extend(
+                    ChatCompletionContentPartImageParam(
+                        type="image_url",
+                        image_url={
+                            "url": f"data:{img.mime_type};base64,{img.data_base64}"
+                        },
+                    )
+                    for img in attached_user_images
+                )
+                messages.append({"role": "user", "content": parts})
+                continue
             if prefixes:
-                combined = "\n\n".join((*prefixes, message_text(message)))
+                body_text = _format_user_message_text(message)
+                combined = (
+                    "\n\n".join((*prefixes, body_text))
+                    if body_text
+                    else "\n\n".join(prefixes)
+                )
                 messages.append({"role": "user", "content": combined})
                 continue
         messages.append(to_provider_message(message))
@@ -373,10 +425,10 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
 def to_provider_message(
     message: UserMessage | AssistantMessage | ToolResultMessage,
 ) -> ChatCompletionMessageParam:
-    """转换一条会话消息，保留工具调用与工具结果之间的关联标识。"""
-    text = message_text(message)
+    """转换一条会话消息，保留工具调用与工具结果之间的关联标识，并将用户图片引用转为占位文本。"""
     if isinstance(message, UserMessage):
-        return {"role": "user", "content": text}
+        return {"role": "user", "content": _format_user_message_text(message)}
+    text = message_text(message)
     if isinstance(message, ToolResultMessage):
         return {"role": "tool", "content": text, "tool_call_id": message.tool_call_id}
 

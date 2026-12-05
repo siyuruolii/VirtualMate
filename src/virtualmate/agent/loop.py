@@ -1,7 +1,7 @@
 """流式消费模型轮次，串行执行工具并发布一次运行终态。"""
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -57,7 +57,14 @@ from .provider_events import (
     AssistantStartEvent,
     ProviderErrorKind,
 )
-from .tool import INTERRUPTED, Tool, failed_tool_result, tool_result, with_intent_schema
+from .tool import (
+    INTERRUPTED,
+    Tool,
+    ToolError,
+    failed_tool_result,
+    tool_result,
+    with_intent_schema,
+)
 from .tool_execution import (
     ToolApprovalFinished,
     ToolApprovalPending,
@@ -205,6 +212,8 @@ async def run_agent_loop(
     initial_search_result_urls: frozenset[str] = frozenset(),
     max_model_requests: int = MAX_MODEL_REQUESTS,
     final_round_wrap_up: bool = False,
+    prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
+    | None = None,
 ) -> AsyncGenerator[AgentEvent]:
     """发布完整运行事件，执行轮前/轮间/超限治理、审批映射与安全状态传递。"""
     if max_model_requests < 1:
@@ -264,6 +273,21 @@ async def run_agent_loop(
             context,
             tools=tuple(with_intent_schema(tool.definition) for tool in visible_tools),
         )
+        if stop.is_set():
+            yield finish("cancelled")
+            return
+        if prepare_context is not None:
+            try:
+                request = await prepare_context(request, stop)
+            except ToolError as exc:
+                if stop.is_set() or str(exc) == INTERRUPTED:
+                    yield finish("cancelled")
+                else:
+                    yield finish("error", str(exc))
+                return
+            if stop.is_set():
+                yield finish("cancelled")
+                return
         effective_initial_tainted = initial_tainted or initial_local_tainted
         security = RunSecurityState(
             tainted=effective_initial_tainted,

@@ -32,7 +32,7 @@ class InlineUserNotice:
 
 @dataclass(frozen=True)
 class ModelInput:
-    """向模型适配器提供系统指令、历史、可选压缩摘要、按需召回记忆、内联用户提醒、瞬态工具图片、输出上限、重试上限覆盖与工具声明。"""
+    """向模型适配器提供系统指令、历史、可选压缩摘要、按需召回记忆、内联用户提醒、瞬态工具/用户图片、输出上限、重试上限覆盖与工具声明。"""
 
     instructions: str
     messages: tuple[Message, ...]
@@ -41,6 +41,7 @@ class ModelInput:
     recalled_memories: str | None = None
     inline_notices: tuple[InlineUserNotice, ...] = ()
     ephemeral_tool_images: tuple[tuple[str, tuple[ImageAttachment, ...]], ...] = ()
+    ephemeral_user_images: tuple[tuple[str, tuple[ImageAttachment, ...]], ...] = ()
     max_output_tokens: int | None = None
     max_retries_override: int | None = None
 

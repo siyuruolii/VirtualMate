@@ -1,9 +1,14 @@
 """编排角色生命周期操作，并在编辑或删除前校验角色是否正在回复。"""
 
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Literal, Protocol, assert_never, cast
 
-from virtualmate.conversations import Conversations, PersonaChangedField
+from virtualmate.conversations import (
+    AttachmentStore,
+    Conversations,
+    PersonaChangedField,
+)
 from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
 
 _KEEP_WORKSPACE_DIR = object()
@@ -48,14 +53,16 @@ class RoleLifecycle:
         conversations: Conversations | None = None,
         on_persona_updated: Callable[[str], None] | None = None,
         workspaces: WorkspaceStore | None = None,
+        attachments: AttachmentStore | None = None,
     ) -> None:
-        """接收角色仓储、运行状态守卫、可选头像与工作区存储、会话仓储以及人设变更失效回调。"""
+        """接收角色仓储、运行状态守卫、可选头像/附件/工作区存储、会话仓储以及人设变更失效回调。"""
         self.roles = roles
         self.runs = runs
         self.avatars = avatars
         self.conversations = conversations
         self._on_persona_updated = on_persona_updated
         self.workspaces = workspaces
+        self.attachments = attachments
 
     def _record_persona_update_if_needed(
         self, role_id: str, existing: Role, updated: Role
@@ -218,13 +225,22 @@ class RoleLifecycle:
         return updated
 
     def delete(self, role_id: str) -> str | None:
-        """在角色无活动运行时级联删除角色，清理恢复状态、托管头像与托管默认工作区并返回旧头像文件名。"""
+        """在角色无活动运行时级联删除角色，清理恢复状态、托管头像、聊天附件与托管默认工作区并返回旧头像文件名。"""
         if self.runs.has_active_run(role_id):
             raise ValueError("当前角色正在回复，暂时无法删除角色。")
+        attachment_filenames: set[str] = (
+            self.conversations.list_attachment_filenames(role_id)
+            if self.conversations is not None and self.attachments is not None
+            else set()
+        )
         old_avatar = self.roles.delete(role_id)
         self.runs.clear_role_state(role_id)
         if old_avatar and self.avatars is not None:
             self.avatars.delete_best_effort(old_avatar)
+        if self.attachments is not None:
+            for filename in attachment_filenames:
+                with suppress(ValueError):
+                    self.attachments.delete_best_effort(filename)
         if self.workspaces is not None:
             self.workspaces.delete_managed_best_effort(role_id)
         return old_avatar

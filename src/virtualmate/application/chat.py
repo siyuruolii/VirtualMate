@@ -38,6 +38,7 @@ from virtualmate.agent import (
     TraceSink,
     default_permission_policy,
     detect_dominant_language,
+    estimate_image_tokens,
     estimate_message_token_units,
     estimate_text_tokens,
     extract_user_urls,
@@ -50,12 +51,19 @@ from virtualmate.agent import (
     tokens_from_units,
 )
 from virtualmate.conversations import (
+    AttachmentStore,
     CompactionEntry,
     ConversationEntry,
     Conversations,
     MessageEntry,
 )
-from virtualmate.messages import TextContent, UserMessage
+from virtualmate.messages import (
+    MAX_USER_IMAGES,
+    ImageContent,
+    TextContent,
+    UserContent,
+    UserMessage,
+)
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles, WorkspaceStore
 from virtualmate.settings import AppSettings
@@ -200,6 +208,7 @@ class Chat:
         vision_enabled: bool = False,
         image_describer: ImageDescriber | None = None,
         runtime_resolver: Callable[[], ResolvedModelRuntime] | None = None,
+        attachments: AttachmentStore | None = None,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
@@ -239,6 +248,7 @@ class Chat:
         self._vision_enabled = vision_enabled
         self._image_describer = image_describer
         self._runtime_resolver = runtime_resolver
+        self.attachments = attachments
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
@@ -408,7 +418,25 @@ class Chat:
             if projection.initial_compaction is not None
             else 0
         )
-        active_estimated_tokens = tokens_from_units(active_units) + summary_tokens
+        latest_user_image_tokens = 0
+        if runtime.vision_enabled:
+            latest_user = next(
+                (
+                    msg
+                    for msg in reversed(projection.active_history)
+                    if isinstance(msg, UserMessage)
+                ),
+                None,
+            )
+            if latest_user is not None:
+                latest_user_image_tokens = sum(
+                    estimate_image_tokens(block.width, block.height)
+                    for block in latest_user.content
+                    if isinstance(block, ImageContent)
+                )
+        active_estimated_tokens = (
+            tokens_from_units(active_units) + summary_tokens + latest_user_image_tokens
+        )
         return ContextStats(
             model_name=runtime.model_name,
             context_window_tokens=runtime.context_window_tokens,
@@ -452,16 +480,43 @@ class Chat:
                 pending[role_id] = details
         return pending
 
-    def start(
-        self, role_id: str, *, text: str | None = None, recovery: Recovery | None = None
+    def send(
+        self,
+        role_id: str,
+        text: str = "",
+        *,
+        images: Sequence[tuple[str, str]] = (),
     ) -> str:
-        """为角色启动一次运行：惰性过期便签、投影双层记忆、入库输入并注入四枚记忆工具。"""
+        """向指定角色发送文本或图片消息并启动异步运行（images 为 (data_base64, label) 序列）。"""
+        return self.start(role_id, text=text, images=images)
+
+    def start(
+        self,
+        role_id: str,
+        *,
+        text: str | None = None,
+        images: Sequence[tuple[str, str]] = (),
+        recovery: Recovery | None = None,
+    ) -> str:
+        """为角色启动一次运行：预检视觉与附件能力、惰性过期便签、入库输入并注入四枚记忆工具。"""
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
         if role_id in self.external_runs:
             raise ValueError("当前角色正在整理记忆，请等待结束。")
         role = self.roles.get(role_id)
         runtime = self._resolve_runtime()
+        has_images = len(images) > 0
+        if has_images:
+            if recovery is not None:
+                raise ValueError("恢复历史回复时不能同时发送新图片。")
+            if len(images) > MAX_USER_IMAGES:
+                raise ValueError(f"单条消息最多只能发送 {MAX_USER_IMAGES} 张图片。")
+            if not runtime.vision_enabled and runtime.image_describer is None:
+                raise ValueError(
+                    "当前聊天模型未开启视觉能力，且未选择独立识图模型；请先在「全局设置 → 模型」开启视觉支持，或在聊天底栏选择识图模型。"
+                )
+            if self.attachments is None:
+                raise ValueError("未配置图片附件存储。")
         resolved_pruning_policy = (
             runtime.pruning_policy
             if runtime.pruning_policy is not None
@@ -511,7 +566,7 @@ class Chat:
                 projection.full_history[-1] if projection.full_history else None
             ),
         )
-        if text is not None:
+        if text is not None or has_images:
             trigger: RunTrigger = "send"
         elif recovery is not None and recovery == available:
             trigger = recovery
@@ -523,16 +578,33 @@ class Chat:
         started_perf = perf_counter()
         user_entry = None
         conversation_id: str | None = None
+        saved_images: list[ImageContent] = []
+        if has_images:
+            assert self.attachments is not None
+            try:
+                for encoded, label in images:
+                    saved_images.append(
+                        self.attachments.save_base64(encoded, label=label)
+                    )
+            except BaseException:
+                for saved_img in saved_images:
+                    self.attachments.delete_best_effort(saved_img.filename)
+                raise
         try:
             conversation = self.conversations.for_role(role_id)
             conversation_id = conversation.id
-            if text is not None:
-                user = UserMessage(
-                    message_id=uuid4().hex, content=(TextContent(text=text),)
-                )
+            if text is not None or saved_images:
+                user_blocks: list[UserContent] = []
+                if text is not None and (text.strip() or not saved_images):
+                    user_blocks.append(TextContent(text=text))
+                user_blocks.extend(saved_images)
+                user = UserMessage(message_id=uuid4().hex, content=tuple(user_blocks))
                 user_entry = self.conversations.append(conversation.id, user)
                 history = (*history, user)
         except (sqlite3.Error, ValueError) as exc:
+            if saved_images and self.attachments is not None:
+                for saved_img in saved_images:
+                    self.attachments.delete_best_effort(saved_img.filename)
             elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
             error_type: ErrorType = (
                 "validation_error" if isinstance(exc, ValueError) else "storage_error"
@@ -814,6 +886,9 @@ class Chat:
             hub=hub,
             run_id=run_id,
             stop=asyncio.Event(),
+            vision_enabled=runtime.vision_enabled,
+            image_describer=runtime.image_describer,
+            attachments=self.attachments,
         )
         task = asyncio.create_task(self.drive(prepared))
         self.active[role_id] = ActiveRun(run_id, prepared.stop, task, approval)

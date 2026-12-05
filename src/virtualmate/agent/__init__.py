@@ -141,6 +141,7 @@ from .subagent import create_explore_tool as create_explore_tool
 from .subagent import filter_subagent_tools as filter_subagent_tools
 from .subagent import run_subagent as run_subagent
 from .subagent import should_expose_explore as should_expose_explore
+from .tool import INTERRUPTED as INTERRUPTED
 from .tool import CapabilityDomain as CapabilityDomain
 from .tool import ContentTrust as ContentTrust
 from .tool import ImageDescriber as ImageDescriber

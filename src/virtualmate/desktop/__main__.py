@@ -40,7 +40,7 @@ from virtualmate.application import (
     RoleMemoryLifecycle,
     SettingsLifecycle,
 )
-from virtualmate.conversations import Conversations
+from virtualmate.conversations import AttachmentStore, Conversations
 from virtualmate.role_memory import RoleMemories, RoleMemory
 from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
 from virtualmate.settings import (
@@ -612,7 +612,9 @@ async def serve(
             avatars = AvatarStore(data_dir / "avatars")
             avatars.prune_orphans(roles.list_avatar_filenames())
             workspaces = WorkspaceStore(data_dir / "workspaces")
+            attachments = AttachmentStore(data_dir / "attachments")
             conversations = Conversations(connection)
+            attachments.prune_orphans(conversations.list_all_attachment_filenames())
             memories = RoleMemories(connection)
             app_settings = AppSettings(connection)
             settings_lifecycle = SettingsLifecycle(app_settings, secret_vault=vault)
@@ -656,6 +658,7 @@ async def serve(
                 vision_enabled=initial_runtime.vision_enabled,
                 image_describer=initial_runtime.image_describer,
                 runtime_resolver=runtime_manager.resolve,
+                attachments=attachments,
             )
 
             def emit_consolidation(
@@ -691,6 +694,7 @@ async def serve(
                 conversations=conversations,
                 on_persona_updated=chat.invalidate_memory_snapshot,
                 workspaces=workspaces,
+                attachments=attachments,
             )
 
             encryption_available = True
