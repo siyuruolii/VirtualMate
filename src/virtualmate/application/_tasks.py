@@ -926,7 +926,9 @@ class BackgroundTaskCoordinator:
         execute_task: asyncio.Task[BackgroundSubagentOutcome] = asyncio.create_task(
             _run_execute()
         )
-        deadline = live.started_monotonic + live.timeout_seconds
+        # 为子代理内部超时守卫与 bash 清理预留足够宽限，避免外部看门狗抢先置位 stop_event。
+        watchdog_margin = max(3.0, min(10.0, live.timeout_seconds * 0.25))
+        deadline = live.started_monotonic + live.timeout_seconds + watchdog_margin
         timed_out_by_watchdog = False
         outcome: BackgroundSubagentOutcome | None = None
         unexpected_exc: BaseException | None = None
@@ -999,7 +1001,7 @@ class BackgroundTaskCoordinator:
             final_status = "timed_out"
             error_message = (
                 outcome.text
-                if outcome is not None and outcome.text
+                if outcome is not None and outcome.timed_out and outcome.text
                 else f"后台子代理运行超过 {live.timeout_seconds:g} 秒已超时终止。"
             )
         elif unexpected_exc is not None:

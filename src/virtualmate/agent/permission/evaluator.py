@@ -75,14 +75,21 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "bash": 0,
 }
 _SPAWN_DOMAIN_RANK = 6
-SPAWN_EXPOSURE_DOMAINS: frozenset[CapabilityDomain] = frozenset(
-    {"workspace_read", "workspace_write", "web", "host_command"}
+_NON_COMMAND_SPAWN_DOMAINS: frozenset[CapabilityDomain] = frozenset(
+    {"workspace_read", "workspace_write", "web"}
+)
+SPAWN_EXPOSURE_DOMAINS: frozenset[CapabilityDomain] = (
+    _NON_COMMAND_SPAWN_DOMAINS | frozenset({"host_command"})
 )
 
 
 def is_spawn_permitted(policy: RunPermissionPolicy) -> bool:
-    """判定运行策略是否启用了工作区读写、网页或本机命令域，作为 spawn 暴露的纵深门禁。"""
-    return bool(policy.enabled_domains & SPAWN_EXPOSURE_DOMAINS)
+    """判定运行策略是否启用了有效子代理前置能力域（仅开 host_command 时须配工作区）。"""
+    if policy.enabled_domains & _NON_COMMAND_SPAWN_DOMAINS:
+        return True
+    return (
+        "host_command" in policy.enabled_domains and policy.workspace_root is not None
+    )
 
 
 def spawn_grants_host_command(profile: str, policy: RunPermissionPolicy) -> bool:

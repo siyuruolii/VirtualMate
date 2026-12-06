@@ -1052,6 +1052,111 @@ class BackgroundSubagentCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stop_res.status, "cancelled")
                     self.assertFalse(EventInbox(conn).has_pending(role.id))
 
+                    # 4b) Background subagent timeout preserves inner timeout wording, progress, and error trace
+                    from collections.abc import AsyncGenerator
+
+                    from virtualmate.agent import (
+                        BackgroundSubagentOutcome,
+                        run_background_subagent,
+                    )
+                    from virtualmate.agent.provider_events import (
+                        AssistantDoneEvent,
+                        AssistantMessageEvent,
+                    )
+                    from virtualmate.messages import TextContent, Usage
+
+                    class _TimeoutSubagentModel:
+                        def __init__(self) -> None:
+                            self._round = 0
+
+                        async def stream_response(
+                            self, request: object, stop: asyncio.Event
+                        ) -> AsyncGenerator[AssistantMessageEvent]:
+                            """先返回一轮工具调用并在第二轮挂起等待超时，验证超时文案、进度与错误轨迹。"""
+                            del request
+                            idx = self._round
+                            self._round += 1
+                            if idx == 0:
+                                tc = ToolCallContent(
+                                    tool_call_id="tc-sub-to-1",
+                                    name="get_local_time",
+                                    arguments={},
+                                )
+                                yield AssistantDoneEvent(
+                                    reason="toolUse",
+                                    message=AssistantSnapshot(
+                                        content=(
+                                            TextContent(text="正在核对文件进度"),
+                                            tc,
+                                        ),
+                                        usage=Usage(input_tokens=10, output_tokens=5),
+                                        finish_reason="tool_calls",
+                                    ),
+                                )
+                                return
+                            while not stop.is_set():
+                                await asyncio.sleep(0.01)
+                            yield AssistantDoneEvent(
+                                reason="interrupted",
+                                message=AssistantSnapshot(
+                                    content=(),
+                                    usage=Usage(input_tokens=5, output_tokens=0),
+                                    finish_reason="interrupted",
+                                ),
+                            )
+
+                    async def _exec_timeout(
+                        stop_ev: asyncio.Event,
+                        report: object,
+                    ) -> BackgroundSubagentOutcome:
+                        """启动带短暂超时参数的真实 run_background_subagent 验证看门狗协作。"""
+                        assert callable(report)
+                        return await run_background_subagent(
+                            task="超时的后台任务",
+                            profile="research",
+                            model=_TimeoutSubagentModel(),
+                            parent_tools=(local_time_tool(),),
+                            parent_policy=RunPermissionPolicy(
+                                enabled_domains=frozenset({"core", "workspace_read"}),
+                                workspace_root=ws,
+                            ),
+                            timeout_seconds=0.25,
+                            stop=stop_ev,
+                            on_live_progress=report,
+                            role_id=role.id,
+                        )
+
+                    snap_to = await port.launch_subagent(
+                        BackgroundSubagentLaunchRequest(
+                            summary="超时后台子代理",
+                            profile="research",
+                            timeout_seconds=0.25,
+                            origin_run_id="run-to-parent",
+                            origin_tool_call_id="tc-to-parent",
+                            metadata_json='{"profile":"research"}',
+                            execute=_exec_timeout,
+                        )
+                    )
+                    for _ in range(100):
+                        row = TaskRegistry(conn).get(snap_to.task_id)
+                        if row is not None and row.status == "timed_out":
+                            break
+                        await asyncio.sleep(0.05)
+                    timed_out_row = TaskRegistry(conn).get(snap_to.task_id)
+                    assert timed_out_row is not None
+                    self.assertEqual(timed_out_row.status, "timed_out")
+                    self.assertIn("超时", timed_out_row.error_message or "")
+                    self.assertIn("正在核对文件进度", timed_out_row.output_tail)
+                    self.assertNotIn("子代理执行已停止", timed_out_row.output_tail)
+                    to_traces = [
+                        tr
+                        for tr in traces
+                        if tr.attributes.get("task_id") == snap_to.task_id
+                    ]
+                    self.assertEqual(len(to_traces), 1)
+                    self.assertEqual(to_traces[0].status, "error")
+                    self.assertEqual(to_traces[0].spans[0].error_type, "tool_error")
+
                     # 5) Startup reconciliation marks leftover running subagent as interrupted
                     TaskRegistry(conn).create(
                         role.id,

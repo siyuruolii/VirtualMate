@@ -1230,6 +1230,14 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                         )
                     )
                 )
+            self.assertFalse(
+                is_spawn_permitted(
+                    RunPermissionPolicy(
+                        enabled_domains=frozenset({"core", "memory", "host_command"}),
+                        workspace_root=None,
+                    )
+                )
+            )
 
             full_policy = RunPermissionPolicy(
                 enabled_domains=frozenset(
