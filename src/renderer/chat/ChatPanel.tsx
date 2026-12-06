@@ -22,11 +22,13 @@ import {
   type ImageMimeType,
   type ModelSelectInput,
   type ModelsState,
+  type PendingInputMode,
   type Role,
 } from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
 import { BackgroundTasksBar } from "./BackgroundTasksBar";
 import { ContextUsageBar } from "./ContextUsageBar";
+import { PendingInputsBar } from "./PendingInputsBar";
 import {
   ACCEPTED_IMAGE_MIME_TYPES,
   MAX_PENDING_IMAGES,
@@ -318,8 +320,15 @@ export function ChatPanel({
   modelUpdating = false,
   pendingImages,
   busy,
+  consolidating = false,
+  enqueuing = false,
   onPendingImagesChange,
   onSend,
+  onEnqueue,
+  onUpdatePendingInput,
+  onRemovePendingInput,
+  onResumePendingInputs,
+  onClearPendingInputs,
   onStop,
   onRecover,
   onResolveApproval,
@@ -336,10 +345,20 @@ export function ChatPanel({
   modelUpdating?: boolean;
   pendingImages: PendingImage[];
   busy: boolean;
+  consolidating?: boolean;
+  enqueuing?: boolean;
   onPendingImagesChange: (
     updater: (current: PendingImage[]) => PendingImage[],
   ) => void;
   onSend: (text: string, images: ChatImageUpload[]) => Promise<boolean>;
+  onEnqueue: (text: string, mode: PendingInputMode) => Promise<boolean>;
+  onUpdatePendingInput: (
+    inputId: string,
+    patch: { text?: string; mode?: PendingInputMode },
+  ) => Promise<boolean>;
+  onRemovePendingInput: (inputId: string) => Promise<boolean>;
+  onResumePendingInputs: () => Promise<boolean>;
+  onClearPendingInputs?: () => Promise<boolean>;
   onStop: (id: string) => void;
   onRecover: (action: "continue" | "retry") => void;
   onResolveApproval: (
@@ -361,9 +380,11 @@ export function ChatPanel({
   const end = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lightboxCloseRef = useRef<HTMLButtonElement>(null);
-  const { entries, run, toolIntents } = chat;
+  const { entries, run, toolIntents, pendingInputs } = chat;
   const recovery = chat.recovery;
-  const blocked = busy || !!run;
+  const isRunning = Boolean(run);
+  const isMidRunOrConsolidating = Boolean(run || consolidating);
+  const attachmentsLocked = busy || isMidRunOrConsolidating;
   const pendingApproval = run?.pendingApproval;
   const visionStatus = useMemo(
     () => resolveVisionCapability(modelsState),
@@ -372,7 +393,11 @@ export function ChatPanel({
   const hasPendingImages = pendingImages.length > 0;
   const visionMissing = hasPendingImages && !visionStatus.enabled;
   const canSubmit =
-    !blocked && (Boolean(draft.trim()) || hasPendingImages) && !visionMissing;
+    !busy &&
+    !isMidRunOrConsolidating &&
+    (Boolean(draft.trim()) || hasPendingImages) &&
+    !visionMissing;
+  const canSubmitText = !busy && !enqueuing && Boolean(draft.trim());
 
   const usageMetrics = useMemo(
     () => computeChatUsageMetrics(entries, contextStats),
@@ -402,7 +427,7 @@ export function ChatPanel({
   }, [lightboxImage]);
 
   async function addImageFiles(files: File[]) {
-    if (!files.length || blocked) return;
+    if (!files.length || attachmentsLocked) return;
     const plan = planImageAdditions(
       pendingImages.length,
       files.map((file) => ({
@@ -440,7 +465,6 @@ export function ChatPanel({
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (blocked) return;
     const files: File[] = [];
     const items = event.clipboardData?.items;
     if (items) {
@@ -457,6 +481,12 @@ export function ChatPanel({
     }
     if (files.length > 0) {
       event.preventDefault();
+      if (attachmentsLocked) {
+        if (isMidRunOrConsolidating) {
+          setImageError("运行或记忆整理中暂不支持附带图片，请发送纯文本。");
+        }
+        return;
+      }
       void addImageFiles(files);
     }
   }
@@ -467,8 +497,9 @@ export function ChatPanel({
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>) {
-    if (blocked || !hasDraggedFiles(event.dataTransfer)) return;
+    if (busy || !hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
+    if (isMidRunOrConsolidating) return;
     event.dataTransfer.dropEffect = "copy";
     if (!dragActive) {
       setDragActive(true);
@@ -486,7 +517,12 @@ export function ChatPanel({
     if (!hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
     setDragActive(false);
-    if (blocked) return;
+    if (attachmentsLocked) {
+      if (isMidRunOrConsolidating) {
+        setImageError("运行或记忆整理中暂不支持附带图片，请发送纯文本。");
+      }
+      return;
+    }
     const dropped = Array.from(event.dataTransfer.files ?? []);
     if (dropped.length > 0) {
       void addImageFiles(dropped);
@@ -513,33 +549,79 @@ export function ChatPanel({
     }
   }
 
+  async function submitEnqueue(mode: PendingInputMode) {
+    if (!canSubmitText) return;
+    if (await onEnqueue(draft, mode)) {
+      setDraft("");
+      setImageError("");
+    }
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
+    if (isMidRunOrConsolidating) {
+      await submitEnqueue("queue");
+      return;
+    }
     await submitDraft();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229
+      event.key !== "Enter" ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229
     ) {
+      return;
+    }
+    if (event.shiftKey) {
+      return;
+    }
+    if (isRunning) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        event.preventDefault();
+        void submitEnqueue("steer");
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        void submitEnqueue("queue");
+      }
+      return;
+    }
+    if (consolidating) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        void submitEnqueue("queue");
+      }
+      return;
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       void submitDraft();
     }
   }
 
+  const placeholder = isRunning
+    ? "运行中：Enter 排队发送，Ctrl+Enter 转向纠偏（Shift+Enter 换行）"
+    : consolidating
+      ? "记忆整理中：可先输入并按 Enter 排队发送"
+      : `和${role.name}说点什么…（Enter 发送，Shift+Enter 换行）`;
+
   let prevVisibleIso: string | null = null;
 
   return (
     <div
-      className={`chat-pane ${dragActive && !blocked ? "drag-active" : ""}`}
+      className={`chat-pane ${dragActive && !attachmentsLocked ? "drag-active" : ""}`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <div className="messages" aria-live="polite" aria-busy={blocked}>
+      <div
+        className="messages"
+        aria-live="polite"
+        aria-busy={busy || isRunning}
+      >
         {!entries.length && !run && (
           <div className="chat-empty">
             <RoleAvatar role={role} size="lg" />
@@ -659,6 +741,19 @@ export function ChatPanel({
           onDismissTask={onDismissTask}
         />
       )}
+      {(pendingInputs?.items.length ?? 0) > 0 && (
+        <PendingInputsBar
+          roleId={role.id}
+          pendingInputs={pendingInputs}
+          isRunning={isRunning}
+          consolidating={consolidating}
+          busy={busy || enqueuing}
+          onUpdateItem={onUpdatePendingInput}
+          onRemoveItem={onRemovePendingInput}
+          onResume={onResumePendingInputs}
+          onClearAll={onClearPendingInputs}
+        />
+      )}
       <form className="composer" onSubmit={send}>
         <input
           ref={fileInputRef}
@@ -692,7 +787,7 @@ export function ChatPanel({
                       img.label ? `移除图片 ${img.label}` : "移除图片"
                     }
                     data-testid={`remove-pending-image-${img.id}`}
-                    disabled={blocked}
+                    disabled={attachmentsLocked}
                     onClick={() => removePendingImage(img.id)}
                   >
                     ×
@@ -735,7 +830,7 @@ export function ChatPanel({
               type="button"
               className="quiet"
               data-testid="vision-open-settings-btn"
-              disabled={blocked}
+              disabled={attachmentsLocked}
               onClick={onManageModels}
             >
               前往模型设置
@@ -754,8 +849,8 @@ export function ChatPanel({
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           rows={3}
-          placeholder={`和${role.name}说点什么…（Enter 发送，Shift+Enter 换行）`}
-          disabled={blocked}
+          placeholder={placeholder}
+          disabled={busy}
         />
         <div className="composer-toolbar">
           <div className="composer-tools">
@@ -764,15 +859,21 @@ export function ChatPanel({
               className="attach-image-button"
               data-testid="attach-image-btn"
               aria-label="添加图片"
-              title="添加图片（最多 4 张，支持 PNG/JPEG/WebP/GIF）"
-              disabled={blocked || pendingImages.length >= MAX_PENDING_IMAGES}
+              title={
+                isMidRunOrConsolidating
+                  ? "运行或记忆整理中暂不支持附带图片"
+                  : "添加图片（最多 4 张，支持 PNG/JPEG/WebP/GIF）"
+              }
+              disabled={
+                attachmentsLocked || pendingImages.length >= MAX_PENDING_IMAGES
+              }
               onClick={() => fileInputRef.current?.click()}
             >
               +
             </button>
             <ModelPicker
               modelsState={modelsState}
-              disabled={blocked}
+              disabled={attachmentsLocked}
               updating={modelUpdating}
               onSelectModels={onSelectModels}
               onManageModels={onManageModels}
@@ -781,12 +882,43 @@ export function ChatPanel({
           </div>
           <div className="composer-actions">
             {run ? (
+              <>
+                <button
+                  type="button"
+                  className="quiet"
+                  data-testid="enqueue-steer-btn"
+                  disabled={!canSubmitText}
+                  title="当前工具完成后立即转向（Ctrl+Enter / Cmd+Enter）"
+                  onClick={() => void submitEnqueue("steer")}
+                >
+                  转向
+                </button>
+                <button
+                  type="button"
+                  data-testid="enqueue-queue-btn"
+                  disabled={!canSubmitText}
+                  title="等待本轮结束后按顺序发送（Enter）"
+                  onClick={() => void submitEnqueue("queue")}
+                >
+                  排队
+                </button>
+                <button
+                  type="button"
+                  disabled={run.stopping}
+                  onClick={() => onStop(run.id)}
+                >
+                  停止
+                </button>
+              </>
+            ) : consolidating ? (
               <button
                 type="button"
-                disabled={run.stopping}
-                onClick={() => onStop(run.id)}
+                data-testid="enqueue-queue-btn"
+                disabled={!canSubmitText}
+                title="等待记忆整理结束后按顺序发送（Enter）"
+                onClick={() => void submitEnqueue("queue")}
               >
-                停止
+                排队
               </button>
             ) : (
               <>
@@ -809,7 +941,7 @@ export function ChatPanel({
         </div>
       </form>
 
-      {dragActive && !blocked && (
+      {dragActive && !attachmentsLocked && (
         <div
           className="chat-drop-overlay"
           data-testid="chat-drop-overlay"

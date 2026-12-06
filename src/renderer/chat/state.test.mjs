@@ -1339,3 +1339,167 @@ test("chat.stop cancellation outcome and agent_end preserve backgroundTasks and 
   );
   assert.deepEqual(chat.dismissedTaskIds, ["task-old"]);
 });
+
+test("syncHistory hydrates pendingInputs and applyUpdate handles event=null entry and pending_inputs", () => {
+  const pendingOne = {
+    id: "pin-1",
+    text: "先查一下日志",
+    mode: "queue",
+    created_at: "2026-12-06T00:00:01Z",
+  };
+  const pendingSteer = {
+    id: "pin-2",
+    text: "改成只看 error",
+    mode: "steer",
+    created_at: "2026-12-06T00:00:02Z",
+  };
+
+  // 1. syncHistory hydrates pending_inputs
+  let chat = syncHistory(emptyChat, {
+    entries: [],
+    recovery: null,
+    active_run_id: "run-1",
+    pending_approval: null,
+    pending_inputs: { items: [pendingOne], paused: false },
+  });
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne],
+    paused: false,
+  });
+
+  // syncHistory without pending_inputs preserves existing pendingInputs
+  chat = syncHistory(chat, {
+    entries: [],
+    recovery: null,
+    active_run_id: "run-1",
+    pending_approval: null,
+  });
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne],
+    paused: false,
+  });
+
+  // 2. applyUpdate with event=null + pending_inputs only
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 2,
+    event: null,
+    entry: null,
+    outcome: null,
+    pending_inputs: { items: [pendingOne, pendingSteer], paused: false },
+  });
+  assert.equal(chat.lastSequence, 2);
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne, pendingSteer],
+    paused: false,
+  });
+
+  // Stale sequence is ignored
+  const stale = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 2,
+    event: null,
+    entry: null,
+    outcome: null,
+    pending_inputs: { items: [], paused: false },
+  });
+  assert.equal(stale, chat);
+
+  // 3. applyUpdate with event=null + entry (e.g. steered UserMessage or batch user_entries) merges without duplicating
+  const steeredEntry = {
+    entry_id: "e-steer-1",
+    conversation_id: "c1",
+    position: 3,
+    created_at: "2026-12-06T00:00:03Z",
+    message: {
+      message_id: "m-steer-1",
+      role: "user",
+      content: [{ type: "text", text: "改成只看 error" }],
+    },
+  };
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 3,
+    event: null,
+    entry: steeredEntry,
+    outcome: null,
+  });
+  assert.equal(chat.lastSequence, 3);
+  assert.deepEqual(chat.entries, [steeredEntry]);
+
+  // Duplicate entry with higher sequence updates sequence without duplicating entry
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 4,
+    event: null,
+    entry: steeredEntry,
+    outcome: null,
+    pending_inputs: { items: [pendingOne], paused: false },
+  });
+  assert.equal(chat.lastSequence, 4);
+  assert.equal(chat.entries.length, 1);
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne],
+    paused: false,
+  });
+
+  // 4. outcome preserves pendingInputs and subsequent paused update sets paused=true
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 5,
+    event: {
+      run_id: "run-1",
+      type: "agent_end",
+      status: "cancelled",
+      error: null,
+    },
+    entry: null,
+    outcome: {
+      run_id: "run-1",
+      status: "cancelled",
+      error: null,
+      warning: null,
+      recovery: "continue",
+    },
+  });
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.recovery, "continue");
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne],
+    paused: false,
+  });
+
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 6,
+    event: null,
+    entry: null,
+    outcome: null,
+    pending_inputs: { items: [pendingOne], paused: true },
+  });
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne],
+    paused: true,
+  });
+
+  // 5. agent_end without outcome also preserves pendingInputs
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 7,
+    event: { run_id: "run-2", type: "agent_start" },
+    entry: null,
+    outcome: null,
+  });
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 8,
+    event: { run_id: "run-2", type: "agent_end", status: "ok", error: null },
+    entry: null,
+    outcome: null,
+  });
+  assert.equal(chat.run, undefined);
+  assert.deepEqual(chat.pendingInputs, {
+    items: [pendingOne],
+    paused: true,
+  });
+});
