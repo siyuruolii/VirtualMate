@@ -792,7 +792,7 @@ class Chat:
         if mode not in ("steer", "queue"):
             raise ValueError("待发输入模式仅支持 steer 或 queue。")
 
-        if not self.has_active_run(role_id):
+        if not self.has_active_run(role_id) and role_id not in self._pending_paused:
             run_id = self.start(role_id, text=text)
             return EnqueueInputResult(
                 kind="started",
@@ -862,9 +862,16 @@ class Chat:
             self._auto_reject_pending_approval_for_steer(role_id)
         return self.pending_inputs_state(role_id)
 
-    def remove_pending_input(self, role_id: str, input_id: str) -> PendingInputsState:
-        """从指定角色内存待发队列移除条目；队列清空时同步解除暂停状态。"""
+    def remove_pending_input(
+        self, role_id: str, input_id: str | None = None
+    ) -> PendingInputsState:
+        """从指定角色内存待发队列移除单条或全部条目；队列清空时同步解除暂停状态。"""
         self.roles.get(role_id)
+        if input_id is None:
+            self._pending_inputs.pop(role_id, None)
+            self._pending_paused.discard(role_id)
+            self.emit_pending_inputs(role_id)
+            return self.pending_inputs_state(role_id)
         records = self._pending_inputs.get(role_id, [])
         index = next(
             (idx for idx, item in enumerate(records) if item.id == input_id), None

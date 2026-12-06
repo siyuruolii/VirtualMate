@@ -218,9 +218,9 @@ class UpdatePendingInput(ForRole):
 
 
 class RemovePendingInput(ForRole):
-    """从内存中移除指定角色单条待发消息的请求参数。"""
+    """从内存中移除指定角色单条或全部待发消息的请求参数（input_id 为空时清空）。"""
 
-    input_id: str
+    input_id: str | None = None
 
 
 class ListMemories(ForRole):

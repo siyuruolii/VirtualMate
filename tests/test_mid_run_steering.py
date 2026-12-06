@@ -1219,6 +1219,157 @@ class ChatPendingQueueAndSteeringTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 await chat_i.close()
 
+    async def test_flush_failure_skips_consume_steering_and_pauses_queue(self) -> None:
+        # 1) Direct loop guard: stop.set() during TurnEndEvent skips consume_steering()
+        stop_ev = asyncio.Event()
+        consumed_calls = 0
+        steers = [
+            UserMessage(message_id="s-direct", content=(TextContent(text="steer"),))
+        ]
+        tick_direct = _make_tick_tool()
+        model_direct = _ScriptedModel([(_call("d1", "tick", step=1),), "never"])
+
+        def on_ev(ev: AgentEvent) -> None:
+            if isinstance(ev, TurnEndEvent):
+                stop_ev.set()
+
+        def consume_direct() -> tuple[UserMessage, ...]:
+            nonlocal consumed_calls
+            consumed_calls += 1
+            return tuple(steers)
+
+        trace = await run_observed_turn(
+            RoleProfile(name="test", soul="soul"),
+            (),
+            model=model_direct,
+            tools=(tick_direct,),
+            stop=stop_ev,
+            has_steering=lambda: True,
+            consume_steering=consume_direct,
+            on_event=on_ev,
+        )
+        self.assertEqual(trace.status, "cancelled")
+        self.assertEqual(consumed_calls, 0)
+
+        # 2) Full Chat persistence failure: _flush_message_batch fails -> steered input stays paused in memory
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat_fail.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            role = roles.create("小岚", "耐心")
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            conn.executescript(
+                """
+                CREATE TRIGGER reject_assistant BEFORE INSERT ON conversation_entries
+                WHEN NEW.kind = 'message' AND json_extract(NEW.payload, '$.role') = 'assistant'
+                BEGIN SELECT RAISE(ABORT, 'synthetic batch write failure'); END;
+                """
+            )
+            outcomes: list[str] = []
+            tool_entered = asyncio.Event()
+            release_tool = asyncio.Event()
+
+            async def slow_step(
+                _args: dict[str, JsonValue], _report: object, _stop: object
+            ) -> ToolResult:
+                tool_entered.set()
+                await release_tool.wait()
+                return ToolResult.from_text("ok")
+
+            slow_tool = Tool(
+                definition=ToolDefinition(
+                    name="slow_step", description="slow", parameters={"type": "object"}
+                ),
+                execute=slow_step,
+                metadata=ToolMetadata(domain="core", risk_level="L0"),
+            )
+            model = _HookedModel([(_call("c1", "slow_step"),), "never"])
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                model,
+                _RecordingTraceSink(),
+                lambda u: outcomes.append(u.outcome.status) if u.outcome else None,
+                tools=(slow_tool,),
+            )
+            try:
+                chat.enqueue_input(role.id, "触发写库失败")
+                await asyncio.wait_for(tool_entered.wait(), timeout=5.0)
+                chat.enqueue_input(role.id, "保留的转向消息", mode="steer")
+                release_tool.set()
+
+                await _wait_for_condition(lambda: len(outcomes) == 1)
+                self.assertEqual(outcomes, ["error"])
+                state = chat.pending_inputs_state(role.id)
+                self.assertTrue(state.paused)
+                self.assertEqual(
+                    [item.text for item in state.items], ["保留的转向消息"]
+                )
+                timeline = conversations.timeline_for_role(role.id)
+                self.assertEqual(len(timeline), 1)
+                assert isinstance(timeline[0], MessageEntry)
+                self.assertEqual(message_text(timeline[0].message), "触发写库失败")
+            finally:
+                await chat.close()
+
+    async def test_paused_idle_enqueue_appends_and_atomic_clear_all_resets_pause(
+        self,
+    ) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "chat_paused.sqlite3")) as conn,
+        ):
+            roles = Roles(conn)
+            role = roles.create("小岚", "耐心")
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            outcomes: list[str] = []
+            req_started = asyncio.Event()
+            req_release = asyncio.Event()
+
+            async def gate(_req: ModelInput) -> None:
+                req_started.set()
+                await req_release.wait()
+
+            model = _HookedModel([("失败", "server_error", 500)], on_request={0: gate})
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                model,
+                _RecordingTraceSink(),
+                lambda u: outcomes.append(u.outcome.status) if u.outcome else None,
+            )
+            try:
+                chat.enqueue_input(role.id, "先发一条")
+                await asyncio.wait_for(req_started.wait(), timeout=5.0)
+                first = chat.enqueue_input(role.id, "暂停队列一", mode="queue")
+                self.assertEqual(first.kind, "enqueued")
+                req_release.set()
+                await _wait_for_condition(lambda: len(outcomes) == 1)
+                self.assertTrue(chat.pending_inputs_state(role.id).paused)
+
+                # While idle + paused, enqueue_input MUST enqueue rather than start ahead
+                second = chat.enqueue_input(role.id, "暂停队列二", mode="steer")
+                self.assertEqual(second.kind, "enqueued")
+                self.assertIsNone(second.run_id)
+                self.assertTrue(second.pending_inputs.paused)
+                self.assertEqual(
+                    [item.text for item in second.pending_inputs.items],
+                    ["暂停队列一", "暂停队列二"],
+                )
+                self.assertEqual(len(model.requests), 1)
+
+                # Atomic clear-all (input_id=None) removes all items and clears paused
+                cleared = chat.remove_pending_input(role.id, None)
+                self.assertEqual(cleared.items, [])
+                self.assertFalse(cleared.paused)
+            finally:
+                await chat.close()
+
 
 if __name__ == "__main__":
     unittest.main()

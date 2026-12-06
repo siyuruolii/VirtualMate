@@ -2999,12 +2999,44 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
                             [wait_id],
                         )
 
-                        resumed = send_and_read_response(
+                        # While idle + paused, chat.enqueue appends instead of starting ahead
+                        enq_paused = send_and_read_response(
                             process.stdin,
                             process.stdout,
                             11,
-                            "chat.pending_resume",
+                            "chat.enqueue",
                             role_id=role_id,
+                            text="暂停追加",
+                            mode="queue",
+                        )
+                        self.assertEqual(enq_paused["result"]["kind"], "enqueued")
+                        self.assertTrue(
+                            enq_paused["result"]["pending_inputs"]["paused"]
+                        )
+                        self.assertEqual(
+                            len(enq_paused["result"]["pending_inputs"]["items"]), 2
+                        )
+
+                        # Atomic clear-all with input_id=None clears all and resets paused=False
+                        cleared_all = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            12,
+                            "chat.pending_remove",
+                            role_id=role_id,
+                            input_id=None,
+                        )
+                        self.assertEqual(cleared_all["result"]["items"], [])
+                        self.assertFalse(cleared_all["result"]["paused"])
+
+                        # Enqueue again when idle starts immediately and finishes
+                        resumed = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            13,
+                            "chat.enqueue",
+                            role_id=role_id,
+                            text="恢复后继续",
                         )
                         self.assertEqual(resumed["result"]["kind"], "started")
                         run_id_3 = resumed["result"]["run_id"]
@@ -3018,5 +3050,18 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
                             ):
                                 self.assertEqual(update["outcome"]["status"], "ok")
                                 break
+
+                        # Also verify chat.pending_resume on a paused queue
+                        enq_empty_resume = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            14,
+                            "chat.pending_resume",
+                            role_id=role_id,
+                        )
+                        self.assertEqual(
+                            enq_empty_resume["result"]["pending_inputs"]["paused"],
+                            False,
+                        )
                     finally:
                         process.stdin.close()

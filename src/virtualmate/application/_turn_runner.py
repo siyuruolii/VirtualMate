@@ -508,6 +508,8 @@ class _ChatTurnRunner:
 
     def _consume_steering(self) -> tuple[UserMessage, ...]:
         """在轮次收尾后原子弹出全部 steer 文本并单事务落盘为新用户消息。"""
+        if self._save_failed or self._turn.stop.is_set():
+            return ()
         texts = self._host.pop_steering_inputs(self._turn.role_id)
         if not texts:
             return ()

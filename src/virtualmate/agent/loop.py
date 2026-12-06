@@ -638,6 +638,8 @@ async def run_agent_loop(
                 error_kind=error_kind,
                 status_code=status_code,
             )
+            if stop.is_set() and status == "ok":
+                status = "cancelled"
             if status != "ok":
                 yield finish(status, error)
                 return
