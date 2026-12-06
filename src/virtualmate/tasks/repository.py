@@ -215,6 +215,7 @@ class TaskRegistry:
         exit_code: int | None = None,
         error_message: str | None = None,
         checkpoint_json: str | None = None,
+        metadata_json: str | None = None,
         now: str | None = None,
     ) -> BackgroundTask | None:
         """在调用方事务内将活动任务原子流转为终态；若不存在或已终态则返回 None。"""
@@ -236,7 +237,8 @@ class TaskRegistry:
                     error_message = ?,
                     output_tail = COALESCE(?, output_tail),
                     output_truncated = COALESCE(?, output_truncated),
-                    checkpoint_json = COALESCE(?, checkpoint_json)
+                    checkpoint_json = COALESCE(?, checkpoint_json),
+                    metadata_json = COALESCE(?, metadata_json)
                 WHERE id = ? AND status IN ('pending', 'running')
                 RETURNING {_TASK_COLUMNS}""",
             (
@@ -248,6 +250,7 @@ class TaskRegistry:
                 output_tail,
                 truncated_int,
                 checkpoint_json,
+                metadata_json,
                 normalized_id,
             ),
         ).fetchone()
@@ -263,6 +266,7 @@ class TaskRegistry:
         exit_code: int | None = None,
         error_message: str | None = None,
         checkpoint_json: str | None = None,
+        metadata_json: str | None = None,
         now: str | None = None,
     ) -> BackgroundTask | None:
         """在独立事务中将活动任务流转为终态并返回更新后的任务记录。"""
@@ -275,6 +279,7 @@ class TaskRegistry:
                 exit_code=exit_code,
                 error_message=error_message,
                 checkpoint_json=checkpoint_json,
+                metadata_json=metadata_json,
                 now=now,
             )
 

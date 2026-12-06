@@ -341,16 +341,21 @@ class TaskRegistryAndEventInboxStorageTest(unittest.TestCase):
                     now="2026-12-06T00:00:01+00:00",
                 )
 
-                # Atomic task completion + inbox enqueue in single transaction
+                # Atomic task completion + inbox enqueue in single transaction (including optional metadata_json merge)
                 with conn:
                     done = registry.complete_in_tx(
                         t1.id,
                         "succeeded",
                         output_tail="ok",
                         exit_code=0,
+                        metadata_json='{"exit_code":0,"content_trust":"workspace"}',
                         now="2026-12-06T00:00:02+00:00",
                     )
                     assert done is not None
+                    self.assertEqual(
+                        done.metadata_json,
+                        '{"exit_code":0,"content_trust":"workspace"}',
+                    )
                     e1 = inbox.enqueue_in_tx(
                         role_a.id,
                         source="bash",

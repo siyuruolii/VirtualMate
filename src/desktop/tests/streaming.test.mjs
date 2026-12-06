@@ -176,6 +176,8 @@ test(
         first.request.tools.map((tool) => tool.name),
         [
           "get_local_time",
+          "task_output",
+          "task_stop",
           "search_memories",
           "search_history",
           "save_memory",
@@ -189,7 +191,7 @@ test(
           "delete_file",
           "web_search",
           "web_fetch",
-          "explore",
+          "spawn",
         ],
       );
       first.start();

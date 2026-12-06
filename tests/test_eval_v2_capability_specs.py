@@ -29,7 +29,7 @@ _EVAL_META_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _INTERNAL_TOOL_NAME_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(save_memory|archive_memory|search_memories|search_history|get_local_time|list_dir|glob|grep|web_fetch|delete_file|bash|explore)(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])(save_memory|archive_memory|search_memories|search_history|get_local_time|list_dir|glob|grep|web_fetch|delete_file|bash|spawn)(?![A-Za-z0-9_])"
 )
 
 

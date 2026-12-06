@@ -308,7 +308,7 @@ test(
             "web_search",
             "web_fetch",
             "bash",
-            "explore",
+            "spawn",
           ],
         );
         b1.start();

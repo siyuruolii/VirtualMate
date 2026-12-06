@@ -44,7 +44,7 @@ from .tool import (
     tool_execution_scope,
     tool_result,
 )
-from .tools.explore import EXPLORE_TOOL
+from .tools.spawn import SPAWN_TOOL
 from .tools.web_search import WEB_SEARCH_TOOL
 
 _CLOSING_UNTRUSTED_TAG_RE = re.compile(
@@ -596,7 +596,7 @@ async def execute_tool(
                 next_security = next_security.mark_tainted(source, local=is_local)
         else:
             next_security = next_security.mark_tainted(call.name, local=is_local)
-    if not outcome.message.is_error and call.name in (WEB_SEARCH_TOOL, EXPLORE_TOOL):
+    if not outcome.message.is_error and call.name in (WEB_SEARCH_TOOL, SPAWN_TOOL):
         raw_urls = outcome.message.metadata.get("result_urls")
         if isinstance(raw_urls, list):
             valid_urls: list[str] = []

@@ -15,6 +15,9 @@ from .evaluator import (
     MAX_INTENT_CHARS as MAX_INTENT_CHARS,
 )
 from .evaluator import (
+    SPAWN_EXPOSURE_DOMAINS as SPAWN_EXPOSURE_DOMAINS,
+)
+from .evaluator import (
     WORKSPACE_PATH_TOOLS as WORKSPACE_PATH_TOOLS,
 )
 from .evaluator import (
@@ -33,7 +36,13 @@ from .evaluator import (
     filter_permitted_tools as filter_permitted_tools,
 )
 from .evaluator import (
+    is_spawn_permitted as is_spawn_permitted,
+)
+from .evaluator import (
     should_expose_tool_search as should_expose_tool_search,
+)
+from .evaluator import (
+    spawn_grants_host_command as spawn_grants_host_command,
 )
 from .models import (
     Allow as Allow,

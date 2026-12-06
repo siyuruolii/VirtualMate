@@ -115,6 +115,7 @@ from .memory import (
 from .memory import run_memory_consolidation as run_memory_consolidation
 from .memory import run_pre_compaction_flush as run_pre_compaction_flush
 from .memory import select_core_memories as select_core_memories
+from .permission import SPAWN_EXPOSURE_DOMAINS as SPAWN_EXPOSURE_DOMAINS
 from .permission import Allow as Allow
 from .permission import ApprovalDetails as ApprovalDetails
 from .permission import ApprovalGate as ApprovalGate
@@ -130,22 +131,32 @@ from .permission import check_url_ssrf_precheck as check_url_ssrf_precheck
 from .permission import default_permission_policy as default_permission_policy
 from .permission import extract_user_urls as extract_user_urls
 from .permission import filter_permitted_tools as filter_permitted_tools
+from .permission import is_spawn_permitted as is_spawn_permitted
 from .permission import normalize_url as normalize_url
 from .permission import should_expose_tool_search as should_expose_tool_search
+from .permission import spawn_grants_host_command as spawn_grants_host_command
 from .provider_events import AssistantRetryEvent as AssistantRetryEvent
 from .provider_events import ProviderErrorKind as ProviderErrorKind
 from .subagent import SUBAGENT_ALLOWED_DOMAINS as SUBAGENT_ALLOWED_DOMAINS
+from .subagent import SUBAGENT_GENERAL_TOOLS as SUBAGENT_GENERAL_TOOLS
 from .subagent import SUBAGENT_MAX_MODEL_REQUESTS as SUBAGENT_MAX_MODEL_REQUESTS
 from .subagent import SUBAGENT_MAX_OUTPUT_CHARS as SUBAGENT_MAX_OUTPUT_CHARS
 from .subagent import SUBAGENT_MAX_OUTPUT_TOKENS as SUBAGENT_MAX_OUTPUT_TOKENS
+from .subagent import SUBAGENT_PROFILE_DOMAINS as SUBAGENT_PROFILE_DOMAINS
+from .subagent import SUBAGENT_PROFILE_TOOLS as SUBAGENT_PROFILE_TOOLS
 from .subagent import SUBAGENT_READ_ONLY_TOOLS as SUBAGENT_READ_ONLY_TOOLS
+from .subagent import SUBAGENT_SCRIPTING_TOOLS as SUBAGENT_SCRIPTING_TOOLS
 from .subagent import build_subagent_instructions as build_subagent_instructions
 from .subagent import build_subagent_policy as build_subagent_policy
-from .subagent import create_explore_tool as create_explore_tool
+from .subagent import create_spawn_tool as create_spawn_tool
 from .subagent import filter_subagent_tools as filter_subagent_tools
+from .subagent import resolve_subagent_max_rounds as resolve_subagent_max_rounds
+from .subagent import run_background_subagent as run_background_subagent
 from .subagent import run_subagent as run_subagent
-from .subagent import should_expose_explore as should_expose_explore
+from .subagent import should_expose_spawn as should_expose_spawn
 from .tasks import BackgroundBashLaunchRequest as BackgroundBashLaunchRequest
+from .tasks import BackgroundSubagentLaunchRequest as BackgroundSubagentLaunchRequest
+from .tasks import BackgroundSubagentOutcome as BackgroundSubagentOutcome
 from .tasks import BackgroundTaskPort as BackgroundTaskPort
 from .tasks import BackgroundTaskSnapshot as BackgroundTaskSnapshot
 from .tasks import BackgroundTaskStopResult as BackgroundTaskStopResult
@@ -167,7 +178,6 @@ from .tools import ARCHIVE_MEMORY_TOOL as ARCHIVE_MEMORY_TOOL
 from .tools import COMMAND_TOOL_NAME as COMMAND_TOOL_NAME
 from .tools import DELETE_FILE_TOOL as DELETE_FILE_TOOL
 from .tools import EDIT_FILE_TOOL as EDIT_FILE_TOOL
-from .tools import EXPLORE_TOOL as EXPLORE_TOOL
 from .tools import GLOB_TOOL as GLOB_TOOL
 from .tools import GREP_TOOL as GREP_TOOL
 from .tools import LIST_DIR_TOOL as LIST_DIR_TOOL
@@ -176,17 +186,31 @@ from .tools import READ_FILE_TOOL as READ_FILE_TOOL
 from .tools import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
 from .tools import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL
 from .tools import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
+from .tools import (
+    SPAWN_BACKGROUND_MAX_MODEL_REQUESTS as SPAWN_BACKGROUND_MAX_MODEL_REQUESTS,
+)
+from .tools import (
+    SPAWN_BACKGROUND_MAX_TIMEOUT_SECONDS as SPAWN_BACKGROUND_MAX_TIMEOUT_SECONDS,
+)
+from .tools import SPAWN_SYNC_MAX_MODEL_REQUESTS as SPAWN_SYNC_MAX_MODEL_REQUESTS
+from .tools import (
+    SPAWN_SYNC_MAX_TIMEOUT_SECONDS as SPAWN_SYNC_MAX_TIMEOUT_SECONDS,
+)
+from .tools import SPAWN_TOOL as SPAWN_TOOL
 from .tools import TASK_OUTPUT_TOOL as TASK_OUTPUT_TOOL
 from .tools import TASK_STOP_TOOL as TASK_STOP_TOOL
 from .tools import TOOL_SEARCH_TOOL as TOOL_SEARCH_TOOL
 from .tools import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .tools import WEB_SEARCH_TOOL as WEB_SEARCH_TOOL
 from .tools import WRITE_FILE_TOOL as WRITE_FILE_TOOL
+from .tools import BackgroundSubagentLauncher as BackgroundSubagentLauncher
 from .tools import ShellProcessHandle as ShellProcessHandle
+from .tools import SubagentOutcome as SubagentOutcome
+from .tools import SubagentProfile as SubagentProfile
+from .tools import SubagentRunner as SubagentRunner
 from .tools import bash_tool as bash_tool
 from .tools import delete_file_tool as delete_file_tool
 from .tools import edit_file_tool as edit_file_tool
-from .tools import explore_tool as explore_tool
 from .tools import glob_tool as glob_tool
 from .tools import grep_tool as grep_tool
 from .tools import list_dir_tool as list_dir_tool
@@ -194,6 +218,7 @@ from .tools import local_time_tool as local_time_tool
 from .tools import memory_tools as memory_tools
 from .tools import read_file_tool as read_file_tool
 from .tools import spawn_shell_process as spawn_shell_process
+from .tools import spawn_tool as spawn_tool
 from .tools import task_output_tool as task_output_tool
 from .tools import task_stop_tool as task_stop_tool
 from .tools import tool_search_tool as tool_search_tool

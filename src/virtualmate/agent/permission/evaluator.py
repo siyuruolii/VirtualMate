@@ -10,8 +10,8 @@ from pydantic import JsonValue, ValidationError
 
 from .._redaction import scrub_text
 from ..tool import MAX_INTENT_CHARS as MAX_INTENT_CHARS
-from ..tool import CapabilityDomain, Tool, format_validation_error
-from ..tools.explore import EXPLORE_TOOL
+from ..tool import CapabilityDomain, RiskLevel, Tool, format_validation_error
+from ..tools.spawn import SPAWN_BACKGROUND_MAX_TIMEOUT_SECONDS, SPAWN_TOOL
 from .models import (
     Allow,
     ApprovalDetails,
@@ -74,12 +74,31 @@ _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "web_fetch": 1,
     "bash": 0,
 }
-_EXPLORE_DOMAIN_RANK = 6
+_SPAWN_DOMAIN_RANK = 6
+_NON_COMMAND_SPAWN_DOMAINS: frozenset[CapabilityDomain] = frozenset(
+    {"workspace_read", "workspace_write", "web"}
+)
+SPAWN_EXPOSURE_DOMAINS: frozenset[CapabilityDomain] = (
+    _NON_COMMAND_SPAWN_DOMAINS | frozenset({"host_command"})
+)
 
 
-def is_explore_permitted(policy: RunPermissionPolicy) -> bool:
-    """判定运行策略是否启用了工作区只读或网页域，作为 explore 暴露的纵深门禁。"""
-    return "workspace_read" in policy.enabled_domains or "web" in policy.enabled_domains
+def is_spawn_permitted(policy: RunPermissionPolicy) -> bool:
+    """判定运行策略是否启用了有效子代理前置能力域（仅开 host_command 时须配工作区）。"""
+    if policy.enabled_domains & _NON_COMMAND_SPAWN_DOMAINS:
+        return True
+    return (
+        "host_command" in policy.enabled_domains and policy.workspace_root is not None
+    )
+
+
+def spawn_grants_host_command(profile: str, policy: RunPermissionPolicy) -> bool:
+    """判定指定 spawn profile 在当前父策略下是否向子代理授予预授权本机命令执行能力。"""
+    return (
+        profile in ("scripting", "general")
+        and "host_command" in policy.enabled_domains
+        and policy.workspace_root is not None
+    )
 
 
 def should_expose_tool_search(permitted_tools: Sequence[Tool]) -> bool:
@@ -88,10 +107,10 @@ def should_expose_tool_search(permitted_tools: Sequence[Tool]) -> bool:
 
 
 def _tool_sort_rank(tool: Tool) -> tuple[int, int]:
-    """返回工具在规范域序中的 (域序, 域内序)；explore 固定位于全部内置域之后以稳固前缀缓存。"""
+    """返回工具在规范域序中的 (域序, 域内序)；spawn 固定位于全部内置域之后以稳固前缀缓存。"""
     name = tool.definition.name
-    if name == EXPLORE_TOOL:
-        return (_EXPLORE_DOMAIN_RANK, 0)
+    if name == SPAWN_TOOL:
+        return (_SPAWN_DOMAIN_RANK, 0)
     return (
         _DOMAIN_ORDER.get(tool.metadata.domain, 99),
         _CANONICAL_TOOL_ORDER.get(name, 999),
@@ -120,6 +139,7 @@ def check_core_invariants(
     workspace_root: Path | None,
     *,
     intent: str | None = None,
+    host_command_preapproved: bool = False,
 ) -> tuple[dict[str, JsonValue], Deny | None]:
     """执行 D11 不可绕过核心硬底线校验：敏感路径、恢复区屏蔽、cwd、灾难/挂死命令与 SSRF 预检。"""
     updated = dict(normalized_args)
@@ -167,6 +187,13 @@ def check_core_invariants(
         return updated, None
 
     if tool_name == "bash":
+        if host_command_preapproved and updated.get("background") is True:
+            return updated, Deny(
+                reason="子代理预授权模式下不允许启动后台异步命令。",
+                error_type="invalid_args",
+                code="invalid_args",
+                intent=intent,
+            )
         raw_command = updated.get("command")
         raw_cwd = updated.get("cwd")
         if (
@@ -234,12 +261,68 @@ def check_core_invariants(
     return updated, None
 
 
+def _spawn_granted_capabilities(
+    profile: str, policy: RunPermissionPolicy | None
+) -> tuple[str, ...]:
+    """生成指定 spawn profile 实际授予子代理的能力清单摘要，供启动前审批卡片展示。"""
+    if policy is None:
+        return ("预授权同步本机命令（bash）",)
+    domains = policy.enabled_domains
+    capabilities: list[str] = []
+    if "workspace_read" in domains:
+        capabilities.append("工作区只读（list_dir/glob/read_file/grep）")
+    if "workspace_write" in domains and profile in ("scripting", "general"):
+        capabilities.append("工作区写入（write_file/edit_file，禁用 delete_file）")
+    if (
+        "host_command" in domains
+        and policy.workspace_root is not None
+        and profile in ("scripting", "general")
+    ):
+        capabilities.append("预授权同步本机命令（bash）")
+    if "web" in domains and profile == "general":
+        capabilities.append("公开网页检索与抓取（web_search/web_fetch）")
+    if "memory" in domains:
+        capabilities.append("记忆与历史只读（search_memories/search_history）")
+    if "core" in domains:
+        capabilities.append("基础核心（get_local_time）")
+    return tuple(capabilities)
+
+
 def _build_approval_display(
     tool_name: str,
     normalized_args: Mapping[str, JsonValue],
     workspace_root: Path | None = None,
+    *,
+    policy: RunPermissionPolicy | None = None,
 ) -> tuple[str, dict[str, JsonValue]]:
     """构造审批卡片的高亮原始高风险参数快照与简要摘要。"""
+    if tool_name == SPAWN_TOOL:
+        profile = str(normalized_args.get("profile") or "research")
+        task = str(normalized_args.get("task", ""))
+        preview = task if len(task) <= 48 else f"{task[:45]}..."
+        is_background = normalized_args.get("background") is True
+        timeout_value = normalized_args.get("timeout")
+        if timeout_value is None and is_background:
+            timeout_value = SPAWN_BACKGROUND_MAX_TIMEOUT_SECONDS
+        capabilities: list[JsonValue] = list(
+            _spawn_granted_capabilities(profile, policy)
+        )
+        mode = "后台异步（不阻塞对话）" if is_background else "同步执行"
+        spawn_display: dict[str, JsonValue] = {
+            "profile": profile,
+            "mode": mode,
+            "task": task,
+            "workspace": str(workspace_root) if workspace_root is not None else "",
+            "capabilities": capabilities,
+            "timeout": timeout_value,
+        }
+        if is_background:
+            spawn_display["background"] = True
+            return (
+                f"在后台启动子代理（{profile}，含本机命令权限）：{preview}",
+                spawn_display,
+            )
+        return f"启动子代理（{profile}，含本机命令权限）：{preview}", spawn_display
     if tool_name == "bash":
         command = str(normalized_args.get("command", ""))
         preview = command if len(command) <= 48 else f"{command[:45]}..."
@@ -361,10 +444,10 @@ def evaluate_decision(
             security,
         )
 
-    if tool_name == EXPLORE_TOOL and not is_explore_permitted(policy):
+    if tool_name == SPAWN_TOOL and not is_spawn_permitted(policy):
         return (
             Deny(
-                reason="当前未启用有效工作区只读或网页能力域，不允许调用 explore。",
+                reason="当前未启用有效工作区读写、网页或本机命令能力域，不允许调用 spawn。",
                 error_type="denied",
                 code="domain_disabled",
             ),
@@ -472,14 +555,29 @@ def evaluate_decision(
         )
 
     final_args, invariant_deny = check_core_invariants(
-        tool_name, normalized_args, workspace_root, intent=intent
+        tool_name,
+        normalized_args,
+        workspace_root,
+        intent=intent,
+        host_command_preapproved=policy.host_command_preapproved,
     )
     if invariant_deny is not None:
         return invariant_deny, next_security
 
-    needs_approval = (
-        tool.metadata.source == "external" or tool.metadata.requires_approval_always
+    spawn_profile = (
+        str(args_for_signature.get("profile", "research"))
+        if tool_name == SPAWN_TOOL
+        else ""
     )
+    is_spawn_cmd_approval = tool_name == SPAWN_TOOL and spawn_grants_host_command(
+        spawn_profile, policy
+    )
+    skip_bash_approval = tool_name == "bash" and policy.host_command_preapproved
+    needs_approval = tool.metadata.source == "external" or (
+        tool.metadata.requires_approval_always and not skip_bash_approval
+    )
+    if not needs_approval and is_spawn_cmd_approval:
+        needs_approval = True
     if not needs_approval and tool_name in ("write_file", "edit_file"):
         raw_path = str(final_args.get("path", ""))
         resolved_target, _ = resolve_fs_path(raw_path, workspace_root, allow_dot=False)
@@ -502,8 +600,9 @@ def evaluate_decision(
     if not needs_approval:
         return Allow(normalized_args=final_args, intent=intent), next_security
 
+    display_args = args_for_signature if tool_name == SPAWN_TOOL else final_args
     summary, display = _build_approval_display(
-        tool_name, final_args, workspace_root=workspace_root
+        tool_name, display_args, workspace_root=workspace_root, policy=policy
     )
     if next_security.local_tainted:
         sources_text = ", ".join(next_security.taint_sources) or "local_workspace"
@@ -514,12 +613,32 @@ def evaluate_decision(
         taint_warning = f"本轮已读取外部或工作区不可信内容（来源：{', '.join(next_security.taint_sources)}），请核对原始参数后再授权。"
     else:
         taint_warning = None
+    if (
+        is_spawn_cmd_approval
+        and spawn_profile == "general"
+        and "web" in policy.enabled_domains
+    ):
+        combo_warning = (
+            "高风险能力组合（general）：本次启动审批将同时授予子代理预授权本机命令（bash）与公开网页（web）能力，"
+            "子代理内命令将免逐次审批直接执行；请确认任务目标与工作区范围后再授权。"
+        )
+        taint_warning = (
+            f"{combo_warning}\n{taint_warning}"
+            if taint_warning is not None
+            else combo_warning
+        )
+    approval_domain: CapabilityDomain = (
+        "host_command" if is_spawn_cmd_approval else tool.metadata.domain
+    )
+    approval_risk_level: RiskLevel = (
+        "L3" if is_spawn_cmd_approval else tool.metadata.risk_level
+    )
     details = ApprovalDetails(
         approval_id=uuid4().hex,
         tool_call_id=tool_call_id,
         tool_name=tool_name,
-        domain=tool.metadata.domain,
-        risk_level=tool.metadata.risk_level,
+        domain=approval_domain,
+        risk_level=approval_risk_level,
         source=tool.metadata.source,
         summary=summary,
         display=display,
@@ -583,7 +702,7 @@ def filter_permitted_tools(
             continue
         if tool.metadata.domain not in policy.enabled_domains:
             continue
-        if name == EXPLORE_TOOL and not is_explore_permitted(policy):
+        if name == SPAWN_TOOL and not is_spawn_permitted(policy):
             continue
         if (
             name == "delete_file" or tool.metadata.domain == "host_command"

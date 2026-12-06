@@ -1289,12 +1289,12 @@ class BuildInstructionsTest(unittest.TestCase):
                 "archive_memory",
                 "search_memories",
                 "search_history",
-                "explore",
+                "spawn",
             ),
         )
         self.assertIn("操作文件或执行命令", both_search)
         self.assertIn("`get_local_time`", both_search)
-        self.assertIn("优先直接调用 `explore` 委派只读调研", both_search)
+        self.assertIn("优先调用 `spawn`", both_search)
         self.assertIn("少量简短文件", both_search)
         self.assertIn(write_bullet, both_search)
         self.assertIn(search_both_bullet, both_search)

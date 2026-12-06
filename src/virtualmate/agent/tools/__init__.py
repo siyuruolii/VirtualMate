@@ -12,8 +12,6 @@ from .delete_file import DELETE_FILE_TOOL as DELETE_FILE_TOOL
 from .delete_file import delete_file_tool as delete_file_tool
 from .edit_file import EDIT_FILE_TOOL as EDIT_FILE_TOOL
 from .edit_file import edit_file_tool as edit_file_tool
-from .explore import EXPLORE_TOOL as EXPLORE_TOOL
-from .explore import explore_tool as explore_tool
 from .glob import GLOB_TOOL as GLOB_TOOL
 from .glob import glob_tool as glob_tool
 from .grep import GREP_TOOL as GREP_TOOL
@@ -32,6 +30,22 @@ from .memory_search import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .memory_search import search_memories_tool
 from .read_file import READ_FILE_TOOL as READ_FILE_TOOL
 from .read_file import read_file_tool as read_file_tool
+from .spawn import (
+    SPAWN_BACKGROUND_MAX_MODEL_REQUESTS as SPAWN_BACKGROUND_MAX_MODEL_REQUESTS,
+)
+from .spawn import (
+    SPAWN_BACKGROUND_MAX_TIMEOUT_SECONDS as SPAWN_BACKGROUND_MAX_TIMEOUT_SECONDS,
+)
+from .spawn import SPAWN_SYNC_MAX_MODEL_REQUESTS as SPAWN_SYNC_MAX_MODEL_REQUESTS
+from .spawn import (
+    SPAWN_SYNC_MAX_TIMEOUT_SECONDS as SPAWN_SYNC_MAX_TIMEOUT_SECONDS,
+)
+from .spawn import SPAWN_TOOL as SPAWN_TOOL
+from .spawn import BackgroundSubagentLauncher as BackgroundSubagentLauncher
+from .spawn import SubagentOutcome as SubagentOutcome
+from .spawn import SubagentProfile as SubagentProfile
+from .spawn import SubagentRunner as SubagentRunner
+from .spawn import spawn_tool as spawn_tool
 from .task_output import TASK_OUTPUT_TOOL as TASK_OUTPUT_TOOL
 from .task_output import task_output_tool as task_output_tool
 from .task_stop import TASK_STOP_TOOL as TASK_STOP_TOOL

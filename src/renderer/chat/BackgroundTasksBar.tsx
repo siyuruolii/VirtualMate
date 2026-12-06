@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { BackgroundTaskView, TaskStatus } from "../api";
 import { isTaskActive } from "./state";
 
+const KIND_LABELS: Record<string, string> = {
+  bash: "后台命令",
+  subagent: "后台子代理",
+};
+
 const STATUS_META: Record<
   TaskStatus,
   {
@@ -155,6 +160,7 @@ export function BackgroundTasksBar({
         {tasks.map((task) => {
           const active = isTaskActive(task.status);
           const meta = STATUS_META[task.status];
+          const kindLabel = KIND_LABELS[task.kind] ?? task.kind;
           const isExpanded = expandedTaskId === task.id;
           return (
             <div
@@ -162,6 +168,7 @@ export function BackgroundTasksBar({
               className="bg-task-item"
               data-testid="background-task-item"
               data-task-id={task.id}
+              data-task-kind={task.kind}
               data-task-status={task.status}
             >
               <div className="bg-task-main">
@@ -170,6 +177,12 @@ export function BackgroundTasksBar({
                   data-testid="background-task-status"
                 >
                   {meta.label}
+                </span>
+                <span
+                  className={`bg-task-kind kind-${task.kind}`}
+                  data-testid="background-task-kind"
+                >
+                  {kindLabel}
                 </span>
                 <span className="bg-task-summary" title={task.summary}>
                   {task.summary}
@@ -236,6 +249,7 @@ export function BackgroundTasksBar({
               输出详情 · {expandedTask.summary}
             </span>
             <span className="bg-task-drawer-meta">
+              <span>{KIND_LABELS[expandedTask.kind] ?? expandedTask.kind}</span>
               {expandedTask.exit_code !== null && (
                 <span>退出码：{expandedTask.exit_code}</span>
               )}

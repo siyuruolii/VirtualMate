@@ -38,6 +38,7 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     TraceObserver,
     TraceSink,
+    check_url_ssrf_precheck,
     default_permission_policy,
     detect_dominant_language,
     estimate_image_tokens,
@@ -395,6 +396,15 @@ class Chat:
             and not self.task_coordinator.has_task_callback
         ):
             self.task_coordinator.set_task_callback(self.emit_task)
+        if (
+            self.task_coordinator is not None
+            and not self.task_coordinator.has_trace_callback
+        ):
+            self.task_coordinator.set_trace_callback(self._record_background_trace)
+
+    def _record_background_trace(self, trace: RunTrace) -> None:
+        """尽力将后台异步子代理产出的独立 RunTrace 写入轨迹存储，不抛出异常。"""
+        self.record(trace)
 
     def _wall_now(self) -> datetime:
         """返回带时区的当前参考时间，未注入 wall_clock 时使用本机系统时间。"""
@@ -1193,6 +1203,9 @@ class Chat:
                 vision_enabled=runtime.vision_enabled,
                 image_describer=runtime.image_describer,
                 background_port=background_port,
+                allow_background_spawn=(trigger != "wakeup"),
+                conversation_id=conversation_id,
+                origin_run_id=run_id,
             )
             turn_tools = assembled.tools
             policy = assembled.policy
@@ -1214,17 +1227,39 @@ class Chat:
             )
 
         if sys_entry is not None:
+            extra_urls: list[str] = []
             for item in sys_entry.events:
                 if item.trust == "workspace":
                     initial_tainted = True
                     initial_local_tainted = True
                 elif item.trust == "external":
                     initial_tainted = True
+                try:
+                    parsed_payload = json.loads(item.payload_json)
+                except (json.JSONDecodeError, TypeError):
+                    parsed_payload = None
+                if isinstance(parsed_payload, dict):
+                    if parsed_payload.get("local_tainted") is True:
+                        initial_tainted = True
+                        initial_local_tainted = True
+                    raw_urls = parsed_payload.get("result_urls")
+                    if isinstance(raw_urls, list):
+                        for raw_url in raw_urls:
+                            if isinstance(raw_url, str):
+                                normalized_url, ssrf_error = check_url_ssrf_precheck(
+                                    raw_url
+                                )
+                                if ssrf_error is None and normalized_url is not None:
+                                    extra_urls.append(normalized_url)
             if sys_entry.effective_trust == "workspace":
                 initial_tainted = True
                 initial_local_tainted = True
             elif sys_entry.effective_trust == "external":
                 initial_tainted = True
+            if extra_urls:
+                initial_search_result_urls = initial_search_result_urls | frozenset(
+                    extra_urls
+                )
 
         approval = _RunApprovalCoordinator()
         prepared = _PreparedTurn(

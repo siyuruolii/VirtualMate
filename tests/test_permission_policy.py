@@ -35,17 +35,23 @@ from virtualmate.agent.permission import (
 )
 from virtualmate.agent.permission.evaluator import (
     MAX_CONSECUTIVE_TOOL_FAILURES,
-    is_explore_permitted,
+    SPAWN_EXPOSURE_DOMAINS,
+    check_core_invariants,
+    is_spawn_permitted,
     should_trip_consecutive_failures,
+    spawn_grants_host_command,
 )
 from virtualmate.agent.tool import with_intent_schema
 from virtualmate.agent.tools import (
+    SPAWN_TOOL,
+    SubagentOutcome,
     delete_file_tool,
     edit_file_tool,
     glob_tool,
     grep_tool,
     list_dir_tool,
     read_file_tool,
+    spawn_tool,
     web_fetch_tool,
     web_search_tool,
     workspace_read_tools,
@@ -249,7 +255,7 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
                 no_ws_policy,
             )
             self.assertIsInstance(abs_write, RequireApproval)
-            self.assertTrue(is_explore_permitted(no_ws_policy))
+            self.assertTrue(is_spawn_permitted(no_ws_policy))
 
             ext_policy = RunPermissionPolicy(
                 enabled_domains=frozenset({"core"}),
@@ -1180,3 +1186,242 @@ class PermissionPolicyMatrixTest(unittest.TestCase):
             # Direct construction with local_tainted=True implies tainted=True
             direct_local = RunSecurityState(local_tainted=True)
             self.assertTrue(direct_local.tainted)
+
+    def test_spawn_exposure_preapproval_and_host_command_preapproved_kernel(
+        self,
+    ) -> None:
+        async def _dummy_runner(**_kwargs: object) -> SubagentOutcome:
+            return SubagentOutcome(
+                text="ok", is_error=False, effective_content_trust="trusted"
+            )
+
+        with TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            ws = project / ".virtualmate" / "workspace"
+            ws.mkdir(parents=True)
+            tools = _all_14_tool_registry(ws)
+            tools[SPAWN_TOOL] = spawn_tool(_dummy_runner)
+            tools["ext_mcp"] = _stub_tool(
+                "ext_mcp",
+                ToolMetadata(
+                    domain="core",
+                    risk_level="L2",
+                    source="external",
+                    requires_approval_always=True,
+                ),
+            )
+
+            self.assertEqual(
+                SPAWN_EXPOSURE_DOMAINS,
+                frozenset({"workspace_read", "workspace_write", "web", "host_command"}),
+            )
+            chat_only = RunPermissionPolicy(
+                enabled_domains=frozenset({"core", "memory"}),
+                workspace_root=None,
+            )
+            self.assertFalse(chat_only.host_command_preapproved)
+            self.assertFalse(is_spawn_permitted(chat_only))
+            for domain in SPAWN_EXPOSURE_DOMAINS:
+                self.assertTrue(
+                    is_spawn_permitted(
+                        RunPermissionPolicy(
+                            enabled_domains=frozenset({"core", domain}),
+                            workspace_root=ws,
+                        )
+                    )
+                )
+            self.assertFalse(
+                is_spawn_permitted(
+                    RunPermissionPolicy(
+                        enabled_domains=frozenset({"core", "memory", "host_command"}),
+                        workspace_root=None,
+                    )
+                )
+            )
+
+            full_policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {
+                        "core",
+                        "memory",
+                        "workspace_read",
+                        "workspace_write",
+                        "web",
+                        "host_command",
+                    }
+                ),
+                workspace_root=ws,
+            )
+            no_ws_policy = RunPermissionPolicy(
+                enabled_domains=full_policy.enabled_domains,
+                workspace_root=None,
+            )
+            no_cmd_policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {"core", "memory", "workspace_read", "workspace_write", "web"}
+                ),
+                workspace_root=ws,
+            )
+            self.assertFalse(spawn_grants_host_command("research", full_policy))
+            self.assertTrue(spawn_grants_host_command("scripting", full_policy))
+            self.assertTrue(spawn_grants_host_command("general", full_policy))
+            self.assertFalse(spawn_grants_host_command("scripting", no_ws_policy))
+            self.assertFalse(spawn_grants_host_command("general", no_ws_policy))
+            self.assertFalse(spawn_grants_host_command("scripting", no_cmd_policy))
+            self.assertFalse(spawn_grants_host_command("general", no_cmd_policy))
+
+            # research & no-command scripting are auto-allowed
+            dec_research, _ = evaluate_decision(
+                SPAWN_TOOL, "sp-res", {"task": "盘点代码"}, tools, full_policy
+            )
+            self.assertIsInstance(dec_research, Allow)
+
+            dec_script_nocmd, _ = evaluate_decision(
+                SPAWN_TOOL,
+                "sp-scr-nc",
+                {"task": "批量整理文档", "profile": "scripting"},
+                tools,
+                no_cmd_policy,
+            )
+            self.assertIsInstance(dec_script_nocmd, Allow)
+
+            # scripting with host_command triggers L3 host_command startup approval with rich display
+            dec_script, _ = evaluate_decision(
+                SPAWN_TOOL,
+                "sp-scr",
+                {
+                    "task": "运行单测并修复格式",
+                    "profile": "scripting",
+                    "intent": "委派脚本子代理",
+                },
+                tools,
+                full_policy,
+            )
+            self.assertIsInstance(dec_script, RequireApproval)
+            assert isinstance(dec_script, RequireApproval)
+            self.assertEqual(dec_script.details.domain, "host_command")
+            self.assertEqual(dec_script.details.risk_level, "L3")
+            self.assertEqual(dec_script.details.claimed_intent, "委派脚本子代理")
+            self.assertFalse(dec_script.details.tainted)
+            self.assertIsNone(dec_script.details.taint_warning)
+            self.assertEqual(dec_script.details.display["profile"], "scripting")
+            self.assertEqual(dec_script.details.display["mode"], "同步执行")
+            self.assertEqual(dec_script.details.display["task"], "运行单测并修复格式")
+            self.assertEqual(dec_script.details.display["workspace"], str(ws))
+            self.assertIsNone(dec_script.details.display["timeout"])
+            caps_script = dec_script.details.display["capabilities"]
+            assert isinstance(caps_script, list)
+            self.assertTrue(any("bash" in str(item) for item in caps_script))
+            self.assertFalse(any("web_search" in str(item) for item in caps_script))
+
+            # general combining command + web carries prominent taint_warning even on clean turn
+            dec_general, _ = evaluate_decision(
+                SPAWN_TOOL,
+                "sp-gen",
+                {
+                    "task": "调研官方文档并运行本地脚本验证",
+                    "profile": "general",
+                    "timeout": 120.0,
+                },
+                tools,
+                full_policy,
+            )
+            self.assertIsInstance(dec_general, RequireApproval)
+            assert isinstance(dec_general, RequireApproval)
+            self.assertEqual(dec_general.details.domain, "host_command")
+            self.assertEqual(dec_general.details.risk_level, "L3")
+            self.assertFalse(dec_general.details.tainted)
+            assert dec_general.details.taint_warning is not None
+            self.assertIn("general", dec_general.details.taint_warning)
+            self.assertIn("bash", dec_general.details.taint_warning)
+            self.assertIn("web", dec_general.details.taint_warning)
+            self.assertEqual(dec_general.details.display["profile"], "general")
+            self.assertEqual(dec_general.details.display["timeout"], 120.0)
+            caps_general = dec_general.details.display["capabilities"]
+            assert isinstance(caps_general, list)
+            self.assertTrue(any("web_search" in str(item) for item in caps_general))
+
+            # general on tainted turn preserves both combo warning and prior taint sources
+            tainted_state = RunSecurityState(
+                tainted=True, local_tainted=True, taint_sources=("read_file",)
+            )
+            dec_general_tainted, _ = evaluate_decision(
+                SPAWN_TOOL,
+                "sp-gen-t",
+                {"task": "继续验证", "profile": "general"},
+                tools,
+                full_policy,
+                tainted_state,
+            )
+            self.assertIsInstance(dec_general_tainted, RequireApproval)
+            assert isinstance(dec_general_tainted, RequireApproval)
+            self.assertTrue(dec_general_tainted.details.tainted)
+            assert dec_general_tainted.details.taint_warning is not None
+            self.assertIn("general", dec_general_tainted.details.taint_warning)
+            self.assertIn("read_file", dec_general_tainted.details.taint_warning)
+
+            # Preapproved child policy skips bash's requires_approval_always while preserving D11 & background ban
+            preapproved_policy = RunPermissionPolicy(
+                enabled_domains=full_policy.enabled_domains,
+                workspace_root=ws,
+                allow_external_tools=True,
+                host_command_preapproved=True,
+            )
+            dec_bash_ok, _ = evaluate_decision(
+                "bash",
+                "b-pre-ok",
+                {"cwd": ".", "command": "echo hello", "timeout": 10},
+                tools,
+                preapproved_policy,
+            )
+            self.assertIsInstance(dec_bash_ok, Allow)
+
+            dec_bash_bg, _ = evaluate_decision(
+                "bash",
+                "b-pre-bg",
+                {"cwd": ".", "command": "echo hello", "background": True},
+                tools,
+                preapproved_policy,
+            )
+            self.assertIsInstance(dec_bash_bg, Deny)
+            assert isinstance(dec_bash_bg, Deny)
+            self.assertEqual(dec_bash_bg.code, "invalid_args")
+
+            _, inv_deny = check_core_invariants(
+                "bash",
+                {"cwd": ".", "command": "echo hi", "background": True},
+                ws,
+                host_command_preapproved=True,
+            )
+            self.assertIsNotNone(inv_deny)
+            assert inv_deny is not None
+            self.assertEqual(inv_deny.code, "invalid_args")
+
+            d11_cases: tuple[tuple[dict[str, JsonValue], str], ...] = (
+                ({"cwd": "..", "command": "echo hi", "timeout": 5}, "invalid_cwd"),
+                (
+                    {"cwd": ".", "command": "rm -rf /", "timeout": 5},
+                    "catastrophic_command",
+                ),
+                (
+                    {"cwd": ".", "command": "vim a.txt", "timeout": 5},
+                    "interactive_command",
+                ),
+            )
+            for bad_args, expected_code in d11_cases:
+                dec_d11, _ = evaluate_decision(
+                    "bash", "b-d11", bad_args, tools, preapproved_policy
+                )
+                self.assertIsInstance(dec_d11, Deny)
+                assert isinstance(dec_d11, Deny)
+                self.assertEqual(dec_d11.code, expected_code)
+
+            # Non-bash requires_approval_always / external tools still require approval
+            dec_del, _ = evaluate_decision(
+                "delete_file", "del-pre", {"path": "a.txt"}, tools, preapproved_policy
+            )
+            self.assertIsInstance(dec_del, RequireApproval)
+            dec_ext, _ = evaluate_decision(
+                "ext_mcp", "ext-pre", {}, tools, preapproved_policy
+            )
+            self.assertIsInstance(dec_ext, RequireApproval)

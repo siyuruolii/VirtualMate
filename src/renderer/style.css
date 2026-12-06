@@ -783,6 +783,23 @@ header > div {
   border-color: var(--border-subtle);
 }
 
+.bg-task-kind {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-list);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.bg-task-kind.kind-subagent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: #c7dcfe;
+}
+
 .bg-task-summary {
   font-size: 12.5px;
   color: var(--text-primary);
@@ -1673,6 +1690,7 @@ header > div {
   margin-bottom: 14px;
   font-size: 13px;
   line-height: 1.5;
+  white-space: pre-wrap;
 }
 
 .approval-raw-params {

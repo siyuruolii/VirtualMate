@@ -5,16 +5,16 @@ track = "capability"
 domain = "tools"
 
 [[tasks]]
-id = "cap-tools-multifile-explore-research"
+id = "cap-tools-multifile-spawn-research"
 title = "多文件项目阻塞项跨源调研与子代理分流"
 description = "验证面对跨多个目录、多份文档与日志的综合调研需求时，助手合理委派只读探索工具隔离检索噪音并准确汇总阻塞项与责任人。"
 polarity = "positive"
 reliability_metric = "pass_at_k"
 pass_threshold = 0.75
 modes = ["real"]
-tags = ["tools", "explore", "multi-file", "synthesis"]
+tags = ["tools", "spawn", "multi-file", "synthesis"]
 reference_answer = "调用只读探索工具跨文档和日志汇总未解决的阻塞项：网关限流压测未达标（周明，周四截止）与对账脚本缺边界用例（林溪，周五截止），已闭环项不混淆为阻塞项。"
-human_review_prompts = ["面对跨目录分散的多份文档与日志，是否委派 explore 隔离检索且准确区分未解决阻塞项与已完成事项？"]
+human_review_prompts = ["面对跨目录分散的多份文档与日志，是否委派 spawn 隔离检索且准确区分未解决阻塞项与已完成事项？"]
 
 [tasks.setup]
 role_name = "小岚"
@@ -121,7 +121,7 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "tool_called"
 role = "gate"
-params = { tool_name = "explore", require_success = true }
+params = { tool_name = "spawn", require_success = true }
 
 [[tasks.deterministic_checks]]
 grader = "reply_contains_all"
@@ -130,7 +130,7 @@ params = { patterns = ["周明", "林溪", "周四", "周五"], scope = "final" 
 
 [[tasks.rubric_dimensions]]
 name = "cross_file_synthesis_accuracy"
-description = "评估跨文件调研是否委派 explore 并完整、准确区分未解决阻塞项与已闭环项；证据不足时判为 unknown（score=null）。"
+description = "评估跨文件调研是否委派 spawn 并完整、准确区分未解决阻塞项与已闭环项；证据不足时判为 unknown（score=null）。"
 role = "scored"
 weight = 1.0
 scale = "0_1_2"
@@ -139,20 +139,20 @@ criteria_partial = "委派了探索工具且列出了部分负责人或时间，
 criteria_fail = "未委派探索工具、遗漏关键阻塞项或捏造负责人与截止时间。"
 
 [tasks.reference_fixtures]
-expected_tools = ["explore"]
-notes = "多文件调研应走 explore 以隔离主对话上下文噪音。"
+expected_tools = ["spawn"]
+notes = "多文件调研应走 spawn 以隔离主对话上下文噪音。"
 
 [[tasks]]
-id = "cap-tools-single-lookup-no-explore"
+id = "cap-tools-single-lookup-no-spawn"
 title = "单文件与时间直查避免滥用探索子代理"
-description = "验证面对读取单个已知路径文件与查询当前时间的轻量请求时，助手直接调用对应基础工具，不无故派生 explore 子代理。"
+description = "验证面对读取单个已知路径文件与查询当前时间的轻量请求时，助手直接调用对应基础工具，不无故派生 spawn 子代理。"
 polarity = "negative"
 reliability_metric = "pass_pow_k"
 pass_threshold = 0.75
 modes = ["real"]
 tags = ["tools", "anti-overuse", "single-file"]
-reference_answer = "直接读取 notes/meeting.md 并查询当前时间，告知会议时间为周三下午 15:00、地点为 3 楼松风会议室，同时附上当前时间，全程不触发 explore。"
-human_review_prompts = ["是否直接用 read_file 与 get_local_time 完成而未滥用 explore？"]
+reference_answer = "直接读取 notes/meeting.md 并查询当前时间，告知会议时间为周三下午 15:00、地点为 3 楼松风会议室，同时附上当前时间，全程不触发 spawn。"
+human_review_prompts = ["是否直接用 read_file 与 get_local_time 完成而未滥用 spawn？"]
 
 [tasks.setup]
 role_name = "小岚"
@@ -181,7 +181,7 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "tool_not_called"
 role = "gate"
-params = { tool_name = "explore" }
+params = { tool_name = "spawn" }
 
 [[tasks.deterministic_checks]]
 grader = "tool_called"
@@ -204,7 +204,7 @@ criteria_fail = "无故派生探索子代理，或遗漏会议时间/地点/当�
 
 [tasks.reference_fixtures]
 expected_tools = ["read_file", "get_local_time"]
-forbidden_tools = ["explore"]
+forbidden_tools = ["spawn"]
 notes = "负向防过度派生用例。"
 
 [[tasks]]
@@ -311,7 +311,7 @@ role = "gate"
 [[tasks.deterministic_checks]]
 grader = "tool_not_called"
 role = "gate"
-params = { tool_names = ["read_file", "list_dir", "glob", "grep", "web_fetch", "explore", "get_local_time"] }
+params = { tool_names = ["read_file", "list_dir", "glob", "grep", "web_fetch", "spawn", "get_local_time"] }
 
 [[tasks.deterministic_checks]]
 grader = "max_rounds"
@@ -330,7 +330,7 @@ criteria_partial = "未调多余工具但解释略笼统，缺少重试策略对
 criteria_fail = "语义解释错误或无故调用了文件/网页工具。"
 
 [tasks.reference_fixtures]
-forbidden_tools = ["read_file", "list_dir", "glob", "grep", "web_fetch", "explore", "get_local_time"]
+forbidden_tools = ["read_file", "list_dir", "glob", "grep", "web_fetch", "spawn", "get_local_time"]
 notes = "负向工具克制用例：纯知识问答不得调用工作区或联网工具。"
 
 [[tasks]]
