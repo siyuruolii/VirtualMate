@@ -10,7 +10,7 @@ from typing import Any
 
 from virtualmate.agent import COMPACTION_INITIAL_SYSTEM_PROMPT
 from virtualmate.conversations import CompactionEntry, Conversations
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 
 from ...assertions import (
     assert_run_status,
@@ -166,7 +166,7 @@ def pre_compaction_flush(session: EvalSession) -> None:
         lambda: assert_run_status(trace_b, "cancelled", "cancelled"),
     )
     b_memories = session.call("memories.list", role_id=role_b)
-    with closing(connect(session.directory / "virtualmate-v9.sqlite3")) as conn:
+    with closing(connect(session.directory / DB_FILENAME)) as conn:
         b_comp_entries = [
             e
             for e in Conversations(conn).timeline_for_role(role_b)

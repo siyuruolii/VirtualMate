@@ -1,4 +1,4 @@
-VirtualMate is a local single-user role-centric desktop agent: `src/virtualmate/` (Python 3.13 backend, SQLite `v8`, OpenAI-compatible adapters) and `src/desktop/` + `src/renderer/` (Electron + React UI).
+VirtualMate is a local single-user role-centric desktop agent: `src/virtualmate/` (Python 3.13 backend, SQLite `v9`, OpenAI-compatible adapters) and `src/desktop/` + `src/renderer/` (Electron + React UI).
 
 ## Navigation
 
@@ -22,6 +22,7 @@ VirtualMate is a local single-user role-centric desktop agent: `src/virtualmate/
 | Cross-platform strict typing (`win32` + `linux`) & Python lint/format | `mypy` + `ruff` (`scripts/verify.py`) |
 | Relative links in active Markdown docs resolve on disk | `verify_doc_links` (`scripts/verify.py`) |
 | No fixed `waitForTimeout` sleeps in Electron E2E tests | `eslint` (`eslint.config.mjs`) |
+| Active docs & Python backend stay synced with `storage.SCHEMA_VERSION` / `DB_FILENAME` | `verify_schema_version_sync` (`scripts/verify.py`) |
 
 - Navigate the Python backend via module/function docstrings, read real call paths before concluding behavior, and update docstrings whenever behavior changes.
 - Synchronize async E2E assertions on state transitions (e.g., `waitForCount` in `src/desktop/tests/ui-helpers.mjs`) and cross-process cancels on the `hold_cancel` → `hold_cancel_ack` barrier (see [Engineering workflow](docs/engineering-workflow.md#测试同步与防竞态约定)).

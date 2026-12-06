@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from virtualmate.agent import RunTrace
+from virtualmate.storage import DB_FILENAME
 
 from .benchmarks import (
     BenchmarkAdapter,
@@ -586,7 +587,7 @@ def _run_single_task_trial(
         if inline_snap.business_db_path is not None:
             backup_sqlite_snapshot(
                 Path(inline_snap.business_db_path),
-                work_dir / "virtualmate-v9.sqlite3",
+                work_dir / DB_FILENAME,
             )
         remove_tree(inline_prep_dir)
     else:

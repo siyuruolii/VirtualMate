@@ -7,6 +7,7 @@ from ._fts import build_fts_query as build_fts_query
 from ._fts import tokenize_for_fts as tokenize_for_fts
 
 SCHEMA_VERSION = 9
+DB_FILENAME = f"virtualmate-v{SCHEMA_VERSION}.sqlite3"
 
 
 def connect(path: Path) -> sqlite3.Connection:

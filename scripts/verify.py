@@ -3,6 +3,7 @@ import ast
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from shutil import which
 
@@ -18,6 +19,17 @@ PERSISTENCE_HELPER_PACKAGES: tuple[str, ...] = (
 )
 
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+ACTIVE_SCHEMA_DOC_PATHS: tuple[str, ...] = (
+    "AGENTS.md",
+    "README.md",
+    "docs/desktop.md",
+    "docs/architecture.md",
+    "docs/evaluation.md",
+)
+DB_FILENAME_RE = re.compile(r"virtualmate-v(\d+)\.sqlite3")
+SQLITE_VERSION_RE = re.compile(r"(?<![A-Za-z0-9_])SQLite\s+`?v(\d+)`?")
+SCHEMA_VERSION_CONST_RE = re.compile(r"(?<![A-Z_])SCHEMA_VERSION\s*=\s*(\d+)")
+HISTORICAL_RANGE_PREFIX_RE = re.compile(r"至\s*`?$")
 
 SLOW_SUBPROCESS_TEST_FILES: frozenset[str] = frozenset(
     {
@@ -277,6 +289,106 @@ def verify_doc_links(root: Path = Path(".")) -> None:
         raise SystemExit("\n".join(violations))
 
 
+def _read_storage_schema_version(storage_init: Path) -> int:
+    """Parse integer SCHEMA_VERSION from storage/__init__.py."""
+    tree = ast.parse(
+        storage_init.read_text(encoding="utf-8"), filename=str(storage_init)
+    )
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets: Sequence[ast.expr] = node.targets
+            value: ast.expr | None = node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets = (node.target,)
+            value = node.value
+        else:
+            continue
+        for target in targets:
+            if (
+                isinstance(target, ast.Name)
+                and target.id == "SCHEMA_VERSION"
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, int)
+                and not isinstance(value.value, bool)
+            ):
+                return value.value
+    raise SystemExit(f"{storage_init}: missing integer SCHEMA_VERSION constant")
+
+
+def verify_schema_version_sync(root: Path = Path(".")) -> None:
+    """Ensure backend code uses DB_FILENAME and active hub docs match SCHEMA_VERSION."""
+    storage_init = root / "src" / "virtualmate" / "storage" / "__init__.py"
+    schema_version = _read_storage_schema_version(storage_init)
+    violations: list[str] = []
+
+    src_root = root / "src" / "virtualmate"
+    if src_root.is_dir():
+        storage_resolved = storage_init.resolve()
+        for path in sorted(src_root.rglob("*.py")):
+            if path.resolve() == storage_resolved:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and DB_FILENAME_RE.search(node.value)
+                ):
+                    violations.append(
+                        f"{path}:{node.lineno}: use virtualmate.storage.DB_FILENAME "
+                        f"instead of hardcoded '{node.value}'"
+                    )
+
+    for rel_path in ACTIVE_SCHEMA_DOC_PATHS:
+        doc_path = root / rel_path
+        if not doc_path.is_file():
+            continue
+        try:
+            text = doc_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            violations.append(f"{doc_path}:1: active doc must be valid UTF-8 ({exc})")
+            continue
+        in_fence = False
+        fence_char = ""
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                marker = stripped[0]
+                if not in_fence:
+                    in_fence = True
+                    fence_char = marker
+                elif marker == fence_char:
+                    in_fence = False
+                    fence_char = ""
+                continue
+            if in_fence:
+                continue
+            for match in DB_FILENAME_RE.finditer(line):
+                found = int(match.group(1))
+                if found != schema_version and not (
+                    found == schema_version - 1
+                    and HISTORICAL_RANGE_PREFIX_RE.search(line[: match.start()])
+                ):
+                    violations.append(
+                        f"{doc_path}:{lineno}: stale DB filename version v{found} "
+                        f"(expected v{schema_version})"
+                    )
+            for pattern, label in (
+                (SQLITE_VERSION_RE, "SQLite version"),
+                (SCHEMA_VERSION_CONST_RE, "SCHEMA_VERSION"),
+            ):
+                for match in pattern.finditer(line):
+                    found = int(match.group(1))
+                    if found != schema_version:
+                        violations.append(
+                            f"{doc_path}:{lineno}: stale {label} {found} "
+                            f"(expected {schema_version})"
+                        )
+
+    if violations:
+        raise SystemExit("\n".join(violations))
+
+
 def main() -> None:
     """Run static architecture checks, linters, type checks, and test suites."""
     parser = argparse.ArgumentParser(
@@ -294,6 +406,7 @@ def main() -> None:
     verify_agent_event_producers()
     verify_python_docstrings()
     verify_doc_links()
+    verify_schema_version_sync()
     python_paths = ("src/virtualmate", "tests", "scripts")
     npm = which("npm") or "npm"
 

@@ -73,7 +73,7 @@ from virtualmate.messages import (
 )
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
-from virtualmate.storage import SCHEMA_VERSION, connect
+from virtualmate.storage import DB_FILENAME, SCHEMA_VERSION, connect
 from virtualmate.traces import close_traces, open_traces_best_effort
 
 ATTACHMENT_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp|gif)\Z")
@@ -461,7 +461,7 @@ class AttachmentStoreTests(unittest.TestCase):
     def test_role_delete_cascades_attachments_and_startup_prunes_orphans(self) -> None:
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             attachments_dir = Path(directory) / "attachments"
             store = AttachmentStore(attachments_dir)
@@ -776,9 +776,9 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
-            v8_path = Path(directory) / "virtualmate-v8.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             traces_path = Path(directory) / "traces.sqlite3"
             trace_conn, trace_sink = open_traces_best_effort(traces_path)
             try:
@@ -841,7 +841,7 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
                 await chat.close()
 
                 # Zero base64 persisted in SQLite or traces
-                self.assertNotIn(png_b64.encode("utf-8"), v8_path.read_bytes())
+                self.assertNotIn(png_b64.encode("utf-8"), db_path.read_bytes())
                 self.assertNotIn(png_b64.encode("utf-8"), traces_path.read_bytes())
             finally:
                 if trace_conn is not None:
@@ -883,9 +883,9 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
-            v8_path = Path(directory) / "virtualmate-v8.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             traces_path = Path(directory) / "traces.sqlite3"
             trace_conn, trace_sink = open_traces_best_effort(traces_path)
             try:
@@ -957,7 +957,7 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
                 await chat.close()
 
                 # Zero base64 in SQLite and traces
-                self.assertNotIn(png_b64.encode("utf-8"), v8_path.read_bytes())
+                self.assertNotIn(png_b64.encode("utf-8"), db_path.read_bytes())
                 self.assertNotIn(png_b64.encode("utf-8"), traces_path.read_bytes())
             finally:
                 if trace_conn is not None:
@@ -977,7 +977,7 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
             data_dir = Path(directory)
             attachments_dir = data_dir / "attachments"
             store = AttachmentStore(attachments_dir)
-            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(data_dir / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 convs = Conversations(conn)
                 role = roles.create("角色", "认真")
@@ -1065,7 +1065,7 @@ class DesktopSendMessageProtocolTest(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             data_dir = Path(directory)
-            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(data_dir / DB_FILENAME)) as conn:
                 role = Roles(conn).create("小岚", "温柔")
 
             png_b64 = _encode_b64(_make_png_bytes(20, 16))
@@ -1117,7 +1117,7 @@ class DesktopSendMessageProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(attachments), 1)
             self.assertEqual(attachments[0].label, "clip.png")
 
-            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(data_dir / DB_FILENAME)) as conn:
                 entries = Conversations(conn).entries_for_role(role.id)
                 self.assertEqual(len(entries), 2)
                 user_msg = entries[0].message

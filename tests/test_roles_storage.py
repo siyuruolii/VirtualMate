@@ -27,7 +27,7 @@ from virtualmate.messages import (
 )
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Role, Roles, WorkspaceStore
-from virtualmate.storage import SCHEMA_VERSION, connect
+from virtualmate.storage import DB_FILENAME, SCHEMA_VERSION, connect
 
 AVATAR_PNG = "0123456789abcdef0123456789abcdef.png"
 AVATAR_JPG = "fedcba9876543210fedcba9876543210.jpg"
@@ -259,7 +259,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 connect(bad_empty_path)
 
             # Fresh v9 DB sets user_version=9, foreign_keys=ON, task_registry, inbox, app_settings, workspace_dir, and FTS tables
-            v9_path = base / "virtualmate-v9.sqlite3"
+            v9_path = base / DB_FILENAME
             with closing(connect(v9_path)) as conn:
                 self.assertEqual(
                     conn.execute("PRAGMA user_version").fetchone()[0],
@@ -310,7 +310,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
 
     def test_create_update_list_delete_and_persistence_across_reopen(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v8.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 first = roles.create(
@@ -434,7 +434,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 with self.subTest(bad_id=bad_id), self.assertRaises(ValueError):
                     store.default_dir(bad_id)
 
-            db_path = base / "virtualmate-v8.sqlite3"
+            db_path = base / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 r1 = roles.create("角色一", "温和", workspace_dir=str(custom_ws_1))
@@ -585,7 +585,7 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
     ) -> None:
         entry_adapter = TypeAdapter[ConversationEntry](ConversationEntry)
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v8.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)

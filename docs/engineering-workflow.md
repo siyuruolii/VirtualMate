@@ -24,9 +24,9 @@
 
 1. **日常开发与中间切片交接**：运行受影响模块的定向单测 + `uv run --locked python scripts/verify.py --fast`（覆盖 AST 边界、`ruff`、`mypy`、`lint-imports`、`npm run check:fast` 及全部非桌面子进程 Python 单测），不在中间切片交接时反复重跑 `tests.test_desktop` 与全套评估。
 2. **评估测试与 CLI 不双跑**：`tests/test_*_evaluation.py` 已在默认正文捕获与 `--metadata-only` 双模式下执行各套件的 `fixture` 回归；除非需要落盘 `.scratch/eval/` 产物用于 `evaluation compare` 或 `promote`，否则不额外再跑一轮 `python -m virtualmate.evaluation run --suite all --mode fixture`（做对比时也优先使用 `--suite <变更套件>`）。
-3. **重型全量回归交由 Ubuntu CI**：183+ Python 单测全发现与 Electron 桌面 E2E 由 PR 分支触发的 GitHub Actions `verify`（`ubuntu-latest` 上约 3–4 分钟）与 `windows-protocol` 统一兜底；仅当修改直接涉及桌面启动/IPC/评估管线且需要本地确认时，在最终交接或发 PR 前按需要顺序执行一次对应子进程套件。
+3. **重型全量回归交由 Ubuntu CI**：全量 Python 单测发现与 Electron 桌面 E2E 由 PR 分支触发的 GitHub Actions `verify`（`ubuntu-latest` 上约 3–4 分钟）与 `windows-protocol` 统一兜底；仅当修改直接涉及桌面启动/IPC/评估管线且需要本地确认时，在最终交接或发 PR 前按需要顺序执行一次对应子进程套件。
 
 ## 测试同步与防竞态约定
 
-1. **异步 UI / IPC 测试（Playwright / Electron E2E）**：操作后必须显式等待目标状态收敛（如期望条目数量变化、目标节点出现或旧节点 `detached`），禁止对操作前已可见元素仅调用 `waitFor()` 或使用固定 `waitForTimeout` 休眠（已由 `eslint.config.mjs` 静态拦截）；轮询列表数量可复用 `src/desktop/tests/ui-helpers.mjs` 的 `waitForCount`。
+1. **异步 UI / IPC 测试（Playwright / Electron E2E）**：操作后必须显式等待目标状态收敛（如期望条目数量变化、目标节点出现或旧节点 `detached`），禁止对操作前已可见元素仅调用 `waitFor()` 或使用固定 `waitForTimeout` 休眠（已由 `eslint.config.mjs` 静态拦截）；涉及异步重渲染/卸载的 DOM 断言，必须在 `waitForFunction` 内基于当前活 DOM 轮询，禁止持有旧元素句柄跨重渲染求值（参见 PR #114 头像持久化修复）；轮询列表数量可复用 `src/desktop/tests/ui-helpers.mjs` 的 `waitForCount`。
 2. **跨进程与受控假模型测试**：`chat.stop`、压缩取消或 `Pre-Compaction Flush` 取消等经由 stdin + 回环 TCP 的控制流测试，必须等待显式握手屏障（`{"hold_cancel": true}` → `{"hold_cancel_ack": true}`，由 `FixtureModel` 在首包流事件发送后统一响应）或可观测子进程输出再发停止指令，禁止在 socket `flush()` 后立即触发取消信号。

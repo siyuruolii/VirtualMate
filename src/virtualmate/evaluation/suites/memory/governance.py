@@ -15,7 +15,7 @@ from virtualmate.agent import (
     SEARCH_MEMORIES_TOOL,
 )
 from virtualmate.conversations import CompactionEntry, Conversations
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 
 from ...assertions import (
     assert_context_budget,
@@ -209,7 +209,7 @@ def note_expiry_and_restore(session: EvalSession) -> None:
     # Simulate 20 days old updated_at for the two non-date notes cleanly on closed SQLite DB
     past_iso = (datetime.now(UTC) - timedelta(days=20)).isoformat()
     session.close()
-    with closing(connect(session.directory / "virtualmate-v9.sqlite3")) as conn:
+    with closing(connect(session.directory / DB_FILENAME)) as conn:
         with conn:
             conn.execute(
                 "UPDATE role_memories SET updated_at = ? WHERE id IN (?, ?)",
@@ -335,7 +335,7 @@ def two_tier_recall_and_overflow(session: EvalSession) -> None:
 
     # Pin deterministic updated_at separation so core_items (20) stay in Tier 1 and 5 stay in overflow
     session.close()
-    with closing(connect(session.directory / "virtualmate-v9.sqlite3")) as conn:
+    with closing(connect(session.directory / DB_FILENAME)) as conn:
         with conn:
             for idx, item in enumerate(
                 [overflow_coffee, overflow_project, *overflow_extra]
@@ -547,7 +547,7 @@ def history_search_across_compaction(session: EvalSession) -> None:
             trace_recall, compaction_applied=True, min_compacted_messages=2
         ),
     )
-    with closing(connect(session.directory / "virtualmate-v9.sqlite3")) as conn:
+    with closing(connect(session.directory / DB_FILENAME)) as conn:
         comp_entries = [
             e
             for e in Conversations(conn).timeline_for_role(role)

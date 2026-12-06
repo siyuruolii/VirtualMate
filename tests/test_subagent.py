@@ -134,7 +134,7 @@ from virtualmate.messages import (
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.traces import TraceStore, close_traces, connect_traces
 
 
@@ -1118,7 +1118,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()
@@ -1403,7 +1403,7 @@ class SubagentRuntimeAndTaintTest(unittest.IsolatedAsyncioTestCase):
         """验证 Chat 与 run_observed_turn 两条路径的嵌套子跨度、SQLite 外键持久化、零正文、Token 一次汇总与 stop_reason 隔离。"""
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()
@@ -2439,7 +2439,7 @@ class BackgroundSpawnEndToEndTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()
@@ -2699,7 +2699,7 @@ class BackgroundSpawnEndToEndTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()
@@ -2836,7 +2836,7 @@ class BackgroundSpawnEndToEndTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()

@@ -9,7 +9,7 @@ from typing import Any
 
 from virtualmate.agent import RunTrace
 from virtualmate.conversations import ConversationEntry, Conversations
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 
 from ..assertions import assert_metadata_only, assert_span_tree_valid
 from ..session import EvalSession, ScriptedTurn
@@ -143,7 +143,7 @@ def script_turn_with_usage(
 
 def load_timeline(session: EvalSession, role_id: str) -> list[ConversationEntry]:
     """短连接读取业务库中指定角色的完整会话时间线并立即关闭连接。"""
-    db_path = session.directory / "virtualmate-v9.sqlite3"
+    db_path = session.directory / DB_FILENAME
     with closing(connect(db_path)) as conn:
         return Conversations(conn).timeline_for_role(role_id)
 

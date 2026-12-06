@@ -63,7 +63,7 @@ from virtualmate.settings import (
     AppSettings,
     GlobalCapabilitySettings,
 )
-from virtualmate.storage import SCHEMA_VERSION, connect
+from virtualmate.storage import DB_FILENAME, SCHEMA_VERSION, connect
 
 
 class _RecordingTraceSink:
@@ -215,7 +215,7 @@ class SettingsAndCapabilitiesStorageTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 defaults.web_enabled = False
 
-            db_path = base / "virtualmate-v8.sqlite3"
+            db_path = base / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 self.assertEqual(SCHEMA_VERSION, 9)
                 repo = AppSettings(conn)
@@ -251,7 +251,7 @@ class SettingsAndCapabilitiesStorageTest(unittest.TestCase):
             allowed_dir.mkdir()
             role_ws.mkdir()
 
-            db_path = base / "virtualmate-v8.sqlite3"
+            db_path = base / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 app_settings = AppSettings(conn)
@@ -302,7 +302,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             )
             workspace_store = WorkspaceStore(workspaces_root)
 
-            db_path = base / "virtualmate-v8.sqlite3"
+            db_path = base / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
@@ -536,7 +536,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             ws.mkdir()
             (ws / "a.txt").write_text("temp", encoding="utf-8")
 
-            with closing(connect(base / "virtualmate-v8.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
                 memories = RoleMemories(conn)
@@ -691,7 +691,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             ws = (base / "ws").resolve()
             ws.mkdir()
 
-            with closing(connect(base / "virtualmate-v8.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
                 memories = RoleMemories(conn)
@@ -866,7 +866,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     "virtualmate.agent.tools._ssrf._create_socket",
                     side_effect=lambda *_a, **_kw: _PinnedLoopbackSocket(port),
                 ),
-                closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+                closing(connect(Path(directory) / DB_FILENAME)) as conn,
             ):
                 roles = Roles(conn)
                 conversations = Conversations(conn)
@@ -968,7 +968,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             stale_allowed.mkdir()
             workspace_store = WorkspaceStore(workspaces_root)
 
-            db_path = base / "virtualmate-v8.sqlite3"
+            db_path = base / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 app_settings = AppSettings(conn)
                 roles = Roles(conn)
@@ -1050,7 +1050,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
             (custom_dir / "keep.txt").write_text("user-data", encoding="utf-8")
             workspace_store = WorkspaceStore(base / "workspaces")
 
-            with closing(connect(base / "virtualmate-v8.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
                 memories = RoleMemories(conn)
@@ -1110,7 +1110,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         with (
             TemporaryDirectory() as directory,
-            closing(connect(Path(directory) / "virtualmate-v8.sqlite3")) as conn,
+            closing(connect(Path(directory) / DB_FILENAME)) as conn,
         ):
             ws = (Path(directory) / "ws").resolve()
             ws.mkdir()

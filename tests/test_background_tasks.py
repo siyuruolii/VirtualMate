@@ -39,7 +39,7 @@ from virtualmate.inbox import EventInbox
 from virtualmate.messages import ToolCallContent, message_text
 from virtualmate.roles import Roles, WorkspaceStore
 from virtualmate.settings import GlobalCapabilitySettings
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.tasks import BackgroundTaskView, TaskRegistry
 
 
@@ -267,7 +267,7 @@ class BashModesApprovalAndSchemaTest(unittest.TestCase):
             self.assertNotIn("task_stop", SUBAGENT_READ_ONLY_TOOLS)
 
         with TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "virtualmate-v9.sqlite3"
+            db_path = Path(tmp) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 role = roles.create("小岚", "温和")
@@ -312,7 +312,7 @@ class BackgroundTaskCoordinatorLifecycleTest(unittest.IsolatedAsyncioTestCase):
             base = Path(tmp)
             ws = base / "ws"
             ws.mkdir()
-            with closing(connect(base / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 role = Roles(conn).create("小岚", "温和")
                 coord = BackgroundTaskCoordinator(conn, max_concurrent_per_role=3)
                 port = coord.for_role(role.id)
@@ -378,7 +378,7 @@ class BackgroundTaskCoordinatorLifecycleTest(unittest.IsolatedAsyncioTestCase):
             base = Path(tmp)
             ws = base / "ws"
             ws.mkdir()
-            with closing(connect(base / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 role_a = roles.create("角色甲", "细心")
                 role_b = roles.create("角色乙", "干练")
@@ -532,7 +532,7 @@ class BackgroundTaskCoordinatorLifecycleTest(unittest.IsolatedAsyncioTestCase):
             base = Path(tmp)
             ws = base / "ws"
             ws.mkdir()
-            with closing(connect(base / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 role = roles.create("小岚", "温和")
                 role_other = roles.create("阿夜", "冷静")
@@ -637,7 +637,7 @@ class BackgroundTaskCoordinatorLifecycleTest(unittest.IsolatedAsyncioTestCase):
             base = Path(tmp)
             ws_root = base / "workspaces"
             workspaces = WorkspaceStore(ws_root)
-            with closing(connect(base / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(base / DB_FILENAME)) as conn:
                 roles = Roles(conn)
                 conversations = Conversations(conn)
                 wakeups: list[str] = []
@@ -738,7 +738,7 @@ class BackgroundSubagentCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             base = Path(tmp)
             ws = base / "ws"
             ws.mkdir()
-            db_path = base / "virtualmate-v9.sqlite3"
+            db_path = base / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 role = roles.create("后台研究员", "细致")

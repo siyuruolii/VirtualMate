@@ -19,7 +19,7 @@ from virtualmate.messages import AssistantMessage, Message, TextContent, UserMes
 from virtualmate.role_memory import MemoryCategory, RoleMemories, RoleMemory
 from virtualmate.roles import Roles
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 
 from .benchmarks import (
     BenchmarkAdapter,
@@ -304,7 +304,7 @@ def seed_task_environment(
         seed_workspace_files(workspace_dir, setup.workspace_files)
 
     staging_db = work_dir / f".staging-{uuid4().hex[:8]}.sqlite3"
-    final_db = work_dir / "virtualmate-v9.sqlite3"
+    final_db = work_dir / DB_FILENAME
     role_id = ""
     initial_memories: tuple[MemoryRecordSnapshot, ...] = ()
 
@@ -405,7 +405,7 @@ def _prepare_single_task_snapshot(
     _, initial_memories, initial_workspace_files = seed_task_environment(
         task, snap_dir, capture_content=task.setup.capture_content
     )
-    db_path = snap_dir / "virtualmate-v9.sqlite3"
+    db_path = snap_dir / DB_FILENAME
     ws_dir = snap_dir / "project" / ".virtualmate" / "workspace"
     return PreparedSnapshot(
         case_id=task.id,
@@ -813,7 +813,7 @@ def clone_prepared_snapshot(
                     f"trial {snap.repeat_index}: expected {snap.business_db_sha256}, "
                     f"got {actual_sha}."
                 )
-        dst_db = resolved_dst / "virtualmate-v9.sqlite3"
+        dst_db = resolved_dst / DB_FILENAME
         backup_sqlite_snapshot(src_db, dst_db)
         cloned_db_path = str(dst_db)
         cloned_db_sha = sha256_file(dst_db)

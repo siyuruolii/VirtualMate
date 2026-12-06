@@ -66,7 +66,7 @@ from virtualmate.messages import (
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Roles
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.tasks import TaskRegistry
 
 
@@ -148,7 +148,7 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
         """验证 SystemEventEntry 对 UI/预览/FTS5 不可见，且在运行时可投影、恢复、压缩切分并锚定记忆/人设变更。"""
         with (
             TemporaryDirectory() as tmp,
-            closing(connect(Path(tmp) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(tmp) / DB_FILENAME)) as conn,
         ):
             roles = Roles(conn)
             role = roles.create("角色", "沉稳")
@@ -369,7 +369,7 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as tmp,
-            closing(connect(Path(tmp) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(tmp) / DB_FILENAME)) as conn,
         ):
             ws = Path(tmp) / "ws"
             ws.mkdir()
@@ -477,7 +477,7 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as tmp,
-            closing(connect(Path(tmp) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(tmp) / DB_FILENAME)) as conn,
         ):
             roles = Roles(conn)
             role = roles.create("角色", "干练")
@@ -583,7 +583,7 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
         done = asyncio.Event()
         with (
             TemporaryDirectory() as tmp,
-            closing(connect(Path(tmp) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(tmp) / DB_FILENAME)) as conn,
         ):
             roles = Roles(conn)
             role = roles.create("角色", "细心")
@@ -669,7 +669,7 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             TemporaryDirectory() as tmp,
-            closing(connect(Path(tmp) / "virtualmate-v9.sqlite3")) as conn,
+            closing(connect(Path(tmp) / DB_FILENAME)) as conn,
         ):
             ws = Path(tmp) / "ws"
             ws.mkdir()
