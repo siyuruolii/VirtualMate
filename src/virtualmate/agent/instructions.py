@@ -8,7 +8,7 @@ from typing import Literal, assert_never
 from .context import DominantLanguage
 from .memory import Memory, MemoryCategory, format_memories_section
 from .tool import CapabilityDomain, ToolMetadata
-from .tools.explore import EXPLORE_TOOL
+from .tools.spawn import SPAWN_TOOL
 from .tools.tool_search import TOOL_SEARCH_TOOL
 
 _CLOSING_EXAMPLE_DIALOGUE_TAG = re.compile(r"</example_dialogue>", re.IGNORECASE)
@@ -159,11 +159,13 @@ def _build_guidance_section(
         lines.append(
             "- 按需发现延迟工具：除当前常驻工具外，还存在按需加载的延迟工具；当现有工具无法满足任务需求时，先调用 `tool_search` 按关键词搜索（或使用 `select:工具名1,工具名2` 精确加载）解锁后再调用，不要臆测未加载工具的参数。"
         )
-    if EXPLORE_TOOL in tool_names:
+    if SPAWN_TOOL in tool_names:
         lines.append(
-            "- 探索任务分流：需要跨多个目录、翻阅较多文件或较长文档/日志做整体盘点、消化长网页或跨源核对资料时"
-            "（直接逐个 `read_file` 会把大量无关原文塞满主对话），优先直接调用 `explore` 委派只读调研并写明目标；"
-            "读取单一已知路径文件、少量简短文件、查单个具体配置/当前时间、单条记忆或纯常识问答时直接调用对应原工具或直接回答，不要派生 `explore`。"
+            "- 子代理任务委派（`spawn`）：需要跨多个目录、翻阅较多文件或较长文档/日志做整体盘点、消化长网页或跨源核对资料时"
+            "（直接逐个 `read_file` 会把大量无关原文塞满主对话），优先调用 `spawn`（默认 `profile='research'` 纯只读调研）并写明目标；"
+            "仅当需要将隔离上下文中的批处理脚本/工作区编辑（`profile='scripting'`，无联网）或复合型长链路任务（`profile='general'`）委派给子代理时，"
+            "再按需选择对应 `profile`（涉及本机命令将先触发一次性启动审批）。"
+            "读取单一已知路径文件、少量简短文件、查单个具体配置/当前时间、单条记忆或纯常识问答时直接调用对应原工具或直接回答，不要派生 `spawn`。"
         )
     if has_memory_write or has_memory_search or has_memory_domain:
         lines.append("- 记忆与回忆分工：")

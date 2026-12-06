@@ -376,7 +376,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "web_search",
                         "web_fetch",
                         "bash",
-                        "explore",
+                        "spawn",
                     ],
                 )
                 self.assertIn(
@@ -436,7 +436,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "glob",
                         "read_file",
                         "grep",
-                        "explore",
+                        "spawn",
                     ],
                 )
                 self.assertNotIn(
@@ -523,7 +523,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "edit_file",
                         "web_search",
                         "web_fetch",
-                        "explore",
+                        "spawn",
                     ],
                 )
 
@@ -1028,7 +1028,7 @@ class PolicyProjectionAndRuntimeTest(unittest.IsolatedAsyncioTestCase):
                         "grep",
                         "write_file",
                         "edit_file",
-                        "explore",
+                        "spawn",
                     ],
                 )
                 self.assertFalse(workspace_store.default_dir(role.id).exists())

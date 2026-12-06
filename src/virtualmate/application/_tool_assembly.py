@@ -20,12 +20,12 @@ from virtualmate.agent import (
     TraceCaptureConfig,
     bash_tool,
     check_url_ssrf_precheck,
-    create_explore_tool,
+    create_spawn_tool,
     extract_user_urls,
     filter_permitted_tools,
     local_time_tool,
     memory_tools,
-    should_expose_explore,
+    should_expose_spawn,
     should_expose_tool_search,
     task_output_tool,
     task_stop_tool,
@@ -169,7 +169,7 @@ def analyze_history_security_since_last_user(
             initial_tainted = True
             if explicit_local or trust == "workspace" or trust is None:
                 initial_local_tainted = True
-        if not message.is_error and message.name in ("web_search", "explore"):
+        if not message.is_error and message.name in ("web_search", "spawn", "explore"):
             raw_urls = message.metadata.get("result_urls")
             if isinstance(raw_urls, list):
                 for raw_url in raw_urls:
@@ -220,7 +220,7 @@ def assemble_turn_tools(
     image_describer: ImageDescriber | None = None,
     background_port: BackgroundTaskPort | None = None,
 ) -> _AssembledTurnPolicy:
-    """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
+    """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 spawn）。"""
     workspace_root = resolve_workspace_root(
         project_root=project_root,
         role_id=role_id,
@@ -265,14 +265,15 @@ def assemble_turn_tools(
         )
 
     merged = _merge_turn_tools(tuple(assembled), extra_tools)
-    if subagent_model is not None and should_expose_explore(policy):
+    if subagent_model is not None and should_expose_spawn(policy):
         merged = _merge_turn_tools(
             merged,
             (
-                create_explore_tool(
+                create_spawn_tool(
                     model=subagent_model,
                     parent_tools=merged,
                     parent_policy=policy,
+                    configured_max_model_requests=global_settings.max_model_requests,
                     on_subagent=on_subagent,
                     capture=trace_capture,
                 ),

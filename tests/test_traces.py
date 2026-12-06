@@ -1537,8 +1537,8 @@ class TracesStoreTest(unittest.TestCase):
         observer.on_event(
             ToolExecutionStartEvent(
                 run_id=run_id,
-                tool_call_id="tc-explore",
-                tool_name="explore",
+                tool_call_id="tc-spawn",
+                tool_name="spawn",
                 args={"task": "secret task"},
             )
         )
@@ -1548,8 +1548,8 @@ class TracesStoreTest(unittest.TestCase):
         observer.on_subagent(
             SubagentRecorded(
                 run_id="sub-1",
-                parent_tool_call_id="tc-explore",
-                tool_name="explore",
+                parent_tool_call_id="tc-spawn",
+                tool_name="spawn",
                 status="error",
                 stop_reason="max_requests",
                 started_at=early_ts,
@@ -1601,8 +1601,8 @@ class TracesStoreTest(unittest.TestCase):
         observer.on_event(
             ToolExecutionEndEvent(
                 run_id=run_id,
-                tool_call_id="tc-explore",
-                tool_name="explore",
+                tool_call_id="tc-spawn",
+                tool_name="spawn",
                 result=AgentToolResult(
                     content=(TextContent(text="子代理达到上限"),),
                     details={"content_trust": "trusted"},
@@ -1635,7 +1635,7 @@ class TracesStoreTest(unittest.TestCase):
         parent_span = next(
             s
             for s in trace.spans
-            if s.operation == "execute_tool" and s.tool_name == "explore"
+            if s.operation == "execute_tool" and s.tool_name == "spawn"
         )
         self.assertGreaterEqual(parent_span.ended_at, future_end)
         self.assertGreater(parent_span.elapsed_ms, 0.0)

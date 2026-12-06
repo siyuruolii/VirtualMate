@@ -36,6 +36,7 @@ class RunPermissionPolicy:
     allowed_directories: tuple[Path, ...] = ()
     user_provided_urls: frozenset[str] = frozenset()
     allow_external_tools: bool = False
+    host_command_preapproved: bool = False
 
 
 @dataclass(frozen=True)
