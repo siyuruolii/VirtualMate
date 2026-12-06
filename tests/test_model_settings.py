@@ -215,7 +215,7 @@ class ModelSettingsDataAndVaultTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             db_path = Path(directory) / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
-                self.assertEqual(SCHEMA_VERSION, 8)
+                self.assertEqual(SCHEMA_VERSION, 9)
                 # Legacy v8 row without model settings fields
                 legacy_payload = json.dumps(
                     {

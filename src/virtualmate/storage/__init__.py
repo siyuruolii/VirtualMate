@@ -1,4 +1,4 @@
-"""初始化本机 SQLite 连接、v8 共享表结构与 FTS5 外部内容触发器，公开 CJK 分词工具。"""
+"""初始化本机 SQLite 连接、v9 共享表结构与 FTS5 外部内容触发器，公开 CJK 分词工具。"""
 
 import sqlite3
 from pathlib import Path
@@ -6,11 +6,11 @@ from pathlib import Path
 from ._fts import build_fts_query as build_fts_query
 from ._fts import tokenize_for_fts as tokenize_for_fts
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """创建或打开 v8 数据库，校验结构版本、启用外键级联并返回由调用方关闭的连接。"""
+    """创建或打开 v9 数据库，校验结构版本、启用外键级联并返回由调用方关闭的连接。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
@@ -156,6 +156,72 @@ def connect(path: Path) -> sqlite3.Connection:
             INSERT INTO conversation_entries_fts(rowid, search_text)
                 VALUES (new.seq, new.search_text);
         END;
+
+        CREATE TABLE IF NOT EXISTS task_registry (
+            id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+            role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
+            recovery_policy TEXT NOT NULL DEFAULT 'ephemeral' CHECK (
+                recovery_policy IN ('ephemeral', 'resumable')
+            ),
+            status TEXT NOT NULL CHECK (
+                status IN (
+                    'pending',
+                    'running',
+                    'succeeded',
+                    'failed',
+                    'cancelled',
+                    'timed_out',
+                    'interrupted'
+                )
+            ),
+            summary TEXT NOT NULL CHECK (length(trim(summary)) > 0),
+            origin_run_id TEXT,
+            origin_tool_call_id TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{{}}',
+            output_tail TEXT NOT NULL DEFAULT '',
+            output_truncated INTEGER NOT NULL DEFAULT 0 CHECK (output_truncated IN (0, 1)),
+            checkpoint_json TEXT,
+            exit_code INTEGER,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            ended_at TEXT,
+            updated_at TEXT NOT NULL,
+            CHECK (
+                (status IN ('pending', 'running') AND ended_at IS NULL)
+                OR (status NOT IN ('pending', 'running') AND ended_at IS NOT NULL)
+            )
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_task_registry_role_status_started
+            ON task_registry(role_id, status, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_registry_role_updated
+            ON task_registry(role_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS inbox (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT UNIQUE NOT NULL CHECK (length(trim(id)) > 0),
+            role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+            kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
+            trust TEXT NOT NULL CHECK (trust IN ('trusted', 'workspace', 'external')),
+            dedupe_key TEXT,
+            task_id TEXT REFERENCES task_registry(id) ON DELETE CASCADE,
+            deliver_on_restart INTEGER NOT NULL DEFAULT 0 CHECK (deliver_on_restart IN (0, 1)),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                status IN ('pending', 'consumed', 'expired', 'dropped')
+            ),
+            payload_json TEXT NOT NULL DEFAULT '{{}}',
+            created_at TEXT NOT NULL,
+            consumed_at TEXT,
+            consumed_run_id TEXT,
+            consumed_entry_id TEXT,
+            UNIQUE (role_id, dedupe_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inbox_role_pending
+            ON inbox(role_id, status, seq);
 
         PRAGMA user_version = {SCHEMA_VERSION};
     """)

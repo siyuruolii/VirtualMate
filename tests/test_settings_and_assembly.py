@@ -217,7 +217,7 @@ class SettingsAndCapabilitiesStorageTest(unittest.TestCase):
 
             db_path = base / "virtualmate-v8.sqlite3"
             with closing(connect(db_path)) as conn:
-                self.assertEqual(SCHEMA_VERSION, 8)
+                self.assertEqual(SCHEMA_VERSION, 9)
                 repo = AppSettings(conn)
                 lifecycle = SettingsLifecycle(repo)
                 self.assertEqual(lifecycle.get(), GlobalCapabilitySettings())

@@ -228,7 +228,7 @@ class RoleModelValidationTest(unittest.TestCase):
 
 class StorageAndRolesRepositoryTest(unittest.TestCase):
     def test_storage_schema_version_and_fast_fail_on_incompatible_db(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 8)
+        self.assertEqual(SCHEMA_VERSION, 9)
         with TemporaryDirectory() as directory:
             base = Path(directory)
 
@@ -240,8 +240,8 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 connect(v0_path)
 
-            # v2 through v7 DBs with existing tables fail fast
-            for legacy_version in (2, 3, 4, 5, 6, 7):
+            # v2 through v8 DBs with existing tables fail fast
+            for legacy_version in (2, 3, 4, 5, 6, 7, 8):
                 legacy_path = base / f"legacy-v{legacy_version}.sqlite3"
                 with closing(sqlite3.connect(legacy_path)) as raw:
                     raw.execute("CREATE TABLE roles (id TEXT PRIMARY KEY)")
@@ -253,14 +253,14 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
             # Empty DB with unexpected non-zero user_version fails fast
             bad_empty_path = base / "bad-version.sqlite3"
             with closing(sqlite3.connect(bad_empty_path)) as raw:
-                raw.execute("PRAGMA user_version = 7")
+                raw.execute("PRAGMA user_version = 8")
                 raw.commit()
             with self.assertRaises(ValueError):
                 connect(bad_empty_path)
 
-            # Fresh v8 DB sets user_version=8, foreign_keys=ON, app_settings, workspace_dir, and FTS tables
-            v8_path = base / "virtualmate-v8.sqlite3"
-            with closing(connect(v8_path)) as conn:
+            # Fresh v9 DB sets user_version=9, foreign_keys=ON, task_registry, inbox, app_settings, workspace_dir, and FTS tables
+            v9_path = base / "virtualmate-v9.sqlite3"
+            with closing(connect(v9_path)) as conn:
                 self.assertEqual(
                     conn.execute("PRAGMA user_version").fetchone()[0],
                     SCHEMA_VERSION,
@@ -280,6 +280,8 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 self.assertIn("role_memory_maintenance", tables)
                 self.assertIn("role_memories_fts", tables)
                 self.assertIn("conversation_entries_fts", tables)
+                self.assertIn("task_registry", tables)
+                self.assertIn("inbox", tables)
                 self.assertNotIn("message_entries", tables)
                 role_columns = {
                     row["name"]
@@ -296,6 +298,9 @@ class StorageAndRolesRepositoryTest(unittest.TestCase):
                 self.assertIn("idx_conversation_entries_kind", indexes)
                 self.assertIn("idx_role_memories_active", indexes)
                 self.assertIn("idx_role_memories_notes_expiry", indexes)
+                self.assertIn("idx_task_registry_role_status_started", indexes)
+                self.assertIn("idx_task_registry_role_updated", indexes)
+                self.assertIn("idx_inbox_role_pending", indexes)
 
                 with self.assertRaises(sqlite3.IntegrityError):
                     conn.execute(
