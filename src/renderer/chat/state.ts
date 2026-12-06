@@ -1,11 +1,13 @@
 import type {
   ApprovalDetails,
+  BackgroundTaskView,
   ChatHistoryResponse,
   ChatUpdate,
   Content,
   MessageEntry,
   ProviderErrorKind,
   Recovery,
+  TaskStatus,
   TextContent,
 } from "../api";
 
@@ -39,9 +41,90 @@ export interface ChatState {
   notice?: string;
   recovery?: Recovery;
   toolIntents?: Record<string, string>;
+  backgroundTasks?: BackgroundTaskView[];
+  dismissedTaskIds?: string[];
 }
 
 export const emptyChat: ChatState = { entries: [] };
+
+export function isTaskActive(status: TaskStatus): boolean {
+  return status === "pending" || status === "running";
+}
+
+export function sortBackgroundTasks(
+  tasks: readonly BackgroundTaskView[],
+): BackgroundTaskView[] {
+  return [...tasks].sort((a, b) => {
+    const activeDiff =
+      Number(isTaskActive(b.status)) - Number(isTaskActive(a.status));
+    if (activeDiff !== 0) return activeDiff;
+    const updatedDiff = b.updated_at.localeCompare(a.updated_at);
+    if (updatedDiff !== 0) return updatedDiff;
+    return b.created_at.localeCompare(a.created_at);
+  });
+}
+
+export function upsertBackgroundTask(
+  chat: ChatState,
+  task: BackgroundTaskView,
+  options?: { fromPoll?: boolean },
+): ChatState {
+  const existingTasks = chat.backgroundTasks ?? [];
+  const existing = existingTasks.find((item) => item.id === task.id);
+  if (
+    options?.fromPoll &&
+    existing &&
+    !isTaskActive(existing.status) &&
+    isTaskActive(task.status)
+  ) {
+    return chat;
+  }
+  const replaced = existing
+    ? existingTasks.map((item) => (item.id === task.id ? task : item))
+    : [task, ...existingTasks];
+  const backgroundTasks = sortBackgroundTasks(replaced);
+  const dismissedTaskIds =
+    isTaskActive(task.status) && chat.dismissedTaskIds?.includes(task.id)
+      ? chat.dismissedTaskIds.filter((id) => id !== task.id)
+      : chat.dismissedTaskIds;
+  return {
+    ...chat,
+    backgroundTasks,
+    dismissedTaskIds: dismissedTaskIds?.length ? dismissedTaskIds : undefined,
+  };
+}
+
+export function dismissBackgroundTask(
+  chat: ChatState,
+  taskId: string,
+): ChatState {
+  const existing = chat.backgroundTasks?.find((item) => item.id === taskId);
+  if (existing && isTaskActive(existing.status)) return chat;
+  if (chat.dismissedTaskIds?.includes(taskId)) return chat;
+  return {
+    ...chat,
+    dismissedTaskIds: [...(chat.dismissedTaskIds ?? []), taskId],
+  };
+}
+
+export function clearDismissedTasks(chat: ChatState): ChatState {
+  if (!chat.dismissedTaskIds?.length) return chat;
+  return {
+    ...chat,
+    dismissedTaskIds: undefined,
+  };
+}
+
+export function getVisibleBackgroundTasks(
+  chat: ChatState,
+): BackgroundTaskView[] {
+  const tasks = chat.backgroundTasks ?? [];
+  if (!tasks.length) return [];
+  const dismissed = new Set(chat.dismissedTaskIds ?? []);
+  return tasks.filter(
+    (task) => isTaskActive(task.status) || !dismissed.has(task.id),
+  );
+}
 
 export function acceptRun(chat: ChatState, id: string): ChatState {
   if (chat.run || chat.lastRunId === id) return chat;
@@ -69,6 +152,19 @@ export function syncHistory(
 ): ChatState {
   const entries = mergeEntries(chat.entries, history.entries);
   const recovery = chat.lastRunId ? chat.recovery : history.recovery;
+  const hasHistoryTasks = history.background_tasks !== undefined;
+  const backgroundTasks = hasHistoryTasks
+    ? sortBackgroundTasks(history.background_tasks ?? [])
+    : chat.backgroundTasks;
+  const dismissedTaskIds = hasHistoryTasks
+    ? chat.dismissedTaskIds?.filter((id) => {
+        const matched = backgroundTasks?.find((task) => task.id === id);
+        return matched !== undefined && !isTaskActive(matched.status);
+      })
+    : chat.dismissedTaskIds;
+  const normalizedDismissed = dismissedTaskIds?.length
+    ? dismissedTaskIds
+    : undefined;
   if (
     !history.active_run_id ||
     (!chat.run && chat.lastRunId === history.active_run_id)
@@ -77,6 +173,8 @@ export function syncHistory(
       ...chat,
       entries,
       recovery,
+      backgroundTasks,
+      dismissedTaskIds: normalizedDismissed,
     };
   }
   const existingRun =
@@ -92,6 +190,8 @@ export function syncHistory(
     ...chat,
     entries,
     recovery,
+    backgroundTasks,
+    dismissedTaskIds: normalizedDismissed,
     lastRunId: history.active_run_id,
     run: {
       ...existingRun,
@@ -123,33 +223,47 @@ export function setApprovalResolving(
 
 export function applyUpdate(
   chat: ChatState,
-  { event, entry, outcome, sequence }: ChatUpdate,
+  { event, entry, outcome, sequence, task }: ChatUpdate,
 ): ChatState {
   if (sequence <= (chat.lastSequence ?? 0)) return chat;
   if (outcome) {
     const run = chat.run;
-    if (!run || run.id !== outcome.run_id) return chat;
-    return {
+    if (!run || run.id !== outcome.run_id) {
+      return task
+        ? { ...upsertBackgroundTask(chat, task), lastSequence: sequence }
+        : chat;
+    }
+    const next: ChatState = {
       entries: chat.entries,
       lastRunId: run.id,
       lastSequence: sequence,
       notice: [outcome.error, outcome.warning].filter(Boolean).join(" "),
       recovery: outcome.recovery,
       toolIntents: chat.toolIntents,
+      backgroundTasks: chat.backgroundTasks,
+      dismissedTaskIds: chat.dismissedTaskIds,
+    };
+    return task ? upsertBackgroundTask(next, task) : next;
+  }
+  if (!event) {
+    if (!task) return chat;
+    return {
+      ...upsertBackgroundTask(chat, task),
+      lastSequence: sequence,
     };
   }
-  if (!event) return chat;
-  const state = { ...chat, lastSequence: sequence };
+  const base = task ? upsertBackgroundTask(chat, task) : chat;
+  const state = { ...base, lastSequence: sequence };
   if (event.type === "agent_start") {
     const started = acceptRun(state, event.run_id);
-    if (started.run?.id !== event.run_id) return chat;
+    if (started.run?.id !== event.run_id) return task ? state : chat;
     return {
       ...started,
       entries: entry ? mergeEntries(started.entries, [entry]) : started.entries,
     };
   }
-  const run = chat.run;
-  if (!run || run.id !== event.run_id) return chat;
+  const run = state.run;
+  if (!run || run.id !== event.run_id) return task ? state : chat;
   switch (event.type) {
     case "turn_start":
       return state;
@@ -184,7 +298,7 @@ export function applyUpdate(
         run: { ...run, messageId: event.message_id, retryStatus: undefined },
       };
     case "message_update": {
-      if (event.message_id !== run.messageId) return chat;
+      if (event.message_id !== run.messageId) return task ? state : chat;
       const last = run.content.at(-1);
       const update = event.assistantMessageEvent;
       const delta =
@@ -213,7 +327,7 @@ export function applyUpdate(
     case "message_end":
       return {
         ...state,
-        entries: entry ? mergeEntries(chat.entries, [entry]) : chat.entries,
+        entries: entry ? mergeEntries(state.entries, [entry]) : state.entries,
         run:
           event.message.role !== "tool" && event.message_id === run.messageId
             ? { ...run, messageId: null, content: [] }
@@ -254,8 +368,8 @@ export function applyUpdate(
       const normalizedIntent =
         typeof event.intent === "string" ? event.intent.trim() : "";
       const toolIntents = normalizedIntent
-        ? { ...chat.toolIntents, [event.tool_call_id]: normalizedIntent }
-        : chat.toolIntents;
+        ? { ...state.toolIntents, [event.tool_call_id]: normalizedIntent }
+        : state.toolIntents;
       return {
         ...state,
         toolIntents,
@@ -270,13 +384,13 @@ export function applyUpdate(
       };
     }
     case "tool_execution_update":
-      if (event.tool_call_id !== run.toolCallId) return chat;
+      if (event.tool_call_id !== run.toolCallId) return task ? state : chat;
       return {
         ...state,
         run: { ...run, toolProgress: event.partial_result.content },
       };
     case "tool_execution_end":
-      if (event.tool_call_id !== run.toolCallId) return chat;
+      if (event.tool_call_id !== run.toolCallId) return task ? state : chat;
       return {
         ...state,
         run: {
@@ -289,12 +403,14 @@ export function applyUpdate(
       };
     case "agent_end":
       return {
-        entries: chat.entries,
+        entries: state.entries,
         lastRunId: run.id,
         lastSequence: sequence,
         notice: event.error ?? "",
         recovery: null,
-        toolIntents: chat.toolIntents,
+        toolIntents: state.toolIntents,
+        backgroundTasks: state.backgroundTasks,
+        dismissedTaskIds: state.dismissedTaskIds,
       };
   }
 }

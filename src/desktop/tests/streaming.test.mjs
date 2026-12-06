@@ -466,7 +466,7 @@ test(
       failedSave.text("会保存失败");
       await page.locator("[data-streaming]").getByText("会保存失败").waitFor();
       const database = new DatabaseSync(
-        path.join(dataDir, "virtualmate-v8.sqlite3"),
+        path.join(dataDir, "virtualmate-v9.sqlite3"),
       );
       try {
         database.exec("BEGIN IMMEDIATE");

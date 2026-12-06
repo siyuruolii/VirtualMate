@@ -283,7 +283,7 @@ const settled = (page) =>
   page.locator(".message.assistant:not([data-streaming])");
 
 function readAppSettingsFromSqlite(dataDir) {
-  const dbPath = path.join(dataDir, "virtualmate-v8.sqlite3");
+  const dbPath = path.join(dataDir, "virtualmate-v9.sqlite3");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const versionRow = db.prepare("PRAGMA user_version").get();
@@ -446,9 +446,9 @@ test(
         );
         assert.equal(leakedInDom, false);
 
-        // Inspect SQLite (virtualmate-v8.sqlite3) & model-secrets.json directly
+        // Inspect SQLite (virtualmate-v9.sqlite3) & model-secrets.json directly
         const sqliteState = readAppSettingsFromSqlite(dataDir);
-        assert.equal(sqliteState.userVersion, 8);
+        assert.equal(sqliteState.userVersion, 9);
         assert.ok(sqliteState.rawPayload);
         assert.equal(
           sqliteState.rawPayload.includes(secretOne),

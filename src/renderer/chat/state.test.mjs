@@ -11,9 +11,13 @@ import {
 import {
   acceptRun,
   applyUpdate,
+  clearDismissedTasks,
+  dismissBackgroundTask,
   emptyChat,
+  getVisibleBackgroundTasks,
   setApprovalResolving,
   syncHistory,
+  upsertBackgroundTask,
 } from "./state.ts";
 import {
   extractEntryPreview,
@@ -1066,4 +1070,272 @@ test("resolveVisionCapability matches direct, bridge, env fallback, and unsuppor
     }),
     { enabled: false, mode: "none", hasVisionProfiles: false },
   );
+});
+
+function makeTask(overrides = {}) {
+  return {
+    id: "task-1",
+    role_id: "role",
+    kind: "bash",
+    recovery_policy: "ephemeral",
+    status: "running",
+    summary: "后台命令：pytest",
+    output_tail: "",
+    output_truncated: false,
+    exit_code: null,
+    error_message: null,
+    created_at: "2026-12-06T00:00:00Z",
+    started_at: "2026-12-06T00:00:00Z",
+    ended_at: null,
+    updated_at: "2026-12-06T00:00:01Z",
+    ...overrides,
+  };
+}
+
+test("syncHistory hydrates background_tasks and applyUpdate upserts ChatUpdate.task with null event/outcome", () => {
+  const olderTerminal = makeTask({
+    id: "task-old",
+    status: "succeeded",
+    exit_code: 0,
+    ended_at: "2026-12-06T00:00:10Z",
+    updated_at: "2026-12-06T00:00:10Z",
+  });
+  const activeTask = makeTask({
+    id: "task-live",
+    status: "running",
+    updated_at: "2026-12-06T00:00:05Z",
+  });
+
+  // 1. Hydrate from chat.history (active sorted before terminal)
+  let chat = syncHistory(emptyChat, {
+    entries: [],
+    recovery: null,
+    active_run_id: null,
+    pending_approval: null,
+    background_tasks: [olderTerminal, activeTask],
+  });
+  assert.deepEqual(
+    chat.backgroundTasks.map((t) => t.id),
+    ["task-live", "task-old"],
+  );
+
+  // 2. Standalone ChatUpdate.task with null event, entry, outcome updates task without altering run/entries/notice
+  chat = update(chat, 1, "run-1", "agent_start");
+  chat = { ...chat, notice: "保留提示" };
+  const updatedLive = makeTask({
+    id: "task-live",
+    status: "running",
+    output_tail: "step 1 ok\n",
+    updated_at: "2026-12-06T00:00:15Z",
+  });
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 2,
+    event: null,
+    entry: null,
+    outcome: null,
+    task: updatedLive,
+  });
+  assert.equal(chat.lastSequence, 2);
+  assert.equal(chat.run.id, "run-1");
+  assert.equal(chat.notice, "保留提示");
+  assert.equal(chat.backgroundTasks[0].output_tail, "step 1 ok\n");
+
+  // 3. Stale sequence is ignored; brand new task arrives via standalone ChatUpdate.task
+  const staleIgnored = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 2,
+    event: null,
+    entry: null,
+    outcome: null,
+    task: makeTask({ id: "task-stale" }),
+  });
+  assert.equal(staleIgnored, chat);
+
+  const newTask = makeTask({
+    id: "task-new",
+    status: "running",
+    created_at: "2026-12-06T00:00:20Z",
+    started_at: "2026-12-06T00:00:20Z",
+    updated_at: "2026-12-06T00:00:20Z",
+  });
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 3,
+    event: null,
+    entry: null,
+    outcome: null,
+    task: newTask,
+  });
+  assert.deepEqual(
+    chat.backgroundTasks.map((t) => t.id),
+    ["task-new", "task-live", "task-old"],
+  );
+});
+
+test("dismissed terminal tasks stay hidden across history sync until cleared or re-activated", () => {
+  const doneTask = makeTask({
+    id: "task-done",
+    status: "succeeded",
+    exit_code: 0,
+    ended_at: "2026-12-06T00:00:10Z",
+    updated_at: "2026-12-06T00:00:10Z",
+  });
+  const runningTask = makeTask({
+    id: "task-run",
+    status: "running",
+    updated_at: "2026-12-06T00:00:12Z",
+  });
+
+  let chat = syncHistory(emptyChat, {
+    entries: [],
+    recovery: null,
+    active_run_id: null,
+    pending_approval: null,
+    background_tasks: [runningTask, doneTask],
+  });
+
+  // Active task cannot be dismissed
+  assert.equal(dismissBackgroundTask(chat, "task-run"), chat);
+
+  // Terminal task can be dismissed
+  chat = dismissBackgroundTask(chat, "task-done");
+  assert.deepEqual(
+    getVisibleBackgroundTasks(chat).map((t) => t.id),
+    ["task-run"],
+  );
+
+  // Role switch / chat.history re-sync keeps dismissed terminal task hidden
+  chat = syncHistory(chat, {
+    entries: [],
+    recovery: null,
+    active_run_id: null,
+    pending_approval: null,
+    background_tasks: [runningTask, doneTask],
+  });
+  assert.deepEqual(
+    getVisibleBackgroundTasks(chat).map((t) => t.id),
+    ["task-run"],
+  );
+
+  // New terminal or running task arriving is visible
+  const newerTask = makeTask({
+    id: "task-newer",
+    status: "failed",
+    exit_code: 1,
+    ended_at: "2026-12-06T00:00:20Z",
+    updated_at: "2026-12-06T00:00:20Z",
+  });
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 1,
+    event: null,
+    entry: null,
+    outcome: null,
+    task: newerTask,
+  });
+  assert.deepEqual(
+    getVisibleBackgroundTasks(chat).map((t) => t.id),
+    ["task-run", "task-newer"],
+  );
+
+  // If a previously dismissed task transitions back to running, show it again
+  chat = applyUpdate(chat, {
+    role_id: "role",
+    sequence: 2,
+    event: null,
+    entry: null,
+    outcome: null,
+    task: makeTask({
+      id: "task-done",
+      status: "running",
+      ended_at: null,
+      updated_at: "2026-12-06T00:00:25Z",
+    }),
+  });
+  assert.deepEqual(
+    getVisibleBackgroundTasks(chat).map((t) => t.id),
+    ["task-done", "task-run", "task-newer"],
+  );
+
+  // Poll response must not regress a terminal task back to active
+  chat = upsertBackgroundTask(
+    chat,
+    makeTask({
+      id: "task-newer",
+      status: "running",
+      ended_at: null,
+      updated_at: "2026-12-06T00:00:18Z",
+    }),
+    { fromPoll: true },
+  );
+  assert.equal(
+    chat.backgroundTasks.find((t) => t.id === "task-newer").status,
+    "failed",
+  );
+
+  // clearDismissedTasks resets dismissed IDs cleanly
+  chat = dismissBackgroundTask(chat, "task-newer");
+  assert.equal(
+    getVisibleBackgroundTasks(chat).some((t) => t.id === "task-newer"),
+    false,
+  );
+  chat = clearDismissedTasks(chat);
+  assert.equal(
+    getVisibleBackgroundTasks(chat).some((t) => t.id === "task-newer"),
+    true,
+  );
+});
+
+test("chat.stop cancellation outcome and agent_end preserve backgroundTasks and dismissedTaskIds", () => {
+  const runningTask = makeTask({ id: "task-bg", status: "running" });
+  const dismissedDone = makeTask({
+    id: "task-old",
+    status: "succeeded",
+    ended_at: "2026-12-06T00:00:02Z",
+  });
+  let chat = syncHistory(emptyChat, {
+    entries: [],
+    recovery: null,
+    active_run_id: null,
+    pending_approval: null,
+    background_tasks: [runningTask, dismissedDone],
+  });
+  chat = dismissBackgroundTask(chat, "task-old");
+  chat = update(chat, 1, "run-chat", "agent_start");
+  chat = update(
+    chat,
+    2,
+    "run-chat",
+    "agent_end",
+    { status: "cancelled", error: null },
+    null,
+    {
+      run_id: "run-chat",
+      status: "cancelled",
+      error: null,
+      warning: null,
+      recovery: "continue",
+    },
+  );
+  assert.equal(chat.run, undefined);
+  assert.equal(chat.recovery, "continue");
+  assert.deepEqual(
+    getVisibleBackgroundTasks(chat).map((t) => t.id),
+    ["task-bg"],
+  );
+  assert.deepEqual(chat.dismissedTaskIds, ["task-old"]);
+
+  // Also test agent_end without outcome
+  chat = update(chat, 3, "run-chat-2", "agent_start");
+  chat = update(chat, 4, "run-chat-2", "agent_end", {
+    status: "cancelled",
+    error: null,
+  });
+  assert.equal(chat.run, undefined);
+  assert.deepEqual(
+    getVisibleBackgroundTasks(chat).map((t) => t.id),
+    ["task-bg"],
+  );
+  assert.deepEqual(chat.dismissedTaskIds, ["task-old"]);
 });
