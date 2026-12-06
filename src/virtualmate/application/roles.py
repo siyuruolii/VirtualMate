@@ -42,6 +42,22 @@ class RoleRunGuard(Protocol):
         ...
 
 
+class RoleTaskGuard(Protocol):
+    """为角色删除编排提供后台任务停止、进程树句柄释放与删除围栏的窄协议。"""
+
+    def begin_role_delete(self, role_id: str) -> None:
+        """声明角色进入删除流程，阻止继续启动新的后台任务。"""
+        ...
+
+    async def stop_role_tasks(self, role_id: str) -> None:
+        """终止并等待该角色名下全部活动后台任务进程树退出。"""
+        ...
+
+    def finish_role_delete(self, role_id: str) -> None:
+        """清理角色删除围栏状态。"""
+        ...
+
+
 class RoleLifecycle:
     """协调角色查询、创建、编辑、托管头像写入与级联删除，保护活动运行中的角色。"""
 
@@ -54,8 +70,9 @@ class RoleLifecycle:
         on_persona_updated: Callable[[str], None] | None = None,
         workspaces: WorkspaceStore | None = None,
         attachments: AttachmentStore | None = None,
+        tasks: RoleTaskGuard | None = None,
     ) -> None:
-        """接收角色仓储、运行状态守卫、可选头像/附件/工作区存储、会话仓储以及人设变更失效回调。"""
+        """接收角色仓储、运行状态守卫、可选头像/附件/工作区/任务守卫、会话仓储与人设变更回调。"""
         self.roles = roles
         self.runs = runs
         self.avatars = avatars
@@ -63,6 +80,7 @@ class RoleLifecycle:
         self._on_persona_updated = on_persona_updated
         self.workspaces = workspaces
         self.attachments = attachments
+        self.tasks = tasks
 
     def _record_persona_update_if_needed(
         self, role_id: str, existing: Role, updated: Role
@@ -224,10 +242,8 @@ class RoleLifecycle:
         self._record_persona_update_if_needed(role_id, existing, updated)
         return updated
 
-    def delete(self, role_id: str) -> str | None:
-        """在角色无活动运行时级联删除角色，清理恢复状态、托管头像、聊天附件与托管默认工作区并返回旧头像文件名。"""
-        if self.runs.has_active_run(role_id):
-            raise ValueError("当前角色正在回复，暂时无法删除角色。")
+    def _delete_role_and_files(self, role_id: str) -> str | None:
+        """执行角色级联删库与头像、附件、托管工作区清理并返回旧头像文件名。"""
         attachment_filenames: set[str] = (
             self.conversations.list_attachment_filenames(role_id)
             if self.conversations is not None and self.attachments is not None
@@ -244,3 +260,24 @@ class RoleLifecycle:
         if self.workspaces is not None:
             self.workspaces.delete_managed_best_effort(role_id)
         return old_avatar
+
+    def delete(self, role_id: str) -> str | None:
+        """在角色无活动运行时级联删除角色，清理恢复状态、托管头像、聊天附件与托管默认工作区并返回旧头像文件名。"""
+        if self.runs.has_active_run(role_id):
+            raise ValueError("当前角色正在回复，暂时无法删除角色。")
+        return self._delete_role_and_files(role_id)
+
+    async def delete_async(self, role_id: str) -> str | None:
+        """先停止并等待该角色名下全部后台任务进程树释放句柄，再级联删除角色与托管文件。"""
+        if self.runs.has_active_run(role_id):
+            raise ValueError("当前角色正在回复，暂时无法删除角色。")
+        if self.tasks is not None:
+            self.tasks.begin_role_delete(role_id)
+            try:
+                await self.tasks.stop_role_tasks(role_id)
+                if self.runs.has_active_run(role_id):
+                    raise ValueError("当前角色正在回复，暂时无法删除角色。")
+                return self._delete_role_and_files(role_id)
+            finally:
+                self.tasks.finish_role_delete(role_id)
+        return self._delete_role_and_files(role_id)

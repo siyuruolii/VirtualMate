@@ -83,10 +83,11 @@ class EventInbox:
             created_at=timestamp,
         )
         row = self.connection.execute(
-            f"""INSERT OR IGNORE INTO inbox (
+            f"""INSERT INTO inbox (
                     id, role_id, source, kind, trust, dedupe_key, task_id,
                     deliver_on_restart, status, payload_json, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                ON CONFLICT(role_id, dedupe_key) DO NOTHING
                 RETURNING {_INBOX_COLUMNS}""",
             (
                 candidate.id,

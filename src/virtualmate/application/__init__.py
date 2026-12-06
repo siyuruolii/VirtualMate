@@ -10,4 +10,5 @@ from .memories import MemoryConsolidationOutcome as MemoryConsolidationOutcome
 from .memories import RoleMemoryLifecycle as RoleMemoryLifecycle
 from .roles import RoleLifecycle as RoleLifecycle
 from .roles import RoleRunGuard as RoleRunGuard
+from .roles import RoleTaskGuard as RoleTaskGuard
 from .settings import SettingsLifecycle as SettingsLifecycle

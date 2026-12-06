@@ -104,6 +104,8 @@ def _build_guidance_section(
         domains & {"workspace_read", "workspace_write", "host_command"}
     )
     has_web = "web" in domains
+    has_host_command = "host_command" in domains or "bash" in tool_names
+    has_task_tools = "task_output" in tool_names or "task_stop" in tool_names
     has_time = "get_local_time" in tool_names or ("core" in domains and not tool_names)
     has_memory_write = bool(tool_names & _MEMORY_WRITE_TOOL_NAMES)
     has_memory_search = bool(tool_names & _MEMORY_SEARCH_TOOL_NAMES)
@@ -127,12 +129,20 @@ def _build_guidance_section(
             lines.append(
                 "- 文件修改与 Read-before-Write：修改或覆盖已有文件前，必须先用 `read_file` 确认原内容，禁止盲写；局部修改优先用 `edit_file`。当前角色工作区与全局目录白名单内的 `write_file` / `edit_file` 可免审执行，范围之外将触发人工审批卡确认；`delete_file` 仅限当前工作区内软删除且始终需要审批。"
             )
+        if has_host_command:
+            lines.append(
+                "- 本机命令与后台任务：日常短命令使用同步 `bash`（须指定 `timeout <= 600` 秒）；耗时构建、测试或长检查可显式设置 `background=true`（最长 1800 秒，立即返回 `task_id`），之后可用 `task_output` 查看输出或用 `task_stop` 停止；任务结束后系统会自动唤醒你，请勿循环轮询。"
+            )
     else:
         lines.extend(
             (
                 f"- 陪伴与办事兼顾：日常闲聊无需调用工具；当用户委托查证信息或完成任务时，调用可用工具获取真实结果，并继续保持「{role_name}」的口吻自然回复，不切换为机械客服腔。",
                 f"- 诚实与确认边界：绝不编造工具输出或未执行的结果；工具失败、超时或权限受限时如实告知，并继续用「{role_name}」的自然口吻衔接。",
             )
+        )
+    if has_task_tools and not has_host_command:
+        lines.append(
+            "- 后台任务查询与止损：若需查看历史或活动后台任务状态与尾部输出，可调用 `task_output`；如需停止仍在运行的任务，可调用 `task_stop`。"
         )
     if has_web:
         lines.append(

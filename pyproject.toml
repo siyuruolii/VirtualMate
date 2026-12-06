@@ -63,7 +63,7 @@ forbidden_modules = ["virtualmate.agent.memory"]
 [[tool.importlinter.contracts]]
 name = "Agent callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission", "virtualmate.agent.vision"]
+protected_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.tasks", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission", "virtualmate.agent.vision"]
 allowed_importers = ["virtualmate.agent"]
 
 [[tool.importlinter.contracts]]
@@ -82,7 +82,7 @@ ignore_imports = [
 name = "Provider contracts are independent of Agent execution"
 type = "forbidden"
 source_modules = ["virtualmate.adapters.provider", "virtualmate.agent.provider_events"]
-forbidden_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission", "virtualmate.agent.vision"]
+forbidden_modules = ["virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.events", "virtualmate.agent.harness", "virtualmate.agent.instructions", "virtualmate.agent.loop", "virtualmate.agent.subagent", "virtualmate.agent.tasks", "virtualmate.agent.trace", "virtualmate.agent._redaction", "virtualmate.agent.memory", "virtualmate.agent.tool", "virtualmate.agent.tool_execution", "virtualmate.agent.tools", "virtualmate.agent.permission", "virtualmate.agent.vision"]
 
 [[tool.importlinter.contracts]]
 name = "Only adapters and their desktop fixture use private provider parser events"
@@ -146,7 +146,7 @@ allowed_importers = ["virtualmate.conversations"]
 [[tool.importlinter.contracts]]
 name = "Application callers use its public interface"
 type = "protected"
-protected_modules = ["virtualmate.application.chat", "virtualmate.application.memories", "virtualmate.application.roles", "virtualmate.application.settings", "virtualmate.application._approval", "virtualmate.application._timeline", "virtualmate.application._tool_assembly", "virtualmate.application._memory_adapters", "virtualmate.application._observers", "virtualmate.application._turn_runner"]
+protected_modules = ["virtualmate.application.chat", "virtualmate.application.memories", "virtualmate.application.roles", "virtualmate.application.settings", "virtualmate.application._approval", "virtualmate.application._tasks", "virtualmate.application._timeline", "virtualmate.application._tool_assembly", "virtualmate.application._memory_adapters", "virtualmate.application._observers", "virtualmate.application._turn_runner"]
 allowed_importers = ["virtualmate.application"]
 
 [[tool.importlinter.contracts]]
@@ -183,7 +183,7 @@ allowed_importers = ["virtualmate.desktop"]
 [[tool.importlinter.contracts]]
 name = "Domain models are independent of persistence"
 type = "forbidden"
-source_modules = ["virtualmate.roles.role", "virtualmate.settings.settings", "virtualmate.role_memory.memory", "virtualmate.role_memory.governance", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.tasks.task", "virtualmate.inbox.event", "virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.memory", "virtualmate.agent.permission", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
+source_modules = ["virtualmate.roles.role", "virtualmate.settings.settings", "virtualmate.role_memory.memory", "virtualmate.role_memory.governance", "virtualmate.conversations.conversation", "virtualmate.conversations.entry", "virtualmate.messages.message", "virtualmate.tasks.task", "virtualmate.inbox.event", "virtualmate.agent.compaction", "virtualmate.agent.context", "virtualmate.agent.memory", "virtualmate.agent.permission", "virtualmate.agent.tasks", "virtualmate.agent.trace", "virtualmate.agent._redaction"]
 forbidden_modules = ["virtualmate.roles.avatars", "virtualmate.roles.repository", "virtualmate.roles.workspaces", "virtualmate.settings.repository", "virtualmate.role_memory.repository", "virtualmate.role_memory._helpers", "virtualmate.role_memory._search", "virtualmate.role_memory._writes", "virtualmate.conversations.repository", "virtualmate.tasks.repository", "virtualmate.inbox.repository", "virtualmate.storage", "virtualmate.traces", "virtualmate.traces.repository", "virtualmate.traces.schema", "sqlite3", "_sqlite3", "sqlalchemy", "sqlmodel", "peewee", "django"]
 
 [[tool.importlinter.contracts]]

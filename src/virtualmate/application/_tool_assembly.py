@@ -8,6 +8,7 @@ from pathlib import Path
 
 from virtualmate.agent import (
     TOOL_SEARCH_TOOL,
+    BackgroundTaskPort,
     CapabilityDomain,
     HistoryReader,
     ImageDescriber,
@@ -26,6 +27,8 @@ from virtualmate.agent import (
     memory_tools,
     should_expose_explore,
     should_expose_tool_search,
+    task_output_tool,
+    task_stop_tool,
     tool_search_tool,
     web_tools,
     workspace_read_tools,
@@ -203,6 +206,7 @@ def assemble_turn_tools(
     wall_clock: Callable[[], datetime] | None = None,
     vision_enabled: bool = False,
     image_describer: ImageDescriber | None = None,
+    background_port: BackgroundTaskPort | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 explore）。"""
     workspace_root = resolve_workspace_root(
@@ -240,7 +244,13 @@ def assemble_turn_tools(
     if "web" in enabled_domains:
         assembled.extend(web_tools())
     if "host_command" in enabled_domains and workspace_root is not None:
-        assembled.append(bash_tool(workspace_root))
+        assembled.append(bash_tool(workspace_root, background_port=background_port))
+    if background_port is not None and (
+        "host_command" in enabled_domains or bool(background_port.list_tasks(limit=1))
+    ):
+        assembled.extend(
+            (task_output_tool(background_port), task_stop_tool(background_port))
+        )
 
     merged = _merge_turn_tools(tuple(assembled), extra_tools)
     if subagent_model is not None and should_expose_explore(policy):

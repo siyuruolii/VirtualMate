@@ -56,7 +56,9 @@ _DOMAIN_ORDER: dict[CapabilityDomain, int] = {
 }
 _CANONICAL_TOOL_ORDER: dict[str, int] = {
     "get_local_time": 0,
-    "tool_search": 1,
+    "task_output": 1,
+    "task_stop": 2,
+    "tool_search": 3,
     "search_memories": 0,
     "search_history": 1,
     "save_memory": 2,
@@ -241,14 +243,22 @@ def _build_approval_display(
     if tool_name == "bash":
         command = str(normalized_args.get("command", ""))
         preview = command if len(command) <= 48 else f"{command[:45]}..."
-        return (
-            f"执行本机命令：{preview}",
-            {
-                "command": normalized_args.get("command", ""),
-                "cwd": normalized_args.get("cwd", ""),
-                "timeout": normalized_args.get("timeout", 0),
-            },
-        )
+        is_background = normalized_args.get("background") is True
+        timeout_value = normalized_args.get("timeout")
+        if timeout_value is None and is_background:
+            timeout_value = 1800.0
+        elif timeout_value is None:
+            timeout_value = 0
+        display: dict[str, JsonValue] = {
+            "command": normalized_args.get("command", ""),
+            "cwd": normalized_args.get("cwd", ""),
+            "timeout": timeout_value,
+        }
+        if is_background:
+            display["background"] = True
+            display["mode"] = "后台异步（不阻塞对话）"
+            return f"在后台启动本机命令：{preview}", display
+        return f"执行本机命令：{preview}", display
     if tool_name == "delete_file":
         path = str(normalized_args.get("path", ""))
         return f"软删除文件至恢复区：{path}", {"path": path}
