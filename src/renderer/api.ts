@@ -415,6 +415,34 @@ export interface ChatOutcome {
   recovery: Recovery;
 }
 
+export type TaskKind = string;
+export type RecoveryPolicy = "ephemeral" | "resumable";
+export type TaskStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timed_out"
+  | "interrupted";
+
+export interface BackgroundTaskView {
+  id: string;
+  role_id: string;
+  kind: TaskKind;
+  recovery_policy: RecoveryPolicy;
+  status: TaskStatus;
+  summary: string;
+  output_tail: string;
+  output_truncated: boolean;
+  exit_code: number | null;
+  error_message: string | null;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  updated_at: string;
+}
+
 export interface ChatUpdate {
   role_id: string;
   sequence: number;
@@ -423,6 +451,7 @@ export interface ChatUpdate {
   outcome: ChatOutcome | null;
   memories_changed?: boolean;
   consolidation?: MemoryConsolidationOutcome | null;
+  task?: BackgroundTaskView | null;
 }
 
 export interface ConversationPreview {
@@ -446,6 +475,7 @@ export interface ChatHistoryResponse {
   pending_approval: ApprovalDetails | null;
   active_run_id: string | null;
   context_stats?: ContextStats | null;
+  background_tasks?: BackgroundTaskView[];
 }
 
 declare global {
@@ -570,6 +600,20 @@ export const api = {
     window.virtualmate.call("chat.pending_approvals") as Promise<
       Record<string, ApprovalDetails>
     >,
+  listTasks: (role_id: string) =>
+    window.virtualmate.call("tasks.list", { role_id }) as Promise<
+      BackgroundTaskView[]
+    >,
+  getTask: (role_id: string, task_id: string) =>
+    window.virtualmate.call("tasks.get", {
+      role_id,
+      task_id,
+    }) as Promise<BackgroundTaskView | null>,
+  stopTask: (role_id: string, task_id: string) =>
+    window.virtualmate.call("tasks.stop", {
+      role_id,
+      task_id,
+    }) as Promise<BackgroundTaskView | null>,
   getSettings: () =>
     window.virtualmate.call("settings.get") as Promise<DesktopSettingsState>,
   updateSettings: (settings: GlobalCapabilitySettings) =>

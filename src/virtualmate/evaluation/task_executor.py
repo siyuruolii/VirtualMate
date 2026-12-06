@@ -327,7 +327,7 @@ def _prepare_session_initial_state(
     capture_content: bool,
 ) -> tuple[str, tuple[MemoryRecordSnapshot, ...], tuple[WorkspaceFileSnapshot, ...]]:
     """复用已有 prepared 快照或为新目录初始化角色/记忆/工作区并返回初始快照。"""
-    db_path = session.directory / "virtualmate-v8.sqlite3"
+    db_path = session.directory / "virtualmate-v9.sqlite3"
     if db_path.is_file():
         with closing(connect(db_path)) as conn:
             roles = Roles(conn).list()
@@ -513,7 +513,7 @@ def execute_task_spec(
     transcript: tuple[TranscriptTurn, ...] = tuple(live_transcript)
     compactions: tuple[CompactionSnapshot, ...] = ()
     final_reply = ""
-    db_path = session.directory / "virtualmate-v8.sqlite3"
+    db_path = session.directory / "virtualmate-v9.sqlite3"
     if role_id and db_path.is_file():
         with closing(connect(db_path)) as conn:
             final_memories = memories_to_snapshots(

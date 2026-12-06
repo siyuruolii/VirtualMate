@@ -14,6 +14,7 @@ import {
   attachmentUrl,
   type ApprovalDecision,
   type ApprovalDetails,
+  type BackgroundTaskView,
   type ChatImageUpload,
   type Content,
   type ContextStats,
@@ -24,6 +25,7 @@ import {
   type Role,
 } from "../api";
 import { RoleAvatar } from "../roles/RoleAvatar";
+import { BackgroundTasksBar } from "./BackgroundTasksBar";
 import { ContextUsageBar } from "./ContextUsageBar";
 import {
   ACCEPTED_IMAGE_MIME_TYPES,
@@ -33,7 +35,12 @@ import {
   type PendingImage,
 } from "./imageHelpers";
 import { ModelPicker } from "./ModelPicker";
-import type { ActiveRun, ChatState, RetryStatus } from "./state";
+import {
+  getVisibleBackgroundTasks,
+  type ActiveRun,
+  type ChatState,
+  type RetryStatus,
+} from "./state";
 import { formatMessageDividerTime, shouldShowTimeDivider } from "./timeFormat";
 import { computeChatUsageMetrics } from "./usage";
 
@@ -41,6 +48,8 @@ const DISPLAY_FIELD_LABELS: Record<string, string> = {
   command: "原始命令",
   cwd: "工作目录",
   timeout: "超时（秒）",
+  background: "后台运行",
+  mode: "执行模式",
   path: "目标路径",
   url: "目标 URL",
 };
@@ -316,6 +325,9 @@ export function ChatPanel({
   onResolveApproval,
   onSelectModels,
   onManageModels,
+  onGetTask,
+  onStopTask,
+  onDismissTask,
 }: {
   role: Role;
   chat: ChatState;
@@ -338,6 +350,9 @@ export function ChatPanel({
   ) => Promise<void>;
   onSelectModels: (input: ModelSelectInput) => Promise<void>;
   onManageModels: () => void;
+  onGetTask: (taskId: string) => Promise<BackgroundTaskView | null>;
+  onStopTask: (taskId: string) => Promise<void>;
+  onDismissTask: (taskId: string) => void;
 }) {
   const [draft, setDraft] = useState("");
   const [imageError, setImageError] = useState("");
@@ -362,6 +377,10 @@ export function ChatPanel({
   const usageMetrics = useMemo(
     () => computeChatUsageMetrics(entries, contextStats),
     [entries, contextStats],
+  );
+  const visibleBackgroundTasks = useMemo(
+    () => getVisibleBackgroundTasks(chat),
+    [chat],
   );
 
   useEffect(() => {
@@ -631,6 +650,15 @@ export function ChatPanel({
         )}
         <div ref={end} />
       </div>
+      {visibleBackgroundTasks.length > 0 && (
+        <BackgroundTasksBar
+          roleId={role.id}
+          tasks={visibleBackgroundTasks}
+          onGetTask={onGetTask}
+          onStopTask={onStopTask}
+          onDismissTask={onDismissTask}
+        />
+      )}
       <form className="composer" onSubmit={send}>
         <input
           ref={fileInputRef}

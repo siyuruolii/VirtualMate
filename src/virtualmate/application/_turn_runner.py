@@ -48,12 +48,19 @@ from virtualmate.agent import (
     run_memory_consolidation,
     run_turn,
 )
-from virtualmate.conversations import AttachmentStore, Conversations, MessageEntry
+from virtualmate.conversations import (
+    AttachmentStore,
+    Conversations,
+    MessageEntry,
+    SystemEventTrust,
+)
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     ImageAttachment,
     ImageContent,
     Message,
+    SystemEventMessage,
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
@@ -76,7 +83,7 @@ class _PreparedTurn:
     model: Model
     pruning_policy: ToolResultPruningPolicy
     compaction_policy: CompactionPolicy
-    history: tuple[Message, ...]
+    history: tuple[ContextMessage, ...]
     already_pruned_ids: frozenset[str]
     allow_usage_anchor: bool
     initial_compaction: CompactionState | None
@@ -103,6 +110,8 @@ class _PreparedTurn:
     vision_enabled: bool = False
     image_describer: ImageDescriber | None = None
     attachments: AttachmentStore | None = None
+    wakeup_event_count: int = 0
+    wakeup_max_trust: SystemEventTrust | None = None
 
 
 @dataclass(frozen=True)
@@ -143,7 +152,7 @@ class _ChatTurnHost(Protocol):
 
 
 def _latest_user_image_blocks(
-    history: Sequence[Message],
+    history: Sequence[ContextMessage],
 ) -> tuple[str, tuple[ImageContent, ...]] | None:
     """定位活跃历史中最新一条用户消息及其附带的 ImageContent 块，无图片时返回 None。"""
     for message in reversed(history):
@@ -241,8 +250,15 @@ class _ChatTurnRunner:
 
     def _handle_context(self, fact: ContextPrepared) -> None:
         """将上下文准备事实扇出给观察者，并在发起模型流前落盘新增裁剪事实。"""
-        self._turn.hub.on_context(fact)
-        self._persist_pruned(fact.newly_pruned_tool_result_ids)
+        enriched = fact
+        if self._turn.wakeup_event_count > 0:
+            attrs = dict(fact.attributes)
+            attrs["wakeup_event_count"] = self._turn.wakeup_event_count
+            if self._turn.wakeup_max_trust is not None:
+                attrs["wakeup_max_trust"] = self._turn.wakeup_max_trust
+            enriched = replace(fact, attributes=attrs)
+        self._turn.hub.on_context(enriched)
+        self._persist_pruned(enriched.newly_pruned_tool_result_ids)
 
     def _handle_inter_round_pruned(
         self, target_ids: tuple[str, ...], round_number: int
@@ -611,11 +627,14 @@ class _ChatTurnRunner:
         recovery = recovery_for(self._saved_message)
         if self._saved_message is None:
             latest = self._turn.history[-1]
-            recovery = (
-                "retry"
-                if status == "error" and not isinstance(latest, ToolResultMessage)
-                else recovery_for(latest)
-            )
+            if isinstance(latest, SystemEventMessage):
+                recovery = "retry"
+            else:
+                recovery = (
+                    "retry"
+                    if status == "error" and not isinstance(latest, ToolResultMessage)
+                    else recovery_for(latest)
+                )
         return _TurnOutcomeSnapshot(
             ending=self._ending,
             status=status,

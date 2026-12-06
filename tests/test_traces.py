@@ -977,6 +977,108 @@ class TracesStoreTest(unittest.TestCase):
             finally:
                 close_traces(reopened)
 
+    def test_connect_traces_migrates_consolidate_db_for_wakeup_zero_content(
+        self,
+    ) -> None:
+        """验证仅含 'consolidate' 的旧轨迹库经 connect_traces() 原地升级支持 'wakeup' 与零正文属性。"""
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "traces_legacy_consolidate.sqlite3"
+            legacy_conn = sqlite3.connect(db_path)
+            try:
+                legacy_conn.executescript(
+                    """
+                    CREATE TABLE runs (
+                        run_id TEXT PRIMARY KEY,
+                        trace_id TEXT NOT NULL,
+                        schema_version INTEGER NOT NULL DEFAULT 1,
+                        role_id TEXT,
+                        conversation_id TEXT,
+                        trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate')),
+                        status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                        stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT NOT NULL,
+                        elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                        model TEXT,
+                        input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+                        output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+                        cached_tokens INTEGER CHECK (cached_tokens IS NULL OR cached_tokens >= 0),
+                        round_count INTEGER NOT NULL DEFAULT 0 CHECK (round_count >= 0),
+                        tool_call_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_call_count >= 0),
+                        tool_error_count INTEGER NOT NULL DEFAULT 0 CHECK (tool_error_count >= 0),
+                        message_ids_json TEXT NOT NULL DEFAULT '[]',
+                        memory_ids_json TEXT NOT NULL DEFAULT '[]',
+                        context_budget_json TEXT,
+                        content_captured INTEGER NOT NULL DEFAULT 0 CHECK (content_captured IN (0, 1)),
+                        attributes_json TEXT NOT NULL DEFAULT '{}'
+                    );
+                    CREATE TABLE spans (
+                        span_id TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                        parent_span_id TEXT,
+                        sequence INTEGER NOT NULL CHECK (sequence >= 0),
+                        operation TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                        error_type TEXT,
+                        round_number INTEGER,
+                        started_at TEXT NOT NULL,
+                        ended_at TEXT NOT NULL,
+                        elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                        ttft_ms REAL CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+                        model TEXT,
+                        finish_reason TEXT,
+                        tool_name TEXT,
+                        tool_call_id TEXT,
+                        tool_is_error INTEGER,
+                        input_tokens INTEGER,
+                        output_tokens INTEGER,
+                        cached_tokens INTEGER,
+                        context_budget_json TEXT,
+                        attributes_json TEXT NOT NULL DEFAULT '{}',
+                        payload_json TEXT,
+                        UNIQUE (run_id, sequence)
+                    );
+                    PRAGMA user_version = 1;
+                    """
+                )
+            finally:
+                legacy_conn.close()
+
+            conn = connect_traces(db_path)
+            try:
+                runs_sql = str(
+                    conn.execute(
+                        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
+                    ).fetchone()[0]
+                )
+                self.assertIn("'wakeup'", runs_sql)
+                self.assertEqual(
+                    conn.execute("PRAGMA foreign_key_check").fetchall(), []
+                )
+
+                store = TraceStore(conn)
+                wakeup_trace = _make_trace(
+                    "9" * 32,
+                    role_id="role-wakeup",
+                    conversation_id="conv-1",
+                    trigger="wakeup",
+                    started_at="2026-11-23T10:00:00.000000Z",
+                    ended_at="2026-11-23T10:00:01.000000Z",
+                ).model_copy(
+                    update={
+                        "content_captured": False,
+                        "attributes": {
+                            "wakeup_event_count": 2,
+                            "wakeup_max_trust": "workspace",
+                        },
+                    }
+                )
+                store.record(wakeup_trace)
+                self.assertEqual(store.get_run("9" * 32), wakeup_trace)
+            finally:
+                close_traces(conn)
+
     def test_cached_tokens_roundtrip_observer_aggregation_and_v1_migration(
         self,
     ) -> None:

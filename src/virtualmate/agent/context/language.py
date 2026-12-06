@@ -6,7 +6,12 @@ import re
 from collections.abc import Sequence
 from typing import Literal
 
-from virtualmate.messages import AssistantMessage, Message, TextContent, UserMessage
+from virtualmate.messages import (
+    AssistantMessage,
+    ContextMessage,
+    TextContent,
+    UserMessage,
+)
 
 type DominantLanguage = Literal["zh", "en"]
 
@@ -77,7 +82,9 @@ def detect_dominant_language(text: str) -> DominantLanguage | None:
     return None
 
 
-def detect_messages_language(messages: Sequence[Message]) -> DominantLanguage | None:
+def detect_messages_language(
+    messages: Sequence[ContextMessage],
+) -> DominantLanguage | None:
     """优先依据用户消息正文、其次结合助手消息正文判定对话主语种，严禁受工具结果污染。"""
     user_chunks: list[str] = []
     dialogue_chunks: list[str] = []

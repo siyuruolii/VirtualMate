@@ -977,7 +977,7 @@ class ModelDeliveryAndContextTests(unittest.IsolatedAsyncioTestCase):
             data_dir = Path(directory)
             attachments_dir = data_dir / "attachments"
             store = AttachmentStore(attachments_dir)
-            with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as conn:
+            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
                 roles = Roles(conn)
                 convs = Conversations(conn)
                 role = roles.create("角色", "认真")
@@ -1065,7 +1065,7 @@ class DesktopSendMessageProtocolTest(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             data_dir = Path(directory)
-            with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as conn:
+            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
                 role = Roles(conn).create("小岚", "温柔")
 
             png_b64 = _encode_b64(_make_png_bytes(20, 16))
@@ -1117,7 +1117,7 @@ class DesktopSendMessageProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(attachments), 1)
             self.assertEqual(attachments[0].label, "clip.png")
 
-            with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as conn:
+            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
                 entries = Conversations(conn).entries_for_role(role.id)
                 self.assertEqual(len(entries), 2)
                 user_msg = entries[0].message

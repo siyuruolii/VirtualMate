@@ -8,7 +8,8 @@ from typing import Literal
 
 from virtualmate.messages import (
     AssistantMessage,
-    Message,
+    ContextMessage,
+    SystemEventMessage,
     TextContent,
     ToolCallContent,
     ToolResultMessage,
@@ -107,7 +108,7 @@ class ToolResultPruningPolicy:
 class ToolResultPruningResult:
     """单次运行时上下文回放与增量裁剪的输出副本及统计汇总。"""
 
-    messages: tuple[Message, ...]
+    messages: tuple[ContextMessage, ...]
     already_pruned_count: int = 0
     newly_pruned_ids: tuple[str, ...] = ()
     pruned_tool_result_count: int = 0
@@ -179,7 +180,7 @@ def format_pruned_tool_result(message: ToolResultMessage) -> str:
 
 
 def _resolve_trigger_tokens_with_source(
-    replayed: Sequence[Message],
+    replayed: Sequence[ContextMessage],
     *,
     base_token_units: int,
     allow_usage_anchor: bool = True,
@@ -221,7 +222,7 @@ def _resolve_trigger_tokens_with_source(
 
 
 def _resolve_trigger_tokens(
-    replayed: Sequence[Message],
+    replayed: Sequence[ContextMessage],
     *,
     base_token_units: int,
     allow_usage_anchor: bool = True,
@@ -238,7 +239,7 @@ def _resolve_trigger_tokens(
 
 
 def _find_latest_tool_batch_index(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     after_index: int,
 ) -> int | None:
@@ -253,7 +254,7 @@ def _find_latest_tool_batch_index(
 
 
 def _prune_tool_result_range(
-    replayed: list[Message],
+    replayed: list[ContextMessage],
     *,
     start: int,
     stop: int,
@@ -297,7 +298,7 @@ def _prune_tool_result_range(
 
 
 def prune_historical_tool_results(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     base_token_units: int,
     already_pruned_ids: frozenset[str] = frozenset(),
@@ -310,7 +311,7 @@ def prune_historical_tool_results(
     before_estimated_tokens = _estimate_messages_tokens(
         messages, base_token_units=base_token_units
     )
-    replayed: list[Message] = list(messages)
+    replayed: list[ContextMessage] = list(messages)
     already_pruned_count = 0
     pruned_tool_result_count = 0
     pruned_chars = 0
@@ -339,7 +340,7 @@ def prune_historical_tool_results(
     last_user_index: int | None = None
     if trigger_tokens >= policy.high_watermark_tokens:
         for index in range(len(replayed) - 1, -1, -1):
-            if isinstance(replayed[index], UserMessage):
+            if isinstance(replayed[index], (UserMessage, SystemEventMessage)):
                 last_user_index = index
                 break
 

@@ -4,6 +4,8 @@ from pathlib import Path
 
 from ..memory import HistoryReader, MemoryStore
 from ..tool import ImageDescriber, Tool
+from ._bash_process import ShellProcessHandle as ShellProcessHandle
+from ._bash_process import spawn_shell_process as spawn_shell_process
 from .bash import COMMAND_TOOL_NAME as COMMAND_TOOL_NAME
 from .bash import bash_tool as bash_tool
 from .delete_file import DELETE_FILE_TOOL as DELETE_FILE_TOOL
@@ -30,6 +32,10 @@ from .memory_search import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
 from .memory_search import search_memories_tool
 from .read_file import READ_FILE_TOOL as READ_FILE_TOOL
 from .read_file import read_file_tool as read_file_tool
+from .task_output import TASK_OUTPUT_TOOL as TASK_OUTPUT_TOOL
+from .task_output import task_output_tool as task_output_tool
+from .task_stop import TASK_STOP_TOOL as TASK_STOP_TOOL
+from .task_stop import task_stop_tool as task_stop_tool
 from .tool_search import TOOL_SEARCH_TOOL as TOOL_SEARCH_TOOL
 from .tool_search import tool_search_tool as tool_search_tool
 from .web_fetch import WEB_FETCH_TOOL as WEB_FETCH_TOOL

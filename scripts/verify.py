@@ -13,6 +13,8 @@ PERSISTENCE_HELPER_PACKAGES: tuple[str, ...] = (
     "role_memory",
     "storage",
     "traces",
+    "tasks",
+    "inbox",
 )
 
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")

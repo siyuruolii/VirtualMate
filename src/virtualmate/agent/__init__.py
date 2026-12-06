@@ -65,6 +65,7 @@ from .instructions import MemoryUpdateAction as MemoryUpdateAction
 from .instructions import MemoryUpdateItem as MemoryUpdateItem
 from .instructions import PersonaUpdateField as PersonaUpdateField
 from .instructions import RoleProfile as RoleProfile
+from .instructions import SystemEventNoticeItem as SystemEventNoticeItem
 from .instructions import build_instructions as build_instructions
 from .instructions import (
     format_language_hint_section as format_language_hint_section,
@@ -74,6 +75,9 @@ from .instructions import (
 )
 from .instructions import (
     format_persona_update_section as format_persona_update_section,
+)
+from .instructions import (
+    format_system_events_section as format_system_events_section,
 )
 from .memory import (
     MEMORY_CATEGORY_ORDER as MEMORY_CATEGORY_ORDER,
@@ -141,6 +145,10 @@ from .subagent import create_explore_tool as create_explore_tool
 from .subagent import filter_subagent_tools as filter_subagent_tools
 from .subagent import run_subagent as run_subagent
 from .subagent import should_expose_explore as should_expose_explore
+from .tasks import BackgroundBashLaunchRequest as BackgroundBashLaunchRequest
+from .tasks import BackgroundTaskPort as BackgroundTaskPort
+from .tasks import BackgroundTaskSnapshot as BackgroundTaskSnapshot
+from .tasks import BackgroundTaskStopResult as BackgroundTaskStopResult
 from .tool import INTERRUPTED as INTERRUPTED
 from .tool import CapabilityDomain as CapabilityDomain
 from .tool import ContentTrust as ContentTrust
@@ -168,10 +176,13 @@ from .tools import READ_FILE_TOOL as READ_FILE_TOOL
 from .tools import SAVE_MEMORY_TOOL as SAVE_MEMORY_TOOL
 from .tools import SEARCH_HISTORY_TOOL as SEARCH_HISTORY_TOOL
 from .tools import SEARCH_MEMORIES_TOOL as SEARCH_MEMORIES_TOOL
+from .tools import TASK_OUTPUT_TOOL as TASK_OUTPUT_TOOL
+from .tools import TASK_STOP_TOOL as TASK_STOP_TOOL
 from .tools import TOOL_SEARCH_TOOL as TOOL_SEARCH_TOOL
 from .tools import WEB_FETCH_TOOL as WEB_FETCH_TOOL
 from .tools import WEB_SEARCH_TOOL as WEB_SEARCH_TOOL
 from .tools import WRITE_FILE_TOOL as WRITE_FILE_TOOL
+from .tools import ShellProcessHandle as ShellProcessHandle
 from .tools import bash_tool as bash_tool
 from .tools import delete_file_tool as delete_file_tool
 from .tools import edit_file_tool as edit_file_tool
@@ -182,6 +193,9 @@ from .tools import list_dir_tool as list_dir_tool
 from .tools import local_time_tool as local_time_tool
 from .tools import memory_tools as memory_tools
 from .tools import read_file_tool as read_file_tool
+from .tools import spawn_shell_process as spawn_shell_process
+from .tools import task_output_tool as task_output_tool
+from .tools import task_stop_tool as task_stop_tool
 from .tools import tool_search_tool as tool_search_tool
 from .tools import web_fetch_tool as web_fetch_tool
 from .tools import web_search_tool as web_search_tool

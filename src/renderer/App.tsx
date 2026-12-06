@@ -21,9 +21,11 @@ import type { PendingImage } from "./chat/imageHelpers";
 import {
   acceptRun,
   applyUpdate,
+  dismissBackgroundTask,
   emptyChat,
   setApprovalResolving,
   syncHistory,
+  upsertBackgroundTask,
   type ChatState,
 } from "./chat/state";
 import { extractEntryPreview } from "./chat/timeFormat";
@@ -331,6 +333,8 @@ export function App() {
                 lastRunId: chat.lastRunId,
                 lastSequence: chat.lastSequence,
                 toolIntents: chat.toolIntents,
+                backgroundTasks: chat.backgroundTasks,
+                dismissedTaskIds: chat.dismissedTaskIds,
               },
             ]),
           ),
@@ -885,6 +889,48 @@ export function App() {
               }}
               onSelectModels={handleSelectModels}
               onManageModels={() => openSettings("models")}
+              onGetTask={async (taskId) => {
+                const roleId = role.id;
+                const fetched = await api.getTask(roleId, taskId);
+                if (fetched) {
+                  setChats((current) => ({
+                    ...current,
+                    [roleId]: upsertBackgroundTask(
+                      current[roleId] ?? emptyChat,
+                      fetched,
+                      { fromPoll: true },
+                    ),
+                  }));
+                }
+                return fetched;
+              }}
+              onStopTask={async (taskId) => {
+                const roleId = role.id;
+                try {
+                  const stopped = await api.stopTask(roleId, taskId);
+                  if (stopped) {
+                    setChats((current) => ({
+                      ...current,
+                      [roleId]: upsertBackgroundTask(
+                        current[roleId] ?? emptyChat,
+                        stopped,
+                      ),
+                    }));
+                  }
+                } catch (failure) {
+                  setError(formatError(failure));
+                }
+              }}
+              onDismissTask={(taskId) => {
+                const roleId = role.id;
+                setChats((current) => ({
+                  ...current,
+                  [roleId]: dismissBackgroundTask(
+                    current[roleId] ?? emptyChat,
+                    taskId,
+                  ),
+                }));
+              }}
             />
           ) : (
             <section className="welcome">

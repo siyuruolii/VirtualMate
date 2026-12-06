@@ -11,6 +11,7 @@ from pydantic import (
     JsonValue,
     NonNegativeInt,
     PositiveInt,
+    field_validator,
     model_validator,
 )
 
@@ -188,8 +189,40 @@ class ToolResultMessage(ToolResult):
         return self
 
 
+class SystemEventMessage(BaseModel):
+    """表示仅用于模型上下文投影的内部系统/后台事件消息，严禁作为用户气泡暴露给界面。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    role: Literal["system_event"] = "system_event"
+    message_id: str
+    content: Annotated[tuple[TextContent, ...], Field(min_length=1)]
+    trust: Literal["trusted", "workspace", "external"] = "trusted"
+    sources: tuple[str, ...] = ()
+
+    @field_validator("message_id")
+    @classmethod
+    def _validate_message_id(cls, value: str) -> str:
+        """校验系统事件消息标识为非空白字符串。"""
+        if not value.strip():
+            raise ValueError("系统事件消息标识不能为空。")
+        return value
+
+    @field_validator("sources")
+    @classmethod
+    def _validate_sources(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """校验系统事件来源标识元组中的每一项均非空白字符串。"""
+        if any(not item.strip() for item in value):
+            raise ValueError("系统事件来源标识不能为空。")
+        return value
+
+
 type Message = Annotated[
     UserMessage | AssistantMessage | ToolResultMessage, Field(discriminator="role")
+]
+type ContextMessage = Annotated[
+    UserMessage | AssistantMessage | ToolResultMessage | SystemEventMessage,
+    Field(discriminator="role"),
 ]
 
 
@@ -198,7 +231,7 @@ def user_image_placeholder(image: ImageContent) -> str:
     return f"[用户发送了图片（{image.mime_type}，{image.width}×{image.height}）]"
 
 
-def message_text(message: Message) -> str:
+def message_text(message: ContextMessage) -> str:
     """按原顺序拼接文本块，跳过结构化工具调用与图片附件引用。"""
     return "".join(
         block.text for block in message.content if isinstance(block, TextContent)

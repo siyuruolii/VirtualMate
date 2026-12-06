@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from virtualmate.adapters.provider import Model, ModelInput
-from virtualmate.messages import Message, TextContent, UserMessage
+from virtualmate.messages import ContextMessage, TextContent, UserMessage
 
 from ..context import (
     CompactionPolicy,
@@ -107,7 +107,7 @@ class SummaryCallResult:
 
 async def generate_compaction_summary(
     *,
-    prefix: Sequence[Message],
+    prefix: Sequence[ContextMessage],
     previous_summary: str | None,
     previous_summary_token_units: int,
     prefix_tokens: int,

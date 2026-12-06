@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
 from virtualmate.adapters.provider import Model, ModelInput
-from virtualmate.messages import Message
+from virtualmate.messages import ContextMessage
 
 from ..context import CompactionTrigger, ToolResultPruningResult
 
@@ -43,7 +43,7 @@ class BeforeCompactionContext:
 
     trigger: CompactionTrigger
     round_number: int | None
-    prefix: tuple[Message, ...]
+    prefix: tuple[ContextMessage, ...]
     max_input_tokens: int
     model: Model
     stop: asyncio.Event
@@ -96,7 +96,7 @@ class CompactionAttempt:
     output_tokens: int | None = None
     cached_tokens: int | None = None
     model: str | None = None
-    updated_messages: tuple[Message, ...] | None = None
+    updated_messages: tuple[ContextMessage, ...] | None = None
     base_token_units: int = 0
     pruned_tool_result_count: int = 0
     pruned_chars: int = 0
@@ -118,7 +118,7 @@ class CompactionStepResult:
 class BudgetRebaseSnapshot:
     """轮间历史裁剪后向轨迹层同步重算上下文预算所需的消息与统计快照。"""
 
-    updated_messages: tuple[Message, ...]
+    updated_messages: tuple[ContextMessage, ...]
     base_token_units: int
     total_dropped_message_count: int = 0
     total_compacted_message_count: int = 0

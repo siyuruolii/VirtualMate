@@ -297,7 +297,7 @@ function messageHasImageUrl(msg) {
 }
 
 function readConversationEntriesFromSqlite(dataDir) {
-  const dbPath = path.join(dataDir, "virtualmate-v8.sqlite3");
+  const dbPath = path.join(dataDir, "virtualmate-v9.sqlite3");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const versionRow = db.prepare("PRAGMA user_version").get();
@@ -533,7 +533,7 @@ test(
 
         // Inspect SQLite conversation_entries: ZERO base64 persisted, attachments exist on disk
         const sqliteState = readConversationEntriesFromSqlite(dataDir);
-        assert.equal(sqliteState.userVersion, 8);
+        assert.equal(sqliteState.userVersion, 9);
         const redBase64 = redPngBuffer.toString("base64");
         const blueBase64 = bluePngBuffer.toString("base64");
         const attachmentFilenames = [];

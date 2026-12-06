@@ -32,6 +32,8 @@ SUITE_VERSION = "tools/v1"
 
 _EXPECTED_ALL_TOOL_ORDER: list[str] = [
     "get_local_time",
+    "task_output",
+    "task_stop",
     "search_memories",
     "search_history",
     "save_memory",

@@ -227,7 +227,7 @@ class TransientToolError(ToolError):
 
 @dataclass(frozen=True)
 class Tool:
-    """绑定工具声明、元数据、异步执行器、可选工作区根路径与参数校验模型。"""
+    """绑定工具声明、元数据、异步执行器、可选工作区根路径、参数校验模型与可用性预检。"""
 
     definition: ToolDefinition
     execute: Callable[
@@ -236,6 +236,7 @@ class Tool:
     metadata: ToolMetadata
     workspace: Path | None = None
     input_model: type[BaseModel] | None = None
+    check_availability: Callable[[Mapping[str, JsonValue]], str | None] | None = None
 
 
 def _resolve_ref_node(

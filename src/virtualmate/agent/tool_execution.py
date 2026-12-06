@@ -490,6 +490,21 @@ async def execute_tool(
         )
         return
 
+    tool = tools[call.name]
+    if tool.check_availability is not None:
+        availability_error = tool.check_availability(decision.normalized_args)
+        if availability_error is not None:
+            yield ToolExecutionStarted(intent=decision.intent)
+            yield ToolCallOutcome(
+                message=failed_tool_result(
+                    call,
+                    availability_error,
+                    error_type="denied",
+                ),
+                security=next_security,
+            )
+            return
+
     if isinstance(decision, RequireApproval):
         if approval_gate is None:
             yield ToolExecutionStarted(intent=decision.intent)
@@ -548,7 +563,6 @@ async def execute_tool(
         normalized_args = decision.normalized_args
         intent = decision.intent
 
-    tool = tools[call.name]
     yield ToolExecutionStarted(intent=intent)
     outcome: _ExecutionResult | None = None
     async for item in _stream_coalesced_execution(

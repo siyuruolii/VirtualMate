@@ -292,6 +292,8 @@ test(
           b1.request.tools.map((tool) => tool.name),
           [
             "get_local_time",
+            "task_output",
+            "task_stop",
             "search_memories",
             "search_history",
             "save_memory",

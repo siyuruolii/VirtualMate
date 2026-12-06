@@ -17,13 +17,17 @@ from typing import IO, Any
 from pydantic import ValidationError
 
 from virtualmate.agent.events import ModelRetryEvent, TurnEndEvent
-from virtualmate.application import ChatUpdate
+from virtualmate.application import ChatHistory, ChatUpdate
 from virtualmate.desktop.protocol import Notification, Request, Success
 from virtualmate.evaluation.session import (
     ControlledFixtureServer,
     ScriptedToolCall,
     ScriptedTurn,
 )
+from virtualmate.inbox import EventInbox
+from virtualmate.roles import Roles
+from virtualmate.storage import connect
+from virtualmate.tasks import BackgroundTaskView, TaskRegistry
 from virtualmate.traces import TraceStore, close_traces, connect_traces
 
 AVATAR_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)\Z")
@@ -321,7 +325,7 @@ class DesktopTest(unittest.TestCase):
             self.assertIn("error", missing_get)
 
             with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v8.sqlite3")
+                sqlite3.connect(Path(directory) / "virtualmate-v9.sqlite3")
             ) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0
@@ -2351,3 +2355,428 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
                     },
                 }
             )
+
+    def test_tasks_protocol_and_chat_update_history_validation(self) -> None:
+        """验证 tasks.list/get/stop 请求包络、BackgroundTaskView 响应与 ChatHistory/ChatUpdate 字段校验。"""
+        req_list = Request.model_validate(
+            {"id": 10, "method": "tasks.list", "params": {"role_id": "role-1"}}
+        )
+        req_get = Request.model_validate(
+            {
+                "id": 11,
+                "method": "tasks.get",
+                "params": {"role_id": "role-1", "task_id": "task-1"},
+            }
+        )
+        req_stop = Request.model_validate(
+            {
+                "id": 12,
+                "method": "tasks.stop",
+                "params": {"role_id": "role-1", "task_id": "task-1"},
+            }
+        )
+        self.assertEqual(req_list.method, "tasks.list")
+        self.assertEqual(req_get.method, "tasks.get")
+        self.assertEqual(req_stop.method, "tasks.stop")
+
+        task_dict = {
+            "id": "task-1",
+            "role_id": "role-1",
+            "kind": "bash",
+            "recovery_policy": "ephemeral",
+            "status": "running",
+            "summary": "后台命令：pytest",
+            "output_tail": "running...",
+            "output_truncated": False,
+            "exit_code": None,
+            "error_message": None,
+            "created_at": "2026-12-06T00:00:00+00:00",
+            "started_at": "2026-12-06T00:00:00+00:00",
+            "ended_at": None,
+            "updated_at": "2026-12-06T00:00:01+00:00",
+        }
+        view = BackgroundTaskView.model_validate(task_dict)
+        self.assertEqual(
+            Success.model_validate({"id": 10, "result": [task_dict]}).result, [view]
+        )
+        self.assertEqual(
+            Success.model_validate({"id": 11, "result": task_dict}).result, view
+        )
+
+        history = ChatHistory.model_validate(
+            {"entries": [], "recovery": None, "background_tasks": [task_dict]}
+        )
+        self.assertEqual(history.background_tasks, [view])
+        self.assertEqual(
+            ChatHistory.model_validate(
+                {"entries": [], "recovery": None}
+            ).background_tasks,
+            [],
+        )
+
+        notif = Notification.model_validate(
+            {"update": {"role_id": "role-1", "sequence": 9, "task": task_dict}}
+        )
+        self.assertEqual(notif.update.task, view)
+
+    def test_desktop_tasks_ipc_wakeup_stop_delete_and_cold_boot_reconcile(
+        self,
+    ) -> None:
+        """验证桌面端 v9 库 tasks.* RPC、ChatUpdate.task 推送、后台唤醒、roles.delete 释放锁与冷启动静默对账。"""
+        import queue
+
+        def _bg_print_cmd(text: str) -> str:
+            code = f"import sys; print({text!r}, flush=True); sys.exit(0)"
+            if os.name == "nt":
+                return f'& "{sys.executable}" -c "{code}"'
+            return f'"{sys.executable}" -c "{code}"'
+
+        def _bg_sleep_cmd(seconds: float) -> str:
+            code = f"import time; time.sleep({seconds})"
+            if os.name == "nt":
+                return f'& "{sys.executable}" -c "{code}"'
+            return f'"{sys.executable}" -c "{code}"'
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            data_dir = base / "data"
+            project_root = base / "proj"
+            workspace = project_root / ".virtualmate" / "workspace"
+            workspace.mkdir(parents=True)
+
+            turns = (
+                ScriptedTurn(
+                    model="fixture",
+                    tool_calls=(
+                        ScriptedToolCall(
+                            tool_call_id="call-bg-fast",
+                            name="bash",
+                            arguments={
+                                "cwd": ".",
+                                "command": _bg_print_cmd("DESKTOP_BG_DONE"),
+                                "background": True,
+                            },
+                        ),
+                    ),
+                ),
+                ScriptedTurn(model="fixture", text_deltas=("已启动后台任务。",)),
+                ScriptedTurn(model="fixture", text_deltas=("后台唤醒确认完成。",)),
+                ScriptedTurn(
+                    model="fixture",
+                    tool_calls=(
+                        ScriptedToolCall(
+                            tool_call_id="call-bg-stop",
+                            name="bash",
+                            arguments={
+                                "cwd": ".",
+                                "command": _bg_sleep_cmd(30.0),
+                                "background": True,
+                            },
+                        ),
+                    ),
+                ),
+                ScriptedTurn(model="fixture", text_deltas=("睡眠任务运行中。",)),
+                ScriptedTurn(
+                    model="fixture",
+                    tool_calls=(
+                        ScriptedToolCall(
+                            tool_call_id="call-bg-delete",
+                            name="bash",
+                            arguments={
+                                "cwd": ".",
+                                "command": _bg_sleep_cmd(30.0),
+                                "background": True,
+                            },
+                        ),
+                    ),
+                ),
+                ScriptedTurn(model="fixture", text_deltas=("准备删角色验证。",)),
+            )
+
+            with ControlledFixtureServer(turns) as server:
+                env = {
+                    **os.environ,
+                    "VIRTUALMATE_MODEL_MODE": "fixture-controlled",
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
+                    "VIRTUALMATE_PROJECT_ROOT": str(project_root.resolve()),
+                }
+                env.pop("OPENAI_API_KEY", None)
+                with subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "virtualmate.desktop",
+                        "--data-dir",
+                        str(data_dir),
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    env=env,
+                ) as process:
+                    assert process.stdin and process.stdout
+                    msg_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+                    def _reader() -> None:
+                        assert process.stdout is not None
+                        for raw_line in process.stdout:
+                            line = raw_line.strip()
+                            if line:
+                                msg_queue.put(json.loads(line))
+                        msg_queue.put(None)
+
+                    reader_thread = threading.Thread(target=_reader, daemon=True)
+                    reader_thread.start()
+
+                    next_id = 1
+                    notifications: list[dict[str, Any]] = []
+
+                    def rpc(method: str, **params: Any) -> dict[str, Any]:
+                        nonlocal next_id
+                        req_id = next_id
+                        next_id += 1
+                        assert process.stdin is not None
+                        process.stdin.write(
+                            json.dumps(
+                                {"id": req_id, "method": method, "params": params}
+                            )
+                            + "\n"
+                        )
+                        process.stdin.flush()
+                        while True:
+                            item = msg_queue.get(timeout=10)
+                            assert item is not None, "backend exited unexpectedly"
+                            if "update" in item:
+                                notifications.append(item["update"])
+                                continue
+                            if item.get("id") == req_id:
+                                return item
+
+                    def pump_until(
+                        predicate: Any, *, timeout: float = 10.0
+                    ) -> list[dict[str, Any]]:
+                        import time as _time
+
+                        deadline = _time.monotonic() + timeout
+                        while not predicate(notifications):
+                            remaining = max(0.05, deadline - _time.monotonic())
+                            item = msg_queue.get(timeout=remaining)
+                            assert item is not None, "backend exited while waiting"
+                            if "update" in item:
+                                notifications.append(item["update"])
+                        return notifications
+
+                    try:
+                        rpc(
+                            "settings.update",
+                            allowed_directories=[],
+                            workspace_read_enabled=True,
+                            workspace_write_enabled=True,
+                            web_enabled=True,
+                            host_command_enabled=True,
+                        )
+                        role = rpc("roles.create", name="任务角色", soul="沉稳")[
+                            "result"
+                        ]
+                        role_id = role["id"]
+
+                        # Run 1 + auto wakeup Run 2
+                        rpc("chat.send", role_id=role_id, text="跑个后台脚本")
+                        pump_until(
+                            lambda ns: any(
+                                (u.get("event") or {}).get("type")
+                                == "tool_approval_requested"
+                                for u in ns
+                            )
+                        )
+                        approval_ev = next(
+                            u["event"]
+                            for u in notifications
+                            if (u.get("event") or {}).get("type")
+                            == "tool_approval_requested"
+                        )
+                        rpc(
+                            "chat.resolve_approval",
+                            role_id=role_id,
+                            run_id=approval_ev["run_id"],
+                            approval_id=approval_ev["approval_id"],
+                            decision="approved",
+                        )
+                        pump_until(
+                            lambda ns: (
+                                sum(1 for u in ns if u.get("outcome") is not None) >= 2
+                            )
+                        )
+                        task_updates = [
+                            u["task"]
+                            for u in notifications
+                            if u.get("task") is not None
+                        ]
+                        self.assertGreaterEqual(len(task_updates), 2)
+                        task1_id = task_updates[0]["id"]
+                        self.assertEqual(task_updates[-1]["status"], "succeeded")
+
+                        hist = rpc("chat.history", role_id=role_id)["result"]
+                        self.assertEqual(len(hist["background_tasks"]), 1)
+                        self.assertEqual(hist["background_tasks"][0]["id"], task1_id)
+                        self.assertEqual(
+                            hist["background_tasks"][0]["status"], "succeeded"
+                        )
+                        self.assertEqual(
+                            hist["entries"][-1]["message"]["content"][0]["text"],
+                            "后台唤醒确认完成。",
+                        )
+
+                        listed = rpc("tasks.list", role_id=role_id)["result"]
+                        self.assertEqual([t["id"] for t in listed], [task1_id])
+                        fetched = rpc("tasks.get", role_id=role_id, task_id=task1_id)[
+                            "result"
+                        ]
+                        self.assertIsNotNone(fetched)
+                        self.assertIn("DESKTOP_BG_DONE", fetched["output_tail"])
+
+                        # Run 3: long-running task stopped manually via tasks.stop
+                        notif_cursor = len(notifications)
+                        rpc("chat.send", role_id=role_id, text="跑一个长睡眠任务")
+                        pump_until(
+                            lambda ns: any(
+                                (u.get("event") or {}).get("type")
+                                == "tool_approval_requested"
+                                for u in ns[notif_cursor:]
+                            )
+                        )
+                        approval_stop = next(
+                            u["event"]
+                            for u in notifications[notif_cursor:]
+                            if (u.get("event") or {}).get("type")
+                            == "tool_approval_requested"
+                        )
+                        rpc(
+                            "chat.resolve_approval",
+                            role_id=role_id,
+                            run_id=approval_stop["run_id"],
+                            approval_id=approval_stop["approval_id"],
+                            decision="approved",
+                        )
+                        pump_until(
+                            lambda ns: (
+                                any(
+                                    u.get("outcome") is not None
+                                    for u in ns[notif_cursor:]
+                                )
+                                and any(
+                                    u.get("task") is not None
+                                    and u["task"]["id"] != task1_id
+                                    and u["task"]["status"] == "running"
+                                    for u in ns[notif_cursor:]
+                                )
+                            )
+                        )
+                        task2_id = next(
+                            u["task"]["id"]
+                            for u in notifications[notif_cursor:]
+                            if u.get("task") is not None and u["task"]["id"] != task1_id
+                        )
+                        stop_res = rpc("tasks.stop", role_id=role_id, task_id=task2_id)[
+                            "result"
+                        ]
+                        self.assertEqual(stop_res["id"], task2_id)
+                        self.assertEqual(stop_res["status"], "cancelled")
+
+                        # Run 4: long-running task + roles.delete must terminate process cleanly
+                        del_cursor = len(notifications)
+                        rpc(
+                            "chat.send",
+                            role_id=role_id,
+                            text="再启动睡眠任务用于删角色",
+                        )
+                        pump_until(
+                            lambda ns: any(
+                                (u.get("event") or {}).get("type")
+                                == "tool_approval_requested"
+                                for u in ns[del_cursor:]
+                            )
+                        )
+                        approval_del = next(
+                            u["event"]
+                            for u in notifications[del_cursor:]
+                            if (u.get("event") or {}).get("type")
+                            == "tool_approval_requested"
+                        )
+                        rpc(
+                            "chat.resolve_approval",
+                            role_id=role_id,
+                            run_id=approval_del["run_id"],
+                            approval_id=approval_del["approval_id"],
+                            decision="approved",
+                        )
+                        pump_until(
+                            lambda ns: any(
+                                u.get("outcome") is not None for u in ns[del_cursor:]
+                            )
+                        )
+                        del_res = rpc("roles.delete", role_id=role_id)
+                        self.assertIsNone(del_res["result"])
+                    finally:
+                        process.stdin.close()
+                        reader_thread.join(timeout=5)
+                self.assertEqual(process.returncode, 0)
+
+            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as db:
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM task_registry").fetchone()[0], 0
+                )
+
+            # Part B: cold boot reconcile_startup silence
+            cold_dir = base / "cold"
+            cold_dir.mkdir()
+            with closing(connect(cold_dir / "virtualmate-v9.sqlite3")) as conn:
+                cold_role = Roles(conn).create("冷启动角色", "沉着")
+                stale_task = TaskRegistry(conn).create(
+                    cold_role.id, kind="bash", summary="遗留任务"
+                )
+                EventInbox(conn).enqueue(
+                    cold_role.id,
+                    source="bash",
+                    kind="task_completed",
+                    trust="workspace",
+                    deliver_on_restart=False,
+                    payload_json=json.dumps({"summary": "不应投递"}),
+                )
+
+            cold_reqs = [
+                {"id": 1, "method": "tasks.list", "params": {"role_id": cold_role.id}},
+                {
+                    "id": 2,
+                    "method": "chat.history",
+                    "params": {"role_id": cold_role.id},
+                },
+            ]
+            cold_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "virtualmate.desktop",
+                    "--data-dir",
+                    str(cold_dir),
+                ],
+                input="\n".join(json.dumps(r) for r in cold_reqs) + "\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+                timeout=15,
+            )
+            cold_lines = [
+                json.loads(line)
+                for line in cold_proc.stdout.splitlines()
+                if line.strip()
+            ]
+            # Strictly 2 RPC responses and ZERO startup notification broadcasts
+            self.assertEqual(len(cold_lines), 2)
+            self.assertEqual(cold_lines[0]["result"][0]["id"], stale_task.id)
+            self.assertEqual(cold_lines[0]["result"][0]["status"], "interrupted")
+            self.assertEqual(cold_lines[1]["result"]["entries"], [])
+            with closing(connect(cold_dir / "virtualmate-v9.sqlite3")) as conn:
+                self.assertFalse(EventInbox(conn).has_pending(cold_role.id))

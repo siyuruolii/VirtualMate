@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from virtualmate.agent import CompactionState
+from virtualmate.agent import (
+    CompactionState,
+    SystemEventNoticeItem,
+    format_system_events_section,
+)
 from virtualmate.conversations import (
     CompactionEntry,
     ConversationEntry,
@@ -14,11 +19,15 @@ from virtualmate.conversations import (
     MessageEntry,
     PersonaChangedField,
     PersonaUpdatedEntry,
+    SystemEventEntry,
     ToolResultPrunedEntry,
 )
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     Message,
+    SystemEventMessage,
+    TextContent,
     ToolResultMessage,
     UserMessage,
 )
@@ -55,8 +64,8 @@ class _TimelineMemoryUpdateGroup:
 class _RuntimeTimelineProjection:
     """从完整会话时间线投影出的运行时活跃历史、裁剪集合、摘要状态、过渡提醒与用量锚点可用性。"""
 
-    full_history: tuple[Message, ...]
-    active_history: tuple[Message, ...]
+    full_history: tuple[ContextMessage, ...]
+    active_history: tuple[ContextMessage, ...]
     already_pruned_ids: frozenset[str]
     allow_usage_anchor: bool
     initial_compaction: CompactionState | None = None
@@ -64,14 +73,80 @@ class _RuntimeTimelineProjection:
     memory_updates: tuple[_TimelineMemoryUpdateGroup, ...] = ()
 
 
+def _parse_system_event_payload(payload_json: str) -> dict[str, object]:
+    """安全解析系统事件载荷 JSON，非对象或损坏时返回空字典。"""
+    try:
+        parsed = json.loads(payload_json)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _payload_str(payload: dict[str, object], key: str) -> str | None:
+    """读取系统事件载荷中的非空字符串字段。"""
+    value = payload.get(key)
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _payload_int(payload: dict[str, object], key: str) -> int | None:
+    """读取系统事件载荷中的整数字段（排除布尔值）。"""
+    value = payload.get(key)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _project_system_event_message(entry: SystemEventEntry) -> SystemEventMessage:
+    """将已持久化的系统事件时间线条目投影为模型上下文可读的 SystemEventMessage。"""
+    notice_items: list[SystemEventNoticeItem] = []
+    sources: list[str] = []
+    seen_sources: set[str] = set()
+    for item in entry.events:
+        if item.source not in seen_sources:
+            seen_sources.add(item.source)
+            sources.append(item.source)
+        payload = _parse_system_event_payload(item.payload_json)
+        raw_tail = payload.get("output_tail")
+        output_tail = raw_tail if isinstance(raw_tail, str) else ""
+        task_id = item.task_id or _payload_str(payload, "task_id")
+        notice_items.append(
+            SystemEventNoticeItem(
+                source=item.source,
+                kind=item.kind,
+                trust=item.trust,
+                summary=item.summary,
+                task_id=task_id,
+                output_tail=output_tail,
+                output_truncated=bool(payload.get("output_truncated", False)),
+                exit_code=_payload_int(payload, "exit_code"),
+                status=_payload_str(payload, "status"),
+                error_message=_payload_str(payload, "error_message"),
+                payload_summary=_payload_str(payload, "payload_summary"),
+            )
+        )
+    formatted = format_system_events_section(notice_items, entry.effective_trust) or ""
+    return SystemEventMessage(
+        message_id=entry.entry_id,
+        content=(TextContent(text=formatted),),
+        trust=entry.effective_trust,
+        sources=tuple(sources),
+    )
+
+
 def _project_runtime_timeline(
     timeline: Sequence[ConversationEntry],
 ) -> _RuntimeTimelineProjection:
     """将统一会话记录时间线投影为无损恢复全集与从最新压缩点起步的活跃模型窗口。"""
-    message_entries = tuple(
-        entry for entry in timeline if isinstance(entry, MessageEntry)
-    )
-    full_history = tuple(entry.message for entry in message_entries)
+    projected_entries: list[tuple[MessageEntry | SystemEventEntry, ContextMessage]] = []
+    for entry in timeline:
+        if isinstance(entry, MessageEntry):
+            projected_entries.append((entry, entry.message))
+        elif isinstance(entry, SystemEventEntry):
+            projected_entries.append((entry, _project_system_event_message(entry)))
+    projected_tuple = tuple(projected_entries)
+    full_history = tuple(msg for _, msg in projected_tuple)
 
     compaction_entries = [
         entry for entry in timeline if isinstance(entry, CompactionEntry)
@@ -86,22 +161,22 @@ def _project_runtime_timeline(
         cut_index = next(
             (
                 index
-                for index, entry in enumerate(message_entries)
-                if entry.message.message_id == latest_compaction.first_kept_message_id
+                for index, (_, msg) in enumerate(projected_tuple)
+                if msg.message_id == latest_compaction.first_kept_message_id
             ),
             None,
         )
         if cut_index is not None:
-            active_entries = message_entries[cut_index:]
+            active_pairs = projected_tuple[cut_index:]
             compacted_count = cut_index
         else:
-            active_entries = tuple(
-                entry
-                for entry in message_entries
-                if entry.position > latest_compaction.position
+            active_pairs = tuple(
+                pair
+                for pair in projected_tuple
+                if pair[0].position > latest_compaction.position
             )
-            compacted_count = len(message_entries) - len(active_entries)
-        active_history = tuple(entry.message for entry in active_entries)
+            compacted_count = len(projected_tuple) - len(active_pairs)
+        active_history = tuple(msg for _, msg in active_pairs)
         initial_compaction: CompactionState | None = CompactionState(
             summary=latest_compaction.summary,
             entry_id=latest_compaction.entry_id,
@@ -110,7 +185,7 @@ def _project_runtime_timeline(
             modified_files=latest_compaction.modified_files,
         )
     else:
-        active_entries = message_entries
+        active_pairs = projected_tuple
         active_history = full_history
         initial_compaction = None
 
@@ -141,13 +216,13 @@ def _project_runtime_timeline(
     )
     allow_usage_anchor = latest_transform_pos == 0 or any(
         entry.position > latest_transform_pos
-        and isinstance(entry.message, AssistantMessage)
-        and entry.message.usage is not None
-        and entry.message.usage.input_tokens > 0
-        for entry in message_entries
+        and isinstance(msg, AssistantMessage)
+        and msg.usage is not None
+        and msg.usage.input_tokens > 0
+        for entry, msg in projected_tuple
     )
 
-    first_active_pos = active_entries[0].position if active_entries else None
+    first_active_pos = active_pairs[0][0].position if active_pairs else None
     persona_update: _TimelinePersonaUpdate | None = None
     memory_updates: tuple[_TimelineMemoryUpdateGroup, ...] = ()
     if first_active_pos is not None:
@@ -164,7 +239,7 @@ def _project_runtime_timeline(
             last_msg_before_latest = max(
                 (
                     entry.position
-                    for entry in active_entries
+                    for entry, _ in active_pairs
                     if entry.position < latest_persona.position
                 ),
                 default=first_active_pos,
@@ -176,12 +251,12 @@ def _project_runtime_timeline(
             merged_fields = tuple(
                 field for field in _PERSONA_FIELD_ORDER if field in merged_fields_set
             )
-            first_user_after = next(
+            first_stimulus_after = next(
                 (
-                    entry
-                    for entry in active_entries
+                    msg
+                    for entry, msg in active_pairs
                     if entry.position > latest_persona.position
-                    and isinstance(entry.message, UserMessage)
+                    and isinstance(msg, (UserMessage, SystemEventMessage))
                 ),
                 None,
             )
@@ -190,8 +265,8 @@ def _project_runtime_timeline(
                 name=latest_persona.name,
                 relationship=latest_persona.relationship,
                 target_message_id=(
-                    first_user_after.message.message_id
-                    if first_user_after is not None
+                    first_stimulus_after.message_id
+                    if first_stimulus_after is not None
                     else None
                 ),
             )
@@ -208,18 +283,18 @@ def _project_runtime_timeline(
         if active_memory_entries:
             grouped_memory_entries: dict[str | None, list[MemoryUpdatedEntry]] = {}
             for mem_entry in active_memory_entries:
-                first_user_after = next(
+                first_stimulus_after = next(
                     (
-                        msg_entry
-                        for msg_entry in active_entries
-                        if msg_entry.position > mem_entry.position
-                        and isinstance(msg_entry.message, UserMessage)
+                        msg
+                        for entry, msg in active_pairs
+                        if entry.position > mem_entry.position
+                        and isinstance(msg, (UserMessage, SystemEventMessage))
                     ),
                     None,
                 )
                 target_id = (
-                    first_user_after.message.message_id
-                    if first_user_after is not None
+                    first_stimulus_after.message_id
+                    if first_stimulus_after is not None
                     else None
                 )
                 grouped_memory_entries.setdefault(target_id, []).append(mem_entry)
@@ -266,3 +341,21 @@ def recovery_for(message: Message | None) -> Recovery | None:
     ):
         return "continue"
     return None
+
+
+def recovery_for_timeline(timeline: Sequence[ConversationEntry]) -> Recovery | None:
+    """从完整会话时间线末尾的可见消息或系统事件条目推断恢复动作。"""
+    latest_entry: MessageEntry | SystemEventEntry | None = None
+    latest_key: tuple[int, int] | None = None
+    for index, entry in enumerate(timeline):
+        if not isinstance(entry, (MessageEntry, SystemEventEntry)):
+            continue
+        key = (entry.position, index)
+        if latest_key is None or key > latest_key:
+            latest_key = key
+            latest_entry = entry
+    if latest_entry is None:
+        return None
+    if isinstance(latest_entry, SystemEventEntry):
+        return "retry"
+    return recovery_for(latest_entry.message)

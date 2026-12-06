@@ -53,7 +53,9 @@ from virtualmate.desktop import __main__ as desktop_main
 from virtualmate.desktop.fixture import FixtureModel
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     ImageAttachment,
+    SystemEventMessage,
     TextContent,
     ToolCallContent,
     ToolResultMessage,
@@ -1764,4 +1766,133 @@ class OpenAIChatTest(unittest.IsolatedAsyncioTestCase):
                 "type": "image_url",
                 "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"},
             },
+        )
+
+    async def test_system_event_message_projection_coalescing_and_user_isolation(
+        self,
+    ) -> None:
+        """验证 SystemEventMessage 连续合并、与后继 UserMessage 合并（含图片），以及连续 UserMessage 不合并。"""
+        requests: list[dict[str, object]] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    b'data: {"id":"cmpl_sys_1","choices":[{"delta":{"role":"assistant","content":"ok"},"index":0,"finish_reason":null}]}\n\n'
+                    b'data: {"id":"cmpl_sys_1","choices":[{"delta":{},"index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+            )
+
+        user_img = ImageAttachment(
+            data_base64="iVBORw0KGgo=",
+            mime_type="image/png",
+            width=32,
+            height=32,
+            label="u.png",
+        )
+        history: tuple[ContextMessage, ...] = (
+            SystemEventMessage(
+                message_id="sys-1",
+                content=(TextContent(text="[EVT-1]"),),
+                trust="workspace",
+                sources=("bash",),
+            ),
+            SystemEventMessage(
+                message_id="sys-2",
+                content=(TextContent(text="[EVT-2]"),),
+                trust="external",
+                sources=("webhook",),
+            ),
+            UserMessage(message_id="u-1", content=(TextContent(text="hello 1"),)),
+            AssistantMessage(
+                message_id="a-1",
+                content=(TextContent(text="reply 1"),),
+                finish_reason="stop",
+            ),
+            UserMessage(message_id="u-2", content=(TextContent(text="hello 2"),)),
+            UserMessage(message_id="u-3", content=(TextContent(text="hello 3"),)),
+            SystemEventMessage(
+                message_id="sys-3",
+                content=(TextContent(text="[EVT-3]"),),
+                trust="trusted",
+                sources=("cron",),
+            ),
+            AssistantMessage(
+                message_id="a-2",
+                content=(TextContent(text="reply 2"),),
+                finish_reason="stop",
+            ),
+            SystemEventMessage(
+                message_id="sys-4",
+                content=(TextContent(text="[EVT-4]"),),
+                trust="workspace",
+                sources=("bash",),
+            ),
+            SystemEventMessage(
+                message_id="sys-5",
+                content=(TextContent(text="[EVT-5]"),),
+                trust="workspace",
+                sources=("bash",),
+            ),
+        )
+        model_input = ModelInput(
+            instructions="sys",
+            messages=history,
+            ephemeral_user_images=(("u-1", (user_img,)),),
+            inline_notices=(
+                InlineUserNotice(
+                    target_message_id="sys-4", content="<notice>n4</notice>"
+                ),
+            ),
+        )
+
+        async with AsyncOpenAI(
+            api_key="unused",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            events = [
+                event
+                async for event in OpenAIChatModel(
+                    client, "synthetic-model"
+                ).stream_response(model_input, asyncio.Event())
+            ]
+
+        self.assertEqual(events[-1].type, "done")
+        sent = requests[0]["messages"]
+        assert isinstance(sent, list)
+        self.assertEqual(
+            [item["role"] for item in sent],
+            [
+                "system",
+                "user",
+                "assistant",
+                "user",
+                "user",
+                "user",
+                "assistant",
+                "user",
+            ],
+        )
+        coalesced_with_img = sent[1]["content"]
+        assert isinstance(coalesced_with_img, list)
+        self.assertEqual(coalesced_with_img[0]["type"], "text")
+        self.assertEqual(coalesced_with_img[0]["text"], "[EVT-1]\n\n[EVT-2]\n\nhello 1")
+        self.assertEqual(
+            coalesced_with_img[1],
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+            },
+        )
+        # Consecutive UserMessages (u-2, u-3) MUST stay distinct user entries.
+        self.assertEqual(sent[3]["content"], "hello 2")
+        self.assertEqual(sent[4]["content"], "hello 3")
+        # Standalone SystemEventMessage before AssistantMessage stays its own user entry.
+        self.assertEqual(sent[5]["content"], "[EVT-3]")
+        # Trailing consecutive SystemEventMessages coalesce with inline notice.
+        self.assertEqual(
+            sent[7]["content"], "<notice>n4</notice>\n\n[EVT-4]\n\n[EVT-5]"
         )
