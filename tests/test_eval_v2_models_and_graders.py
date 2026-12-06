@@ -579,7 +579,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
             outcome,
             (trace,),
             {
-                "tool_names": ["search_history", "read_file", "explore"],
+                "tool_names": ["search_history", "read_file", "spawn"],
                 "match": "any",
                 "require_success": True,
             },
@@ -590,7 +590,7 @@ class DeterministicGradersAndAggregationTest(unittest.TestCase):
             outcome,
             (trace,),
             {
-                "tool_names": ["search_history", "explore"],
+                "tool_names": ["search_history", "spawn"],
                 "match": "any",
                 "require_success": True,
             },

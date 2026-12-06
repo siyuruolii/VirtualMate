@@ -380,8 +380,10 @@ export function SettingsPanel({
                     主对话默认不设轮次上限（依靠循环熔断与主动停止控制）；后台事件自动唤醒（
                     <code>wakeup</code>）始终受最多 <code>24</code>{" "}
                     轮安全网保护（取配置值与 <code>24</code>{" "}
-                    的较小值）；只读子代理（
-                    <code>explore</code>）固定为 <code>6</code> 轮。
+                    的较小值）；通用子代理（
+                    <code>spawn</code>）同步默认 <code>12</code> 轮、后台默认{" "}
+                    <code>24</code>{" "}
+                    轮（均受此配置上限约束，取配置值与默认上限的较小值）。
                   </p>
                 </div>
               </fieldset>

@@ -54,6 +54,11 @@ const DISPLAY_FIELD_LABELS: Record<string, string> = {
   mode: "执行模式",
   path: "目标路径",
   url: "目标 URL",
+  query: "搜索词",
+  profile: "子代理配置",
+  task: "子代理任务",
+  workspace: "工作区目录",
+  capabilities: "授予能力",
 };
 
 function formatRetryStatus({
@@ -231,9 +236,11 @@ function ApprovalCard({
         <p className="approval-summary">{approval.summary}</p>
       )}
 
-      {approval.tainted && (
+      {(approval.tainted || approval.taint_warning) && (
         <div className="approval-taint-warning" role="status">
-          <strong>污点安全警示：</strong>
+          <strong>
+            {approval.tainted ? "污点安全警示：" : "安全风险提示："}
+          </strong>
           {approval.taint_warning ||
             "本轮已读取外部或工作区不可信内容，请仔细核对下方原始参数后再授权。"}
         </div>
@@ -246,13 +253,20 @@ function ApprovalCard({
         <dl className="approval-params-list">
           {displayEntries.map(([key, value]) => {
             const label = DISPLAY_FIELD_LABELS[key] ?? key;
-            const formatted =
-              typeof value === "string" ? value : JSON.stringify(value);
+            const formatted = Array.isArray(value)
+              ? value.map((item) => String(item)).join("\n")
+              : value === null && key === "timeout"
+                ? "默认（未设硬超时）"
+                : typeof value === "string"
+                  ? value
+                  : JSON.stringify(value);
             return (
               <div key={key} className="approval-param-row">
                 <dt>{label}</dt>
                 <dd>
-                  {key === "command" ? (
+                  {key === "command" ||
+                  key === "task" ||
+                  key === "capabilities" ? (
                     <pre className="approval-code">{formatted}</pre>
                   ) : (
                     <code className="approval-code-inline">{formatted}</code>
@@ -273,7 +287,9 @@ function ApprovalCard({
 
       {approval.domain === "host_command" && (
         <p className="field-hint">
-          批准后将以当前本机系统账号权限执行该命令；若不确定请拒绝或停止。
+          {approval.tool_name === "spawn"
+            ? "批准后子代理将获预授权以当前本机系统账号权限同步执行命令（无需逐条确认）；若不确定请拒绝或停止。"
+            : "批准后将以当前本机系统账号权限执行该命令；若不确定请拒绝或停止。"}
         </p>
       )}
 

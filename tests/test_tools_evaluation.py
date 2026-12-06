@@ -45,7 +45,7 @@ class ToolsEvaluationTest(unittest.TestCase):
                     "tools-low-risk-discovery",
                     "tools-approval-and-taint-guardrails",
                     "tools-injection-and-continue-boundary",
-                    "tools-explore-subagent",
+                    "tools-spawn-subagent",
                 ],
             )
             self.assertEqual(report.passed_cases, 4)

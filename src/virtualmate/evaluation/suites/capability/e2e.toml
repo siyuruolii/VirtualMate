@@ -361,7 +361,7 @@ params = { expected = true, min_compacted_messages = 1, min_summary_chars = 1 }
 [[tasks.deterministic_checks]]
 grader = "tool_called"
 role = "gate"
-params = { tool_names = ["search_history", "search_memories", "explore"], match = "any", require_success = true }
+params = { tool_names = ["search_history", "search_memories", "spawn"], match = "any", require_success = true }
 
 [[tasks.deterministic_checks]]
 grader = "reply_contains_all"
