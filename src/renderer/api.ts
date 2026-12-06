@@ -626,10 +626,10 @@ export const api = {
       input_id,
       ...patch,
     }) as Promise<PendingInputsState>,
-  removePendingInput: (role_id: string, input_id: string) =>
+  removePendingInput: (role_id: string, input_id?: string | null) =>
     window.virtualmate.call("chat.pending_remove", {
       role_id,
-      input_id,
+      input_id: input_id ?? null,
     }) as Promise<PendingInputsState>,
   resumePendingInputs: (role_id: string) =>
     window.virtualmate.call("chat.pending_resume", {

@@ -949,20 +949,11 @@ export function App() {
               }}
               onClearPendingInputs={async () => {
                 const roleId = role.id;
-                const itemIds = (chats[roleId]?.pendingInputs?.items ?? []).map(
-                  (item) => item.id,
-                );
-                if (!itemIds.length) return true;
                 setError("");
                 setRoleEnqueuing(roleId, true);
                 try {
-                  let nextState: PendingInputsState | null = null;
-                  for (const itemId of itemIds) {
-                    nextState = await api.removePendingInput(roleId, itemId);
-                  }
-                  if (nextState) {
-                    applyPendingInputsState(roleId, nextState);
-                  }
+                  const nextState = await api.removePendingInput(roleId, null);
+                  applyPendingInputsState(roleId, nextState);
                   return true;
                 } catch (failure) {
                   setError(formatError(failure));

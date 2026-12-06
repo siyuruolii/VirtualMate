@@ -147,10 +147,10 @@ Round N (model emits AssistantMessage + [T0, T1, T2])
    - **记忆整理运行中（`role_id in external_runs`）**：`mode == "queue"` 允许入队并推送 `pending_inputs` 更新；`mode == "steer"` 直接抛出 `ValueError` 拒绝（记忆整理期间不支持轮间转向）；
    - **对话/唤醒运行中（`role_id in active`）或当前队列处于 `paused`**：将新条目追加至内存队列末尾；若 `mode == "steer"`，立即检查并自动拒绝当前挂起的 `ApprovalCard`（调用 `run.approval.resolve(details.approval_id, "rejected", "用户已发送转向消息")`），随后广播 `ChatUpdate(..., pending_inputs=...)`。
 2. **`Chat.update_pending_input`（行内编辑与模式切换）**：
-   - 允许修改队列中指定 `item_id` 的文本（非空校验）和/或切换 `mode`（`"steer" | "queue"`）；
-   - 当某条条目从 `"queue"` 切换为 `"steer"` 时，若当前存在活跃运行与挂起 `ApprovalCard`，同样触发以 `"用户已发送转向消息"` 自动拒绝挂起审批。
+   - 允许修改队列中指定 `input_id` 的文本（非空校验）和/或切换 `mode`（`"steer" | "queue"`）；
+   - 当某条条目从 `"queue"` 切换为 `"steer"` 时，若当前存在活跃运行与挂起 `ApprovalCard`，同样触发以 `"用户已发送转向消息"` 自动拒绝挂起审批；若角色处于空闲暂停态（`paused == True`），切换模式仍保持 `paused == True`。
 3. **`Chat.remove_pending_input` / 清空 与 `Chat.resume_pending_inputs`**：
-   - 撤回指定 `item_id`；若传 `item_id=None`（或清空整个队列），移除全部条目并将 `paused` 复位为 `False`；
+   - 撤回指定 `input_id`；若传 `input_id=None`（清空整个队列），原子移除全部条目并将 `paused` 复位为 `False`；
    - 当运行中仅剩待发队列且用户从 `paused=True` 点击「立即发送」调用 `resume_pending_inputs(role_id)` 时，置 `paused = False`，广播最新 `pending_inputs` 并调用 `_drain_next(role_id)`（若此时仍存在挂起审批且队列首波为 `steer`，同步触发自动拒绝）。
 4. **`cancelled` / `error` 暂停不变量**：
    - 在 `Chat.drive` 收尾判定中，若 `outcome.status in ("cancelled", "error")` 且当前角色内存队列非空，立即设置 `paused = True` 并随 `ChatOutcome` 或后续更新推送 `pending_inputs`，**不触发**用户队列的自动排水；仅当 `outcome.status == "ok"` 时才自动执行 `_drain_next(role_id)`。
@@ -167,10 +167,10 @@ Round N (model emits AssistantMessage + [T0, T1, T2])
 
 | 方法名 | 请求参数模型 | 返回结果 | 核心行为 |
 | --- | --- | --- | --- |
-| `chat.enqueue` | `EnqueueChatInput` (`role_id`, `text`, `mode: Literal["steer", "queue"]`) | `EnqueueInputResult` | 校验非空纯文本（拒收图片）；空闲且非暂停时直接发起运行，否则入队（`steer` 自动拒绝挂起审批；整理中拒收 `steer`） |
-| `chat.pending_update` | `UpdatePendingInput` (`role_id`, `item_id`, `text?: str`, `mode?: Literal["steer", "queue"]`) | `PendingInputsState` | 行内更新待发文本或切换 `steer`/`queue` 模式；切至 `steer` 时自动拒绝挂起审批 |
-| `chat.pending_remove` | `RemovePendingInput` (`role_id`, `item_id?: str \| None`) | `PendingInputsState` | `item_id` 存在时撤回单条；为 `None` 时清空全部并复位 `paused = False` |
-| `chat.pending_resume` | `ForRole` (`role_id`) | `PendingInputsState` | 解除 `paused` 状态并立即调度 `_drain_next(role_id)` |
+| `chat.enqueue` | `EnqueueInput` (`role_id`, `text`, `mode: Literal["steer", "queue"]`) | `EnqueueInputResult` | 校验非空纯文本（拒收图片）；空闲且非暂停时直接发起运行，否则入队（`steer` 自动拒绝挂起审批；整理中拒收 `steer`） |
+| `chat.pending_update` | `UpdatePendingInput` (`role_id`, `input_id`, `text?: str`, `mode?: Literal["steer", "queue"]`) | `PendingInputsState` | 行内更新待发文本或切换 `steer`/`queue` 模式；切至 `steer` 时自动拒绝挂起审批 |
+| `chat.pending_remove` | `RemovePendingInput` (`role_id`, `input_id?: str \| None`) | `PendingInputsState` | `input_id` 存在时撤回单条；为 `None` 时原子清空全部并复位 `paused = False` |
+| `chat.pending_resume` | `ForRole` (`role_id`) | `EnqueueInputResult` | 解除 `paused` 状态并在空闲时立即调度 `_drain_next(role_id)` |
 | `settings.update` | `UpdateSettings`（新增 `max_model_requests: Annotated[int, Field(ge=1, le=1000)] \| None = None`） | `DesktopSettingsState` | 更新并持久化全局能力开关及可选模型轮次上限，下一轮起生效 |
 
 `ChatHistory`（`chat.history` 返回）与 `ChatUpdate`（`Notification.update` 推送）同步携带 `pending_inputs` 字段，使前端无需轮询即可在切换角色、重连或增量通知时准确渲染队列状态。
@@ -178,16 +178,16 @@ Round N (model emits AssistantMessage + [T0, T1, T2])
 ### 5.2 前端渲染器契约（`src/renderer/`）
 
 1. **键盘快捷键与输入区状态（[ChatPanel.tsx](../../src/renderer/chat/ChatPanel.tsx)、[state.ts](../../src/renderer/chat/state.ts)、[api.ts](../../src/renderer/api.ts)）**：
-   - 空闲且队列未暂停时：`Enter` 仍执行常规发送（`chat.send`，支持图文）；
-   - 角色活动运行中（或队列处于 `paused` 且存在待发条目）：
+   - 空闲（无活动运行且未整理记忆）时：`Enter` 仍执行常规发送（`chat.send`，支持图文）；
+   - 角色活动运行中（或记忆整理中仅允许 `queue`）：
      - **`Enter`**：以 `mode = "queue"` 提交至 `chat.enqueue`（排队续接）；
      - **`Ctrl+Enter` / `Cmd+Enter`**：以 `mode = "steer"` 提交至 `chat.enqueue`（轮间转向）；
-     - 提供显式的「排队」与「转向」操作按钮及快捷键提示（记忆整理中禁用「转向」按钮并提示）；
-     - **v1 运行中禁用图片上传**：活动运行期间禁用图片选择按钮、拖拽与粘贴附图，并展示中文提示说明运行中仅支持纯文本转向/排队。
-2. **待发队列条组件（规划路径 `src/renderer/chat/PendingInputsBar.tsx`）**：
+     - 提供显式的「排队」与「转向」操作按钮及快捷键提示（记忆整理中仅显示「排队」按钮并禁用切换为转向）；
+     - **v1 运行中禁用图片上传**：活动运行或记忆整理期间禁用图片选择按钮、拖拽与粘贴附图，并展示中文提示说明运行或整理中仅支持纯文本。
+2. **待发队列条组件（[PendingInputsBar.tsx](../../src/renderer/chat/PendingInputsBar.tsx)）**：
    - 仅当 `pending_inputs.items.length > 0` 时在输入区上方条件渲染，无条目时零占位；
-   - 逐条展示序号/模式徽章（「转向」vs「排队」）、文本预览，支持点击行内编辑文本、一键切换模式（`steer` ↔ `queue`）与撤回单条；
-   - 当 `pending_inputs.paused === true` 时展示明显暂停提示与「立即发送」（调用 `chat.pending_resume`）及「清空」（调用 `chat.pending_remove`）操作。
+   - 逐条展示模式徽章（「转向」vs「排队」）、文本预览，支持点击行内编辑文本、一键切换模式（`steer` ↔ `queue`）、撤回单条以及点击「清空」原子移除全部条目（调用 `chat.pending_remove` 传 `input_id=null`）；
+   - 当 `pending_inputs.paused === true` 时展示明显暂停提示与「立即发送」（调用 `chat.pending_resume`）操作。
 3. **全局设置面板（[SettingsPanel.tsx](../../src/renderer/settings/SettingsPanel.tsx)）**：
    - 在「能力与权限」设置标签页新增「单次运行模型请求轮次上限」数字输入项：留空表示不限制（`null`），输入 `1..1000` 整数则通过 `settings.update` 持久化并在提示文案中说明「后台自主唤醒运行最高仍受 24 轮安全网保护」。
 

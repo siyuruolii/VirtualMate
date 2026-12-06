@@ -421,12 +421,24 @@ test(
         .waitFor();
 
       const textarea = page.getByLabel("消息", { exact: true });
+      await textarea.fill("临时清理一");
+      await page.getByTestId("enqueue-queue-btn").click();
+      await textarea.fill("临时清理二");
+      await page.getByTestId("enqueue-queue-btn").click();
+
+      const pendingBar = page.getByTestId("pending-inputs-bar");
+      await pendingBar
+        .getByTestId("pending-inputs-count")
+        .getByText("待发消息 (2)", { exact: true })
+        .waitFor();
+      await pendingBar.getByTestId("pending-input-clear").click();
+      await waitForCount(pendingBar, 0);
+
       await textarea.fill("待发消息甲");
       await page.getByTestId("enqueue-queue-btn").click();
       await textarea.fill("待发消息乙");
       await page.getByTestId("enqueue-queue-btn").click();
 
-      const pendingBar = page.getByTestId("pending-inputs-bar");
       await pendingBar
         .getByTestId("pending-inputs-count")
         .getByText("待发消息 (2)", { exact: true })
