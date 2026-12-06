@@ -12,6 +12,7 @@ export interface GlobalCapabilitySettings {
   workspace_write_enabled: boolean;
   web_enabled: boolean;
   host_command_enabled: boolean;
+  max_model_requests?: number | null;
 }
 
 export interface DesktopSettingsState {
@@ -443,6 +444,27 @@ export interface BackgroundTaskView {
   updated_at: string;
 }
 
+export type PendingInputMode = "steer" | "queue";
+
+export interface PendingInputView {
+  id: string;
+  text: string;
+  mode: PendingInputMode;
+  created_at: string;
+}
+
+export interface PendingInputsState {
+  items: PendingInputView[];
+  paused: boolean;
+}
+
+export interface EnqueueInputResult {
+  kind: "started" | "enqueued";
+  run_id: string | null;
+  item?: PendingInputView | null;
+  pending_inputs: PendingInputsState;
+}
+
 export interface ChatUpdate {
   role_id: string;
   sequence: number;
@@ -452,6 +474,7 @@ export interface ChatUpdate {
   memories_changed?: boolean;
   consolidation?: MemoryConsolidationOutcome | null;
   task?: BackgroundTaskView | null;
+  pending_inputs?: PendingInputsState | null;
 }
 
 export interface ConversationPreview {
@@ -476,6 +499,7 @@ export interface ChatHistoryResponse {
   active_run_id: string | null;
   context_stats?: ContextStats | null;
   background_tasks?: BackgroundTaskView[];
+  pending_inputs?: PendingInputsState;
 }
 
 declare global {
@@ -582,6 +606,35 @@ export const api = {
       text,
       ...(images && images.length > 0 ? { images } : {}),
     }) as Promise<string>,
+  enqueueInput: (
+    role_id: string,
+    text: string,
+    mode: PendingInputMode = "queue",
+  ) =>
+    window.virtualmate.call("chat.enqueue", {
+      role_id,
+      text,
+      mode,
+    }) as Promise<EnqueueInputResult>,
+  updatePendingInput: (
+    role_id: string,
+    input_id: string,
+    patch: { text?: string; mode?: PendingInputMode },
+  ) =>
+    window.virtualmate.call("chat.pending_update", {
+      role_id,
+      input_id,
+      ...patch,
+    }) as Promise<PendingInputsState>,
+  removePendingInput: (role_id: string, input_id?: string | null) =>
+    window.virtualmate.call("chat.pending_remove", {
+      role_id,
+      input_id: input_id ?? null,
+    }) as Promise<PendingInputsState>,
+  resumePendingInputs: (role_id: string) =>
+    window.virtualmate.call("chat.pending_resume", {
+      role_id,
+    }) as Promise<EnqueueInputResult>,
   recover: (role_id: string, action: "continue" | "retry") =>
     window.virtualmate.call(`chat.${action}`, { role_id }) as Promise<string>,
   stop: (run_id: string) =>

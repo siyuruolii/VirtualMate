@@ -5,6 +5,7 @@ import type {
   ChatUpdate,
   Content,
   MessageEntry,
+  PendingInputsState,
   ProviderErrorKind,
   Recovery,
   TaskStatus,
@@ -43,6 +44,7 @@ export interface ChatState {
   toolIntents?: Record<string, string>;
   backgroundTasks?: BackgroundTaskView[];
   dismissedTaskIds?: string[];
+  pendingInputs?: PendingInputsState;
 }
 
 export const emptyChat: ChatState = { entries: [] };
@@ -165,6 +167,7 @@ export function syncHistory(
   const normalizedDismissed = dismissedTaskIds?.length
     ? dismissedTaskIds
     : undefined;
+  const pendingInputs = history.pending_inputs ?? chat.pendingInputs;
   if (
     !history.active_run_id ||
     (!chat.run && chat.lastRunId === history.active_run_id)
@@ -175,6 +178,7 @@ export function syncHistory(
       recovery,
       backgroundTasks,
       dismissedTaskIds: normalizedDismissed,
+      pendingInputs,
     };
   }
   const existingRun =
@@ -192,6 +196,7 @@ export function syncHistory(
     recovery,
     backgroundTasks,
     dismissedTaskIds: normalizedDismissed,
+    pendingInputs,
     lastRunId: history.active_run_id,
     run: {
       ...existingRun,
@@ -223,18 +228,26 @@ export function setApprovalResolving(
 
 export function applyUpdate(
   chat: ChatState,
-  { event, entry, outcome, sequence, task }: ChatUpdate,
+  { event, entry, outcome, sequence, task, pending_inputs }: ChatUpdate,
 ): ChatState {
   if (sequence <= (chat.lastSequence ?? 0)) return chat;
+  const hasSideUpdate = Boolean(task) || pending_inputs != null;
   if (outcome) {
     const run = chat.run;
     if (!run || run.id !== outcome.run_id) {
-      return task
-        ? { ...upsertBackgroundTask(chat, task), lastSequence: sequence }
-        : chat;
+      if (!entry && !hasSideUpdate) return chat;
+      let next = chat;
+      if (entry) {
+        next = { ...next, entries: mergeEntries(next.entries, [entry]) };
+      }
+      if (task) next = upsertBackgroundTask(next, task);
+      if (pending_inputs != null) {
+        next = { ...next, pendingInputs: pending_inputs };
+      }
+      return { ...next, lastSequence: sequence };
     }
     const next: ChatState = {
-      entries: chat.entries,
+      entries: entry ? mergeEntries(chat.entries, [entry]) : chat.entries,
       lastRunId: run.id,
       lastSequence: sequence,
       notice: [outcome.error, outcome.warning].filter(Boolean).join(" "),
@@ -242,28 +255,43 @@ export function applyUpdate(
       toolIntents: chat.toolIntents,
       backgroundTasks: chat.backgroundTasks,
       dismissedTaskIds: chat.dismissedTaskIds,
+      pendingInputs: pending_inputs ?? chat.pendingInputs,
     };
     return task ? upsertBackgroundTask(next, task) : next;
   }
   if (!event) {
-    if (!task) return chat;
+    if (!entry && !hasSideUpdate) return chat;
+    let next = chat;
+    if (entry) {
+      next = { ...next, entries: mergeEntries(next.entries, [entry]) };
+    }
+    if (task) {
+      next = upsertBackgroundTask(next, task);
+    }
+    if (pending_inputs != null) {
+      next = { ...next, pendingInputs: pending_inputs };
+    }
     return {
-      ...upsertBackgroundTask(chat, task),
+      ...next,
       lastSequence: sequence,
     };
   }
-  const base = task ? upsertBackgroundTask(chat, task) : chat;
+  let base = chat;
+  if (task) base = upsertBackgroundTask(base, task);
+  if (pending_inputs != null) {
+    base = { ...base, pendingInputs: pending_inputs };
+  }
   const state = { ...base, lastSequence: sequence };
   if (event.type === "agent_start") {
     const started = acceptRun(state, event.run_id);
-    if (started.run?.id !== event.run_id) return task ? state : chat;
+    if (started.run?.id !== event.run_id) return hasSideUpdate ? state : chat;
     return {
       ...started,
       entries: entry ? mergeEntries(started.entries, [entry]) : started.entries,
     };
   }
   const run = state.run;
-  if (!run || run.id !== event.run_id) return task ? state : chat;
+  if (!run || run.id !== event.run_id) return hasSideUpdate ? state : chat;
   switch (event.type) {
     case "turn_start":
       return state;
@@ -298,7 +326,9 @@ export function applyUpdate(
         run: { ...run, messageId: event.message_id, retryStatus: undefined },
       };
     case "message_update": {
-      if (event.message_id !== run.messageId) return task ? state : chat;
+      if (event.message_id !== run.messageId) {
+        return hasSideUpdate ? state : chat;
+      }
       const last = run.content.at(-1);
       const update = event.assistantMessageEvent;
       const delta =
@@ -384,13 +414,17 @@ export function applyUpdate(
       };
     }
     case "tool_execution_update":
-      if (event.tool_call_id !== run.toolCallId) return task ? state : chat;
+      if (event.tool_call_id !== run.toolCallId) {
+        return hasSideUpdate ? state : chat;
+      }
       return {
         ...state,
         run: { ...run, toolProgress: event.partial_result.content },
       };
     case "tool_execution_end":
-      if (event.tool_call_id !== run.toolCallId) return task ? state : chat;
+      if (event.tool_call_id !== run.toolCallId) {
+        return hasSideUpdate ? state : chat;
+      }
       return {
         ...state,
         run: {
@@ -403,7 +437,7 @@ export function applyUpdate(
       };
     case "agent_end":
       return {
-        entries: state.entries,
+        entries: entry ? mergeEntries(state.entries, [entry]) : state.entries,
         lastRunId: run.id,
         lastSequence: sequence,
         notice: event.error ?? "",
@@ -411,6 +445,7 @@ export function applyUpdate(
         toolIntents: state.toolIntents,
         backgroundTasks: state.backgroundTasks,
         dismissedTaskIds: state.dismissedTaskIds,
+        pendingInputs: state.pendingInputs,
       };
   }
 }

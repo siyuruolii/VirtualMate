@@ -329,12 +329,16 @@ def tool_cancellation_and_cap(session: EvalSession) -> None:
     )
     with ControlledFixtureServer(part_b_turns) as server_b:
         session.use_fixture_server(server_b)
+        session.update_settings(max_model_requests=8)
         role_b = session.role("阿衡")
-        _, trace_cap = session.send(
-            role_b,
-            "连续调用时间与读取工具直到达到上限",
-            raise_on_error=False,
-        )
+        try:
+            _, trace_cap = session.send(
+                role_b,
+                "连续调用时间与读取工具直到达到上限",
+                raise_on_error=False,
+            )
+        finally:
+            session.update_settings(max_model_requests=None)
         request_count = len(server_b.requests)
     session.use_fixture_server(None)
 

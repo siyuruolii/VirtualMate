@@ -101,6 +101,42 @@ from ._tool_assembly import (
 from ._turn_runner import _ChatTurnRunner, _PreparedTurn
 from .memories import MemoryConsolidationOutcome
 
+MAX_PENDING_INPUTS_PER_ROLE = 10
+DEFAULT_WAKEUP_MAX_MODEL_REQUESTS = 24
+
+type PendingInputMode = Literal["steer", "queue"]
+
+
+class PendingInputView(BaseModel):
+    """表示尚未送入模型轮次的内存待发用户输入条目视图。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    id: str
+    text: str
+    mode: PendingInputMode
+    created_at: str
+
+
+class PendingInputsState(BaseModel):
+    """表示单个角色当前内存中待发输入列表及其因停止或失败而暂停的状态。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    items: list[PendingInputView] = Field(default_factory=list)
+    paused: bool = False
+
+
+class EnqueueInputResult(BaseModel):
+    """封装待发输入入队或恢复操作结果：立即启动新运行或留在内存待发队列。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    kind: Literal["started", "enqueued"]
+    run_id: str | None = None
+    item: PendingInputView | None = None
+    pending_inputs: PendingInputsState
+
 
 class ChatOutcome(BaseModel):
     """应用层汇总的运行终态，包含持久化失败、轨迹警告和恢复动作。"""
@@ -127,6 +163,7 @@ class ChatUpdate(BaseModel):
     memories_changed: bool = False
     consolidation: MemoryConsolidationOutcome | None = None
     task: BackgroundTaskView | None = None
+    pending_inputs: PendingInputsState | None = None
 
 
 class ContextStats(BaseModel):
@@ -153,6 +190,26 @@ class ChatHistory(BaseModel):
     active_run_id: str | None = None
     context_stats: ContextStats | None = None
     background_tasks: list[BackgroundTaskView] = Field(default_factory=list)
+    pending_inputs: PendingInputsState = Field(default_factory=PendingInputsState)
+
+
+@dataclass
+class _PendingInputRecord:
+    """记录仅存于当前进程内存的单条待发用户输入及其模式与创建时间。"""
+
+    id: str
+    text: str
+    mode: PendingInputMode
+    created_at: str
+
+    def to_view(self) -> PendingInputView:
+        """投影为冻结的 PendingInputView 视图模型。"""
+        return PendingInputView(
+            id=self.id,
+            text=self.text,
+            mode=self.mode,
+            created_at=self.created_at,
+        )
 
 
 @dataclass
@@ -324,6 +381,8 @@ class Chat:
         self._closing = False
         self._wakeup_scheduled: set[str] = set()
         self._wakeup_handles: dict[str, asyncio.Handle] = {}
+        self._pending_inputs: dict[str, list[_PendingInputRecord]] = {}
+        self._pending_paused: set[str] = set()
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
         if (
@@ -406,20 +465,79 @@ class Chat:
             self.external_runs.pop(role_id, None)
             self.schedule_wakeup(role_id)
 
+    def pending_inputs_state(self, role_id: str) -> PendingInputsState:
+        """返回指定角色当前内存待发队列与暂停状态快照。"""
+        records = self._pending_inputs.get(role_id, ())
+        return PendingInputsState(
+            items=[record.to_view() for record in records],
+            paused=role_id in self._pending_paused and bool(records),
+        )
+
+    def emit_pending_inputs(self, role_id: str) -> None:
+        """向订阅方广播指定角色最新的内存待发队列状态快照。"""
+        self.notify(role_id, None, pending_inputs=self.pending_inputs_state(role_id))
+
+    def has_steering_inputs(self, role_id: str) -> bool:
+        """判断指定角色当前是否存在未暂停的 steer 待发输入。"""
+        if role_id in self._pending_paused:
+            return False
+        records = self._pending_inputs.get(role_id)
+        if not records:
+            return False
+        return any(record.mode == "steer" for record in records)
+
+    def pop_steering_inputs(self, role_id: str) -> tuple[str, ...]:
+        """原子取出指定角色全部未暂停的 steer 待发输入文本序列，保留 queue 条目。"""
+        if role_id in self._pending_paused:
+            return ()
+        records = self._pending_inputs.get(role_id)
+        if not records:
+            return ()
+        steer_texts = tuple(record.text for record in records if record.mode == "steer")
+        if not steer_texts:
+            return ()
+        remaining = [record for record in records if record.mode != "steer"]
+        if remaining:
+            self._pending_inputs[role_id] = remaining
+        else:
+            self._pending_inputs.pop(role_id, None)
+            self._pending_paused.discard(role_id)
+        return steer_texts
+
+    def _resolve_max_model_requests(self, trigger: RunTrigger) -> int | None:
+        """解析单次运行模型请求轮次上限：交互对话遵循全局设置，唤醒运行上限封顶 24 轮。"""
+        configured = (
+            self.settings.get().max_model_requests
+            if self.settings is not None
+            else None
+        )
+        if trigger == "wakeup":
+            if configured is not None:
+                return min(configured, DEFAULT_WAKEUP_MAX_MODEL_REQUESTS)
+            return DEFAULT_WAKEUP_MAX_MODEL_REQUESTS
+        return configured
+
     def schedule_wakeup(self, role_id: str) -> None:
-        """在角色空闲且存在未消费收件箱事件时，通过事件循环幂等合并排程单次唤醒检查。"""
+        """兼容入口：委托统一串行调度器检查待发用户输入或待消费收件箱事件。"""
+        self._schedule_drain(role_id)
+
+    def _schedule_drain(self, role_id: str) -> None:
+        """在角色空闲且存在未暂停的待发用户输入或收件箱事件时排程单次串行检查。"""
         if (
             self._closing
-            or self.inbox is None
             or self.has_active_run(role_id)
             or role_id in self._wakeup_scheduled
         ):
             return
-        try:
-            has_pending = self.inbox.has_pending(role_id)
-        except sqlite3.Error:
-            return
-        if not has_pending:
+        is_paused = role_id in self._pending_paused
+        has_pending_user = not is_paused and bool(self._pending_inputs.get(role_id))
+        has_pending_inbox = False
+        if not is_paused and self.inbox is not None:
+            try:
+                has_pending_inbox = self.inbox.has_pending(role_id)
+            except sqlite3.Error:
+                has_pending_inbox = False
+        if not has_pending_user and not has_pending_inbox:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -428,16 +546,47 @@ class Chat:
 
         self._wakeup_scheduled.add(role_id)
 
-        def _run_scheduled_wakeup() -> None:
-            """执行一次合并后的收件箱唤醒检查，避免异常逃逸事件循环句柄。"""
+        def _run_scheduled_drain() -> None:
+            """执行一次合并后的待发队列与收件箱串行调度检查。"""
             self._wakeup_handles.pop(role_id, None)
             self._wakeup_scheduled.discard(role_id)
             if self._closing:
                 return
             with suppress(Exception):
-                self._start_wakeup_run(role_id)
+                self._drain_next_user_or_inbox(role_id)
 
-        self._wakeup_handles[role_id] = loop.call_soon(_run_scheduled_wakeup)
+        self._wakeup_handles[role_id] = loop.call_soon(_run_scheduled_drain)
+
+    def _drain_next_user_or_inbox(self, role_id: str) -> str | None:
+        """在无 await 临界区内按 steer 整批 > queue 单条 > inbox 唤醒优先级启动下一轮。"""
+        if self._closing or self.has_active_run(role_id):
+            return None
+        if role_id not in self._pending_paused:
+            records = self._pending_inputs.get(role_id)
+            if records:
+                steer_records = [item for item in records if item.mode == "steer"]
+                if steer_records:
+                    remaining = [item for item in records if item.mode != "steer"]
+                    if remaining:
+                        self._pending_inputs[role_id] = remaining
+                    else:
+                        self._pending_inputs.pop(role_id, None)
+                    self.emit_pending_inputs(role_id)
+                    return self._start_user_texts(
+                        role_id, tuple(item.text for item in steer_records)
+                    )
+                next_item = records.pop(0)
+                if not records:
+                    self._pending_inputs.pop(role_id, None)
+                self.emit_pending_inputs(role_id)
+                return self._start_user_texts(role_id, (next_item.text,))
+        if (
+            role_id not in self._pending_paused
+            and self.inbox is not None
+            and self.inbox.has_pending(role_id)
+        ):
+            return self._start_wakeup_run(role_id)
+        return None
 
     def emit_memory_update(
         self,
@@ -505,10 +654,16 @@ class Chat:
         return core_memories, overflow_memories
 
     def clear_role_state(self, role_id: str) -> None:
-        """清理已删除角色在当前进程内缓存的恢复状态、热窗记忆快照与外部运行标记。"""
+        """清理已删除角色在当前进程内缓存的恢复状态、热窗记忆快照、待发队列与调度句柄。"""
         self.recovery.pop(role_id, None)
         self.external_runs.pop(role_id, None)
         self._frozen_memories.pop(role_id, None)
+        self._pending_inputs.pop(role_id, None)
+        self._pending_paused.discard(role_id)
+        handle = self._wakeup_handles.pop(role_id, None)
+        if handle is not None:
+            handle.cancel()
+        self._wakeup_scheduled.discard(role_id)
 
     def _build_context_stats(
         self,
@@ -587,6 +742,7 @@ class Chat:
                 if self.task_coordinator is not None
                 else []
             ),
+            pending_inputs=self.pending_inputs_state(role_id),
         )
 
     def pending_approvals(self) -> dict[str, ApprovalDetails]:
@@ -607,6 +763,141 @@ class Chat:
     ) -> str:
         """向指定角色发送文本或图片消息并启动异步运行（images 为 (data_base64, label) 序列）。"""
         return self.start(role_id, text=text, images=images)
+
+    def _auto_reject_pending_approval_for_steer(self, role_id: str) -> None:
+        """在向活动运行发送转向消息时自动拒绝当前挂起审批以解除阻塞。"""
+        run = self.active.get(role_id)
+        if run is None:
+            return
+        details = run.approval.pending_details()
+        if details is not None:
+            with suppress(ValueError):
+                run.approval.resolve(
+                    details.approval_id,
+                    "rejected",
+                    reason="用户已发送转向消息",
+                )
+
+    def enqueue_input(
+        self,
+        role_id: str,
+        text: str,
+        *,
+        mode: PendingInputMode = "queue",
+    ) -> EnqueueInputResult:
+        """向指定角色提交消息：空闲时立即启动运行，运行中或整理记忆时按模式入内存待发队列。"""
+        self.roles.get(role_id)
+        if not text.strip():
+            raise ValueError("请输入消息。")
+        if mode not in ("steer", "queue"):
+            raise ValueError("待发输入模式仅支持 steer 或 queue。")
+
+        if not self.has_active_run(role_id) and role_id not in self._pending_paused:
+            run_id = self.start(role_id, text=text)
+            return EnqueueInputResult(
+                kind="started",
+                run_id=run_id,
+                pending_inputs=self.pending_inputs_state(role_id),
+            )
+
+        if role_id in self.external_runs and role_id not in self.active:
+            if mode == "steer":
+                raise ValueError("当前角色正在整理记忆，无法转向；请改为排队发送。")
+
+        records = self._pending_inputs.setdefault(role_id, [])
+        if len(records) >= MAX_PENDING_INPUTS_PER_ROLE:
+            raise ValueError(
+                f"当前最多可排队 {MAX_PENDING_INPUTS_PER_ROLE} 条待发消息。"
+            )
+        record = _PendingInputRecord(
+            id=uuid4().hex,
+            text=text,
+            mode=mode,
+            created_at=self._wall_now_iso(),
+        )
+        records.append(record)
+        if mode == "steer" and role_id in self.active:
+            self._pending_paused.discard(role_id)
+        self.emit_pending_inputs(role_id)
+        if mode == "steer" and role_id in self.active:
+            self._auto_reject_pending_approval_for_steer(role_id)
+        return EnqueueInputResult(
+            kind="enqueued",
+            item=record.to_view(),
+            pending_inputs=self.pending_inputs_state(role_id),
+        )
+
+    def update_pending_input(
+        self,
+        role_id: str,
+        input_id: str,
+        *,
+        text: str | None = None,
+        mode: PendingInputMode | None = None,
+    ) -> PendingInputsState:
+        """就地更新指定角色内存待发消息的文本或模式，切换到 steer 时必要时自动拒绝挂起审批。"""
+        self.roles.get(role_id)
+        records = self._pending_inputs.get(role_id, [])
+        target = next((item for item in records if item.id == input_id), None)
+        if target is None:
+            raise ValueError("未找到对应的待发消息。")
+        if text is not None and not text.strip():
+            raise ValueError("请输入消息。")
+        if mode is not None and mode not in ("steer", "queue"):
+            raise ValueError("待发输入模式仅支持 steer 或 queue。")
+        if (
+            mode == "steer"
+            and role_id in self.external_runs
+            and role_id not in self.active
+        ):
+            raise ValueError("当前角色正在整理记忆，无法转向；请改为排队发送。")
+        if text is not None:
+            target.text = text
+        if mode is not None:
+            target.mode = mode
+        if mode == "steer" and role_id in self.active:
+            self._pending_paused.discard(role_id)
+        self.emit_pending_inputs(role_id)
+        if mode == "steer" and role_id in self.active:
+            self._auto_reject_pending_approval_for_steer(role_id)
+        return self.pending_inputs_state(role_id)
+
+    def remove_pending_input(
+        self, role_id: str, input_id: str | None = None
+    ) -> PendingInputsState:
+        """从指定角色内存待发队列移除单条或全部条目；队列清空时同步解除暂停状态。"""
+        self.roles.get(role_id)
+        if input_id is None:
+            self._pending_inputs.pop(role_id, None)
+            self._pending_paused.discard(role_id)
+            self.emit_pending_inputs(role_id)
+            return self.pending_inputs_state(role_id)
+        records = self._pending_inputs.get(role_id, [])
+        index = next(
+            (idx for idx, item in enumerate(records) if item.id == input_id), None
+        )
+        if index is None:
+            raise ValueError("未找到对应的待发消息。")
+        records.pop(index)
+        if not records:
+            self._pending_inputs.pop(role_id, None)
+            self._pending_paused.discard(role_id)
+        self.emit_pending_inputs(role_id)
+        return self.pending_inputs_state(role_id)
+
+    def resume_pending_inputs(self, role_id: str) -> EnqueueInputResult:
+        """清除指定角色的待发队列暂停标记，并在角色空闲时立即按统一优先级恢复调度。"""
+        self.roles.get(role_id)
+        self._pending_paused.discard(role_id)
+        self.emit_pending_inputs(role_id)
+        run_id: str | None = None
+        if not self._closing and not self.has_active_run(role_id):
+            run_id = self._drain_next_user_or_inbox(role_id)
+        return EnqueueInputResult(
+            kind="started" if run_id is not None else "enqueued",
+            run_id=run_id,
+            pending_inputs=self.pending_inputs_state(role_id),
+        )
 
     def _load_turn_memory_state(
         self,
@@ -666,6 +957,7 @@ class Chat:
         latest_text: str | None,
         started_at: str,
         started_perf: float,
+        user_entries: tuple[MessageEntry, ...] = (),
         wakeup_event_count: int = 0,
         wakeup_max_trust: SystemEventTrust | None = None,
     ) -> str:
@@ -694,7 +986,12 @@ class Chat:
             ),
             self._build_extra_observers(run_id, role_id, trigger),
         )
-        if user_entry is not None:
+        persisted_user_entries = (
+            user_entries
+            if user_entries
+            else ((user_entry,) if user_entry is not None else ())
+        )
+        if persisted_user_entries:
             elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
             hub.on_persistence(
                 PersistenceRecorded(
@@ -703,7 +1000,9 @@ class Chat:
                     started_at=started_at,
                     ended_at=_advance_utc_iso(started_at, elapsed_ms),
                     elapsed_ms=elapsed_ms,
-                    saved_message_ids=(user_entry.message.message_id,),
+                    saved_message_ids=tuple(
+                        item.message.message_id for item in persisted_user_entries
+                    ),
                     persistence_kind="user_message",
                 )
             )
@@ -747,8 +1046,8 @@ class Chat:
                 )
 
         fallback_target_id: str | None = (
-            user_entry.message.message_id
-            if user_entry is not None
+            persisted_user_entries[-1].message.message_id
+            if persisted_user_entries
             else (sys_entry.entry_id if sys_entry is not None else None)
         )
         if fallback_target_id is None:
@@ -818,12 +1117,12 @@ class Chat:
                 entry_ids_by_message_id[entry.entry_id] = entry.entry_id
         if sys_entry is not None:
             entry_ids_by_message_id[sys_entry.entry_id] = sys_entry.entry_id
-        if user_entry is not None:
-            entry_ids_by_message_id[user_entry.message.message_id] = user_entry.entry_id
+        for item_entry in persisted_user_entries:
+            entry_ids_by_message_id[item_entry.message.message_id] = item_entry.entry_id
 
         default_source_entry_id: str | None = (
-            user_entry.entry_id
-            if user_entry is not None
+            persisted_user_entries[-1].entry_id
+            if persisted_user_entries
             else (sys_entry.entry_id if sys_entry is not None else None)
         )
         if default_source_entry_id is None:
@@ -838,8 +1137,8 @@ class Chat:
                     break
 
         current_turn_position: int | None = (
-            user_entry.position
-            if user_entry is not None
+            persisted_user_entries[-1].position
+            if persisted_user_entries
             else (sys_entry.position if sys_entry is not None else None)
         )
         if current_turn_position is None:
@@ -959,10 +1258,14 @@ class Chat:
             initial_local_tainted=initial_local_tainted,
             initial_search_result_urls=initial_search_result_urls,
             conversation_id=conversation_id,
-            user_entry=user_entry,
+            user_entry=(
+                persisted_user_entries[-1] if persisted_user_entries else user_entry
+            ),
+            user_entries=persisted_user_entries,
             hub=hub,
             run_id=run_id,
             stop=asyncio.Event(),
+            max_model_requests=self._resolve_max_model_requests(trigger),
             vision_enabled=runtime.vision_enabled,
             image_describer=runtime.image_describer,
             attachments=self.attachments,
@@ -1063,6 +1366,10 @@ class Chat:
             wakeup_max_trust=sys_entry.effective_trust,
         )
 
+    def _start_user_texts(self, role_id: str, texts: Sequence[str]) -> str:
+        """原子吸收待消费收件箱并批量落盘纯文本用户消息后启动单次 send 运行。"""
+        return self._start_run(role_id, texts=tuple(texts))
+
     def start(
         self,
         role_id: str,
@@ -1072,6 +1379,23 @@ class Chat:
         recovery: Recovery | None = None,
     ) -> str:
         """为角色启动一次运行：预检视觉与附件能力、吸收待消费系统事件、入库输入并启动运行。"""
+        texts: tuple[str, ...] = (text,) if text is not None else ()
+        return self._start_run(
+            role_id,
+            texts=texts,
+            images=images,
+            recovery=recovery,
+        )
+
+    def _start_run(
+        self,
+        role_id: str,
+        *,
+        texts: tuple[str, ...] = (),
+        images: Sequence[tuple[str, str]] = (),
+        recovery: Recovery | None = None,
+    ) -> str:
+        """为角色启动一次运行（支持单条/批量文本、图片或恢复动作），单事务吸收收件箱并入库。"""
         if role_id in self.active:
             raise ValueError("当前角色仍在回复，请等待结束。")
         if role_id in self.external_runs:
@@ -1114,7 +1438,7 @@ class Chat:
             self._load_turn_memory_state(role_id, projection)
         )
         available = self.recovery.get(role_id, recovery_for_timeline(timeline))
-        if text is not None or has_images:
+        if texts or has_images:
             trigger: RunTrigger = "send"
         elif recovery is not None and recovery == available:
             trigger = recovery
@@ -1125,7 +1449,7 @@ class Chat:
         sys_entry_id = uuid4().hex
         started_at = _utc_now_iso()
         started_perf = perf_counter()
-        user_entry: MessageEntry | None = None
+        user_entries: list[MessageEntry] = []
         sys_entry: SystemEventEntry | None = None
         claimed: list[InboxEvent] = []
         conversation_id: str | None = None
@@ -1159,15 +1483,29 @@ class Chat:
                             effective_trust,
                             entry_id=sys_entry_id,
                         )
-                if text is not None or saved_images:
+                if saved_images:
+                    first_text = texts[0] if texts else None
                     user_blocks: list[UserContent] = []
-                    if text is not None and (text.strip() or not saved_images):
-                        user_blocks.append(TextContent(text=text))
+                    if first_text is not None and (
+                        first_text.strip() or not saved_images
+                    ):
+                        user_blocks.append(TextContent(text=first_text))
                     user_blocks.extend(saved_images)
                     user = UserMessage(
                         message_id=uuid4().hex, content=tuple(user_blocks)
                     )
-                    user_entry = self.conversations.append_in_tx(conversation.id, user)
+                    user_entries.append(
+                        self.conversations.append_in_tx(conversation.id, user)
+                    )
+                else:
+                    for text_item in texts:
+                        user = UserMessage(
+                            message_id=uuid4().hex,
+                            content=(TextContent(text=text_item),),
+                        )
+                        user_entries.append(
+                            self.conversations.append_in_tx(conversation.id, user)
+                        )
         except (sqlite3.Error, ValueError) as exc:
             if saved_images and self.attachments is not None:
                 for saved_img in saved_images:
@@ -1210,9 +1548,11 @@ class Chat:
         assert conversation_id is not None
         if sys_entry is not None:
             history = (*history, _project_system_event_message(sys_entry))
-        if user_entry is not None:
-            history = (*history, user_entry.message)
+        for entry in user_entries:
+            history = (*history, entry.message)
 
+        latest_text = "\n".join(texts) if texts else None
+        persisted_entries = tuple(user_entries)
         return self._assemble_and_launch_turn(
             role_id=role_id,
             role=role,
@@ -1230,9 +1570,10 @@ class Chat:
             active_memory_total=active_memory_total,
             expired_ids=expired_ids,
             hit_frozen_snapshot=hit_frozen_snapshot,
-            user_entry=user_entry,
+            user_entry=persisted_entries[-1] if persisted_entries else None,
+            user_entries=persisted_entries,
             sys_entry=sys_entry,
-            latest_text=text,
+            latest_text=latest_text,
             started_at=started_at,
             started_perf=started_perf,
             wakeup_event_count=len(claimed),
@@ -1277,6 +1618,8 @@ class Chat:
             run.stop.set()
             run.approval.interrupt()
         await asyncio.gather(*(run.task for run in runs))
+        self._pending_inputs.clear()
+        self._pending_paused.clear()
         if self.task_coordinator is not None:
             await self.task_coordinator.close()
         hooks = tuple(self._close_hooks)
@@ -1309,7 +1652,12 @@ class Chat:
                 recovery=outcome.recovery,
             ),
         )
-        self.schedule_wakeup(prepared.role_id)
+        if outcome.status in ("cancelled", "error") and self._pending_inputs.get(
+            prepared.role_id
+        ):
+            self._pending_paused.add(prepared.role_id)
+            self.emit_pending_inputs(prepared.role_id)
+        self._schedule_drain(prepared.role_id)
 
     def emit_task(self, role_id: str, task: BackgroundTaskView) -> None:
         """向订阅方广播指定角色的后台任务创建或状态变更增量通知。"""
@@ -1325,6 +1673,7 @@ class Chat:
         memories_changed: bool = False,
         consolidation: MemoryConsolidationOutcome | None = None,
         task: BackgroundTaskView | None = None,
+        pending_inputs: PendingInputsState | None = None,
     ) -> None:
         """为事件分配全局递增序号，隔离通知消费方的异常。"""
         self.sequence += 1
@@ -1339,6 +1688,7 @@ class Chat:
                     memories_changed=memories_changed,
                     consolidation=consolidation,
                     task=task,
+                    pending_inputs=pending_inputs,
                 )
             )
         except Exception:

@@ -53,10 +53,25 @@ export function SettingsPanel({
   const [hostCommandEnabled, setHostCommandEnabled] = useState(
     state.settings.host_command_enabled,
   );
+  const [maxModelRequestsInput, setMaxModelRequestsInput] = useState(
+    state.settings.max_model_requests != null
+      ? String(state.settings.max_model_requests)
+      : "",
+  );
+  const [maxModelRequestsError, setMaxModelRequestsError] = useState("");
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setMaxModelRequestsInput(
+      state.settings.max_model_requests != null
+        ? String(state.settings.max_model_requests)
+        : "",
+    );
+    setMaxModelRequestsError("");
+  }, [state.settings.max_model_requests]);
 
   function addDirectory(raw: string) {
     const trimmed = raw.trim();
@@ -88,12 +103,32 @@ export function SettingsPanel({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const trimmedMax = maxModelRequestsInput.trim();
+    let maxModelRequests: number | null = null;
+    if (trimmedMax !== "") {
+      if (!/^\d+$/.test(trimmedMax)) {
+        setMaxModelRequestsError(
+          "请输入 1 到 1000 之间的整数，或留空表示不限。",
+        );
+        return;
+      }
+      const parsed = Number(trimmedMax);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
+        setMaxModelRequestsError(
+          "请输入 1 到 1000 之间的整数，或留空表示不限。",
+        );
+        return;
+      }
+      maxModelRequests = parsed;
+    }
+    setMaxModelRequestsError("");
     await onSave({
       allowed_directories: allowedDirectories,
       workspace_read_enabled: workspaceReadEnabled,
       workspace_write_enabled: workspaceWriteEnabled,
       web_enabled: webEnabled,
       host_command_enabled: hostCommandEnabled,
+      max_model_requests: maxModelRequests,
     });
   }
 
@@ -310,6 +345,45 @@ export function SettingsPanel({
                 <p className="field-hint safety-note">
                   安全说明：默认保守关闭。开启后将对全部角色开放，且每次执行仍须经人工批准；命令将以当前本机系统账号权限运行。
                 </p>
+              </fieldset>
+
+              <fieldset className="capability-fieldset" disabled={busy}>
+                <legend>运行轮次限制</legend>
+                <div className="field-group field-group-last">
+                  <label htmlFor="max-model-requests-input">
+                    单次运行模型请求轮次上限（可选，1–1000）
+                  </label>
+                  <input
+                    id="max-model-requests-input"
+                    data-testid="max-model-requests-input"
+                    type="text"
+                    inputMode="numeric"
+                    value={maxModelRequestsInput}
+                    onChange={(e) => {
+                      setMaxModelRequestsInput(e.target.value);
+                      if (maxModelRequestsError) {
+                        setMaxModelRequestsError("");
+                      }
+                    }}
+                    placeholder="不限（推荐，留空默认不限）"
+                  />
+                  {maxModelRequestsError && (
+                    <p
+                      className="field-error"
+                      role="alert"
+                      data-testid="max-model-requests-error"
+                    >
+                      {maxModelRequestsError}
+                    </p>
+                  )}
+                  <p className="field-hint">
+                    主对话默认不设轮次上限（依靠循环熔断与主动停止控制）；后台事件自动唤醒（
+                    <code>wakeup</code>）始终受最多 <code>24</code>{" "}
+                    轮安全网保护（取配置值与 <code>24</code>{" "}
+                    的较小值）；只读子代理（
+                    <code>explore</code>）固定为 <code>6</code> 轮。
+                  </p>
+                </div>
               </fieldset>
 
               <div className="form-actions">

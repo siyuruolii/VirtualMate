@@ -769,6 +769,7 @@ class AgentToolsTest(unittest.IsolatedAsyncioTestCase):
             (),
             model=model,
             tools=(tick_tool,),
+            max_model_requests=8,
             on_event=events.append,
         )
         self.assertEqual(len(model.requests), 8)

@@ -883,6 +883,158 @@ header > div {
   color: var(--text-primary);
 }
 
+.pending-inputs-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 24px;
+  background: var(--bg-list);
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.pending-inputs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pending-inputs-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pending-inputs-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.pending-inputs-paused-notice {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-approval);
+  background: var(--bg-approval);
+  border: 1px solid var(--border-approval);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.pending-inputs-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pending-input-resume-btn {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.pending-inputs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 164px;
+  overflow-y: auto;
+}
+
+.pending-input-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.pending-input-badge {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.pending-input-badge.mode-steer {
+  background: var(--bg-approval-badge);
+  color: var(--text-approval);
+  border-color: var(--border-approval);
+}
+
+.pending-input-badge.mode-queue {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: #c7dcfe;
+}
+
+.pending-input-text {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-input-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pending-input-action-btn {
+  padding: 3px 9px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.pending-input-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.pending-input-edit-textarea {
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  resize: vertical;
+}
+
+.pending-input-edit-error {
+  font-size: 12px;
+  color: var(--text-danger);
+}
+
+.pending-input-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .composer {
   display: flex;
   flex-direction: column;
@@ -2381,7 +2533,8 @@ label {
   header {
     padding: 12px 16px;
   }
-  .background-tasks-bar {
+  .background-tasks-bar,
+  .pending-inputs-bar {
     padding: 8px 16px;
   }
   .composer {

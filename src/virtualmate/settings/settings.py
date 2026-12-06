@@ -156,7 +156,7 @@ class ModelProfile(BaseModel):
 
 
 class GlobalCapabilitySettings(BaseModel):
-    """应用级工具能力总开关、信任目录白名单与全局模型选择配置。"""
+    """应用级工具能力总开关、信任目录白名单与全局模型选择配置（含可选单轮模型请求上限）。"""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
@@ -169,6 +169,7 @@ class GlobalCapabilitySettings(BaseModel):
     active_chat_model_id: OptionalModelProfileId = None
     reasoning_effort: ReasoningEffort = "off"
     vision_model_id: OptionalModelProfileId = None
+    max_model_requests: Annotated[int, Field(ge=1, le=1000)] | None = None
 
     @field_validator("allowed_directories")
     @classmethod

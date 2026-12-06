@@ -12,6 +12,7 @@ import {
   type ModelSelectInput,
   type ModelsState,
   type ModelUpdateInput,
+  type PendingInputsState,
   type Role,
   type RoleMemory,
 } from "./api";
@@ -121,6 +122,9 @@ export function App() {
   const [modelUpdating, setModelUpdating] = useState(false);
   const [pendingImagesByRole, setPendingImagesByRole] = useState<
     Record<string, PendingImage[]>
+  >({});
+  const [enqueuingByRole, setEnqueuingByRole] = useState<
+    Record<string, boolean>
   >({});
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -324,6 +328,7 @@ export function App() {
         setError(message);
         setConsolidationRuns({});
         setPendingApprovals({});
+        setEnqueuingByRole({});
         setChats((current) =>
           Object.fromEntries(
             Object.entries(current).map(([id, chat]) => [
@@ -390,6 +395,36 @@ export function App() {
       ...current,
       [roleId]: acceptRun(current[roleId] ?? emptyChat, runId),
     }));
+  }
+
+  function setRoleEnqueuing(roleId: string, active: boolean) {
+    setEnqueuingByRole((current) => {
+      if (active) return { ...current, [roleId]: true };
+      if (!(roleId in current)) return current;
+      const next = { ...current };
+      delete next[roleId];
+      return next;
+    });
+  }
+
+  function applyPendingInputsState(
+    roleId: string,
+    pendingInputs: PendingInputsState,
+    startedRunId?: string | null,
+  ) {
+    setChats((current) => {
+      const existing = current[roleId] ?? emptyChat;
+      const withRun = startedRunId
+        ? acceptRun(existing, startedRunId)
+        : existing;
+      return {
+        ...current,
+        [roleId]: {
+          ...withRun,
+          pendingInputs,
+        },
+      };
+    });
   }
 
   function setStopping(roleId: string, runId: string, stopping: boolean) {
@@ -708,6 +743,7 @@ export function App() {
                     delete next[deletingId];
                     return next;
                   });
+                  setRoleEnqueuing(deletingId, false);
                   setMemories([]);
                   setMemoryMaintenance(null);
                   const [items, nextPreviews] = await Promise.all([
@@ -819,7 +855,9 @@ export function App() {
               modelsState={modelsState}
               modelUpdating={modelUpdating}
               pendingImages={pendingImagesByRole[role.id] ?? []}
-              busy={busy || Boolean(activeConsolidationRunId)}
+              busy={busy}
+              consolidating={Boolean(activeConsolidationRunId)}
+              enqueuing={Boolean(enqueuingByRole[role.id])}
               onPendingImagesChange={(updater) =>
                 setPendingImagesByRole((current) => ({
                   ...current,
@@ -834,6 +872,96 @@ export function App() {
                   );
                 })
               }
+              onEnqueue={async (text, mode) => {
+                const roleId = role.id;
+                setError("");
+                setRoleEnqueuing(roleId, true);
+                try {
+                  const result = await api.enqueueInput(roleId, text, mode);
+                  applyPendingInputsState(
+                    roleId,
+                    result.pending_inputs,
+                    result.kind === "started" ? result.run_id : null,
+                  );
+                  return true;
+                } catch (failure) {
+                  setError(formatError(failure));
+                  return false;
+                } finally {
+                  setRoleEnqueuing(roleId, false);
+                }
+              }}
+              onUpdatePendingInput={async (inputId, patch) => {
+                const roleId = role.id;
+                setError("");
+                setRoleEnqueuing(roleId, true);
+                try {
+                  const nextState = await api.updatePendingInput(
+                    roleId,
+                    inputId,
+                    patch,
+                  );
+                  applyPendingInputsState(roleId, nextState);
+                  return true;
+                } catch (failure) {
+                  setError(formatError(failure));
+                  return false;
+                } finally {
+                  setRoleEnqueuing(roleId, false);
+                }
+              }}
+              onRemovePendingInput={async (inputId) => {
+                const roleId = role.id;
+                setError("");
+                setRoleEnqueuing(roleId, true);
+                try {
+                  const nextState = await api.removePendingInput(
+                    roleId,
+                    inputId,
+                  );
+                  applyPendingInputsState(roleId, nextState);
+                  return true;
+                } catch (failure) {
+                  setError(formatError(failure));
+                  return false;
+                } finally {
+                  setRoleEnqueuing(roleId, false);
+                }
+              }}
+              onResumePendingInputs={async () => {
+                const roleId = role.id;
+                setError("");
+                setRoleEnqueuing(roleId, true);
+                try {
+                  const result = await api.resumePendingInputs(roleId);
+                  applyPendingInputsState(
+                    roleId,
+                    result.pending_inputs,
+                    result.kind === "started" ? result.run_id : null,
+                  );
+                  return true;
+                } catch (failure) {
+                  setError(formatError(failure));
+                  return false;
+                } finally {
+                  setRoleEnqueuing(roleId, false);
+                }
+              }}
+              onClearPendingInputs={async () => {
+                const roleId = role.id;
+                setError("");
+                setRoleEnqueuing(roleId, true);
+                try {
+                  const nextState = await api.removePendingInput(roleId, null);
+                  applyPendingInputsState(roleId, nextState);
+                  return true;
+                } catch (failure) {
+                  setError(formatError(failure));
+                  return false;
+                } finally {
+                  setRoleEnqueuing(roleId, false);
+                }
+              }}
               onRecover={(action) =>
                 void perform(async () => {
                   recordAcceptedRun(

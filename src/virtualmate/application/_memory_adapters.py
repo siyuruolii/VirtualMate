@@ -110,6 +110,10 @@ class _RoleMemoryStoreAdapter(MemoryStore):
         self._now_iso = now_iso
         self._on_mutated = on_mutated
 
+    def set_default_source_entry_id(self, entry_id: str) -> None:
+        """在运行中转向注入新用户消息后更新记忆保存的默认来源消息标识。"""
+        self._default_source_entry_id = entry_id
+
     def list_active(self) -> tuple[Memory, ...]:
         """返回当前角色全部活跃记忆的 Agent 只读投影。"""
         with _translate_sqlite_errors():
