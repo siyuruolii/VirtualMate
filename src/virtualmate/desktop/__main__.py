@@ -33,6 +33,7 @@ from virtualmate.agent import (
     resolve_model_context_window,
 )
 from virtualmate.application import (
+    BackgroundTaskCoordinator,
     Chat,
     MemoryConsolidationOutcome,
     ResolvedModelRuntime,
@@ -41,6 +42,7 @@ from virtualmate.application import (
     SettingsLifecycle,
 )
 from virtualmate.conversations import AttachmentStore, Conversations
+from virtualmate.inbox import EventInbox
 from virtualmate.role_memory import RoleMemories, RoleMemory
 from virtualmate.roles import AvatarStore, Role, Roles, WorkspaceStore
 from virtualmate.settings import (
@@ -51,6 +53,7 @@ from virtualmate.settings import (
     SecretVault,
 )
 from virtualmate.storage import connect
+from virtualmate.tasks import TaskRegistry
 from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
 
 from .fixture import FixtureModel
@@ -64,6 +67,7 @@ from .protocol import (
     EnvModelFallbackView,
     Failure,
     ForRole,
+    ForTask,
     HydrateModelSecrets,
     KeepAvatar,
     ListMemories,
@@ -602,7 +606,7 @@ async def serve(
     is_fixture = fixture_mode or isinstance(model, FixtureModel)
     vault = secret_vault if secret_vault is not None else SecretVault()
     project_override = _project_root_override(project_root)
-    with closing(connect(data_dir / "virtualmate-v8.sqlite3")) as connection:
+    with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):
@@ -639,6 +643,15 @@ async def serve(
                 )
             )
 
+            tasks = TaskRegistry(connection)
+            inbox = EventInbox(connection)
+            task_coordinator = BackgroundTaskCoordinator(
+                connection,
+                tasks=tasks,
+                inbox=inbox,
+            )
+            task_coordinator.reconcile_startup()
+
             chat = Chat(
                 roles,
                 conversations,
@@ -659,6 +672,8 @@ async def serve(
                 image_describer=initial_runtime.image_describer,
                 runtime_resolver=runtime_manager.resolve,
                 attachments=attachments,
+                task_coordinator=task_coordinator,
+                inbox=inbox,
             )
 
             def emit_consolidation(
@@ -695,6 +710,7 @@ async def serve(
                 on_persona_updated=chat.invalidate_memory_snapshot,
                 workspaces=workspaces,
                 attachments=attachments,
+                tasks=task_coordinator,
             )
 
             encryption_available = True
@@ -888,7 +904,7 @@ async def serve(
                             project_override=project_override,
                         )
                     case "roles.delete":
-                        role_lifecycle.delete(
+                        await role_lifecycle.delete_async(
                             ForRole.model_validate(request.params).role_id
                         )
                         return None
@@ -938,6 +954,25 @@ async def serve(
                     case "chat.pending_approvals":
                         Params.model_validate(request.params)
                         return chat.pending_approvals()
+                    case "tasks.list":
+                        role_id = ForRole.model_validate(request.params).role_id
+                        roles.get(role_id)
+                        return list(task_coordinator.list_views_for_role(role_id))
+                    case "tasks.get":
+                        task_req = ForTask.model_validate(request.params)
+                        roles.get(task_req.role_id)
+                        return task_coordinator.get_task_view(
+                            task_req.role_id, task_req.task_id
+                        )
+                    case "tasks.stop":
+                        stop_task_req = ForTask.model_validate(request.params)
+                        roles.get(stop_task_req.role_id)
+                        await task_coordinator.stop_task(
+                            stop_task_req.role_id, stop_task_req.task_id
+                        )
+                        return task_coordinator.get_task_view(
+                            stop_task_req.role_id, stop_task_req.task_id
+                        )
                     case "settings.get":
                         Params.model_validate(request.params)
                         return DesktopSettingsState(

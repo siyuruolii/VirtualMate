@@ -49,6 +49,7 @@ from virtualmate.settings import (
     ProviderPreset,
     ReasoningEffort,
 )
+from virtualmate.tasks import BackgroundTaskView
 
 MAX_CHAT_IMAGE_BASE64_CHARS = 28_000_000
 MAX_CHAT_IMAGE_LABEL_CHARS = 256
@@ -121,6 +122,12 @@ class ForRole(Params):
     """按角色标识定位资源的通用请求参数。"""
 
     role_id: str
+
+
+class ForTask(ForRole):
+    """按角色与后台任务标识定位单个后台任务的请求参数。"""
+
+    task_id: str
 
 
 class UpdateRole(ForRole):
@@ -375,6 +382,9 @@ class Request(Params):
         "chat.stop",
         "chat.resolve_approval",
         "chat.pending_approvals",
+        "tasks.list",
+        "tasks.get",
+        "tasks.stop",
         "settings.get",
         "settings.update",
         "models.state",
@@ -412,6 +422,8 @@ type Result = (
     | list[RoleView]
     | list[RoleMemory]
     | list[MessageEntry]
+    | BackgroundTaskView
+    | list[BackgroundTaskView]
     | None
 )
 

@@ -1,5 +1,6 @@
 """公开聊天协调器、动态模型运行时快照、角色与记忆生命周期编排，供桌面协议层使用。"""
 
+from ._tasks import BackgroundTaskCoordinator as BackgroundTaskCoordinator
 from .chat import Chat as Chat
 from .chat import ChatHistory as ChatHistory
 from .chat import ChatOutcome as ChatOutcome

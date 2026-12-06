@@ -174,6 +174,17 @@ class BackgroundTaskCoordinator:
         self._closing = False
 
     @property
+    def has_task_callback(self) -> bool:
+        """返回当前是否已绑定后台任务视图状态更新推送回调。"""
+        return self._on_task_updated is not None
+
+    def set_task_callback(
+        self, callback: Callable[[str, BackgroundTaskView], None] | None
+    ) -> None:
+        """设置或替换后台任务视图状态更新推送回调。"""
+        self._on_task_updated = callback
+
+    @property
     def has_wakeup_callback(self) -> bool:
         """返回当前是否已绑定终端事件唤醒调度回调。"""
         return self._on_wakeup_ready is not None
@@ -285,6 +296,26 @@ class BackgroundTaskCoordinator:
                 )
             )
         return tuple(snapshots)
+
+    def get_task_view(
+        self, role_id: str, task_id: str, *, max_chars: int = 12_000
+    ) -> BackgroundTaskView | None:
+        """按角色隔离读取指定后台任务的实时或持久化脱敏视图，越权或不存在返回 None。"""
+        task = self._tasks.get(task_id, role_id=role_id)
+        if task is None:
+            return None
+        live = self._live_tasks.get(task.id)
+        if live is None:
+            return BackgroundTaskView.from_task(task)
+        snapshot = self._to_snapshot(task, max_chars=max_chars, live=live)
+        return BackgroundTaskView.from_task(
+            task.model_copy(
+                update={
+                    "output_tail": snapshot.output_tail,
+                    "output_truncated": snapshot.output_truncated,
+                }
+            )
+        )
 
     def get_task_output(
         self, role_id: str, task_id: str, *, max_chars: int = 12_000

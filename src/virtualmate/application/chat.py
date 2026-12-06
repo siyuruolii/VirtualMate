@@ -13,7 +13,7 @@ from time import monotonic, perf_counter
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from virtualmate.agent import (
     AgentEvent,
@@ -75,6 +75,7 @@ from virtualmate.messages import (
 from virtualmate.role_memory import RoleMemories
 from virtualmate.roles import Role, Roles, WorkspaceStore
 from virtualmate.settings import AppSettings
+from virtualmate.tasks import BackgroundTaskView
 
 from ._approval import _RunApprovalCoordinator
 from ._memory_adapters import (
@@ -125,6 +126,7 @@ class ChatUpdate(BaseModel):
     outcome: ChatOutcome | None = None
     memories_changed: bool = False
     consolidation: MemoryConsolidationOutcome | None = None
+    task: BackgroundTaskView | None = None
 
 
 class ContextStats(BaseModel):
@@ -150,6 +152,7 @@ class ChatHistory(BaseModel):
     pending_approval: ApprovalDetails | None = None
     active_run_id: str | None = None
     context_stats: ContextStats | None = None
+    background_tasks: list[BackgroundTaskView] = Field(default_factory=list)
 
 
 @dataclass
@@ -328,6 +331,11 @@ class Chat:
             and not self.task_coordinator.has_wakeup_callback
         ):
             self.task_coordinator.set_wakeup_callback(self.schedule_wakeup)
+        if (
+            self.task_coordinator is not None
+            and not self.task_coordinator.has_task_callback
+        ):
+            self.task_coordinator.set_task_callback(self.emit_task)
 
     def _wall_now(self) -> datetime:
         """返回带时区的当前参考时间，未注入 wall_clock 时使用本机系统时间。"""
@@ -574,6 +582,11 @@ class Chat:
             else None,
             active_run_id=run.run_id if run is not None else None,
             context_stats=self._build_context_stats(timeline, projection),
+            background_tasks=(
+                list(self.task_coordinator.list_views_for_role(role_id))
+                if self.task_coordinator is not None
+                else []
+            ),
         )
 
     def pending_approvals(self) -> dict[str, ApprovalDetails]:
@@ -1298,6 +1311,10 @@ class Chat:
         )
         self.schedule_wakeup(prepared.role_id)
 
+    def emit_task(self, role_id: str, task: BackgroundTaskView) -> None:
+        """向订阅方广播指定角色的后台任务创建或状态变更增量通知。"""
+        self.notify(role_id, None, task=task)
+
     def notify(
         self,
         role_id: str,
@@ -1307,6 +1324,7 @@ class Chat:
         outcome: ChatOutcome | None = None,
         memories_changed: bool = False,
         consolidation: MemoryConsolidationOutcome | None = None,
+        task: BackgroundTaskView | None = None,
     ) -> None:
         """为事件分配全局递增序号，隔离通知消费方的异常。"""
         self.sequence += 1
@@ -1320,6 +1338,7 @@ class Chat:
                     outcome=outcome,
                     memories_changed=memories_changed,
                     consolidation=consolidation,
+                    task=task,
                 )
             )
         except Exception:

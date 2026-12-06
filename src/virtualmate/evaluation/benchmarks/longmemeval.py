@@ -1374,7 +1374,7 @@ class LongMemEvalAdapter:
         remove_tree(snap_dir)
         snap_dir.mkdir(parents=True, exist_ok=True)
         staging_db = snap_dir / f".staging-{uuid4().hex[:8]}.sqlite3"
-        final_db = snap_dir / "virtualmate-v8.sqlite3"
+        final_db = snap_dir / "virtualmate-v9.sqlite3"
         initial_memories: tuple[MemoryRecordSnapshot, ...] = ()
 
         try:
