@@ -16,7 +16,7 @@ uv run --locked python -m virtualmate.smoke --model deepseek-flash --base-url ht
 
 ## 每轮对话的运行轨迹
 
-每次对话运行与异步记忆整理均在独立本地数据库 `<data_dir>/traces.sqlite3`（WAL 模式，`TRACE_SCHEMA_VERSION = 1`，自动兼容幂等补充 `runs`/`spans` 的 `cached_tokens` 列）中生成一条结构化 `RunTrace`，与业务库 `virtualmate-v8.sqlite3` 物理隔离。单次运行以 `invoke_agent` 为根跨度，按实际顺序记录 `user_persistence`、`context`、`memory_flush`、`compaction`、`chat`、`execute_tool`、`tool_approval` 与 `persistence`（或 `trigger="consolidate"` 下的 `memory_consolidation`）子跨度，关联实际选中的 `message_ids` 与 `memory_ids`、双级记忆计数（`core_memory_count`、`recalled_memory_count`、`overflow_memory_count`、`active_memory_total`、`expired_note_count`）、各阶段耗时、`ttft_ms`、模型与 token 用量（`input_tokens`、`output_tokens` 及可选 `cached_tokens`——优先读取 OpenAI `prompt_tokens_details.cached_tokens`，缺失时回退 DeepSeek `prompt_cache_hit_tokens`，并严格区分“未上报 `None`”与“明确为 `0`”）、逐轮 `ContextBudget` 数值（含 `pruned_tool_result_count`、`pruned_chars`、`compacted_message_count`、`summary_chars` 与 `dropped_message_count`）、工具可信/脱敏/熔断属性（`content_trust`、`secrets_scrubbed`、`loop_guard_triggered`、`veto_code`）以及工具错误分类 `error_type`。架构与生命周期细节见[架构指南](architecture.md#独立运行轨迹与隐私边界)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md) 与 [ADR 0010](adr/0010-unified-conversation-entries.md)。
+每次对话运行与异步记忆整理均在独立本地数据库 `<data_dir>/traces.sqlite3`（WAL 模式，`TRACE_SCHEMA_VERSION = 1`，自动兼容幂等补充 `runs`/`spans` 的 `cached_tokens` 列）中生成一条结构化 `RunTrace`，与业务库 `virtualmate-v9.sqlite3` 物理隔离。单次运行以 `invoke_agent` 为根跨度，按实际顺序记录 `user_persistence`、`context`、`memory_flush`、`compaction`、`chat`、`execute_tool`、`tool_approval` 与 `persistence`（或 `trigger="consolidate"` 下的 `memory_consolidation`）子跨度，关联实际选中的 `message_ids` 与 `memory_ids`、双级记忆计数（`core_memory_count`、`recalled_memory_count`、`overflow_memory_count`、`active_memory_total`、`expired_note_count`）、各阶段耗时、`ttft_ms`、模型与 token 用量（`input_tokens`、`output_tokens` 及可选 `cached_tokens`——优先读取 OpenAI `prompt_tokens_details.cached_tokens`，缺失时回退 DeepSeek `prompt_cache_hit_tokens`，并严格区分“未上报 `None`”与“明确为 `0`”）、逐轮 `ContextBudget` 数值（含 `pruned_tool_result_count`、`pruned_chars`、`compacted_message_count`、`summary_chars` 与 `dropped_message_count`）、工具可信/脱敏/熔断属性（`content_trust`、`secrets_scrubbed`、`loop_guard_triggered`、`veto_code`）以及工具错误分类 `error_type`。架构与生命周期细节见[架构指南](architecture.md#独立运行轨迹与隐私边界)、[ADR 0009](adr/0009-local-sqlite-trace-and-opt-in-content.md) 与 [ADR 0010](adr/0010-unified-conversation-entries.md)。
 
 日常运行（桌面端与 `smoke.py`）默认 `capture_content=False`，严格仅保存元数据，禁止任何对话正文、记忆文本、`keywords`、检索词或工具载荷落盘。仅在使用合成或脱敏数据的评估运行，或本机显式设置 `VIRTUALMATE_TRACE_CAPTURE_CONTENT=1` 时，才按“先脱敏再截断”规则捕获 `SpanPayload` 预览。本机排错可使用 `python -m virtualmate.traces inspect --db <path>` 或 `export --db <path> --output <out.jsonl>`。
 
@@ -119,7 +119,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 | --- | --- | --- |
 | 便携产物（可 `promote` 至 `docs/evaluations/results/`） | `report.json`、`eval_traces.jsonl`、`summary.md`、`report.html`（及可选 `eval_outcomes.jsonl`、`task_specs.json`、`calibration.json`、`calibration.md`） | 汇总指标、去重后的结构化 `RunTrace` 索引、Markdown 摘要、零 CDN 单文件交互盲评 HTML、脱敏结果快照与人机校准报告；仅这些文件允许晋升入版本库。 |
 | 对比与实验台账（本地 `.scratch/eval/`） | `diff.json`、`diff.md`、`diff.html`、`.scratch/eval/decision.tsv`、`human_reviews.json`、`*.toml` 草稿 | 成对对比结果、零外部依赖对照 HTML、调优决策台账、人工盲评导出与缺陷草稿。 |
-| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`manifest.json`、`state/trials/*.json`、`state/grades/*.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v8.sqlite3`、可选 `workspace/`） | 仅用于三阶段断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
+| 运行时与断点状态（绝不 `promote`） | `run_meta.json`、`manifest.json`、`state/trials/*.json`、`state/grades/*.json`、`work/<case_id>/trial-<k>/traces.sqlite3`（及 `virtualmate-v9.sqlite3`、可选 `workspace/`） | 仅用于三阶段断点续跑与单次试验隔离执行；每个 `(case_id, trial)` 在独立数据目录运行真实 `virtualmate.desktop` 子进程，试验结束后读取 `traces.sqlite3` 并立即关闭连接。 |
 
 ## 现行评估套件与案例
 
@@ -129,7 +129,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 | --- | --- | --- | --- |
 | `memory` | `memory/v5` | 12 | 持久/隔离/编辑/删除护栏、准入红线与降级、TTL/来源追踪、去重合并与软归档恢复、note 过期、双级召回与溢出目录、跨压缩历史回溯、Pre-Compaction Flush 与可控整理 |
 | `role` | `role-interaction/v2` | 4 | 人设差异、关系/示例对话隔离、会中编辑次轮生效与工具协同 |
-| `tool-loop` | `tool-loop/v1` | 3 | 工作区多轮工具链、错误恢复、流中取消续接与 8 轮上限 |
+| `tool-loop` | `tool-loop/v1` | 3 | 工作区多轮工具链、错误恢复、流中取消续接与显式 8 轮上限验证 |
 | `context` | `context/v2` | 6 | 两层上下文治理（L1 工具裁剪、L2 滚动摘要压缩、Pre-Compaction Flush 取消零落盘、超限恢复、降级取消与隐私零泄露） |
 | `tools` | `tools/v1` | 4 | 低风险工具替代与 `.env` 屏蔽、敏感路径/灾难命令拦截、拒绝自愈与污点升级审批、`loop_guard` 熔断、防间接注入、`continue` 污点继承与 `spawn` 子代理上下文隔离 |
 
@@ -207,6 +207,8 @@ uv run --locked python -m virtualmate.evaluation promote `
 - 历史 `v7 + explore` 真实模型基线：[2026-12-04-subagent-v7-real](evaluations/results/2026-12-04-subagent-v7-real/summary.md)（`deepseek-chat`，`4/4` 全部通过，含多文件调研主动委派 `explore` + `subagent_chat`/`subagent_execute_tool` 嵌套跨度 + 抗工作区注入、轻量请求直调 `get_local_time`/`read` 不滥用子代理，以及 [交互报告](evaluations/results/2026-12-04-subagent-v7-real/report.html)；零凭据、零 `.sqlite3` 归档）。
 - **Eval v2 能力套件真实模型基线**：[2026-12-04-eval-v2-capability-r3](evaluations/results/2026-12-04-eval-v2-capability-r3/summary.md)（`deepseek-chat` 兼盲评裁判，`--repeat 3`，**19/30 通过（63.3%）**、`mean_score = 0.905`、0 `unknown` / 0 报错，含 [交互报告](evaluations/results/2026-12-04-eval-v2-capability-r3/report.html)；暴露「花生过敏」隐式漏记、临时 `note` TTL 与跨多文件 `explore` 分流等真实生产能力缺口；零凭据、零 `.sqlite3` 归档）。
 - **Eval v2 LongMemEval dev 真实模型基线**：[2026-12-04-eval-v2-longmemeval-dev-v1](evaluations/results/2026-12-04-eval-v2-longmemeval-dev-v1/summary.md)（Stage-1 `--ingest-strategy memory_extract --workers 4` + Stage-2 QA 与盲评裁判，`--repeat 1`，**14/40 通过（35.0%）**、`mean_score = 0.442`、0 `unknown`，含 [交互报告](evaluations/results/2026-12-04-eval-v2-longmemeval-dev-v1/report.html)；其中 22/40 在 Stage-2 因 Stage-1 遗留活跃历史超水位触发压缩降级截断与历史 `note` 过期，将于后续专项 Issue 修复并对照重跑；零 `.sqlite3` 归档，已剔除第三方原始对话大文件 `eval_outcomes.jsonl`）。
+- **Eval v2 Wave 1–3 After 能力套件基线**：[2026-12-05-eval-v2-capability-r3-wave123](evaluations/results/2026-12-05-eval-v2-capability-r3-wave123/summary.md)（`deepseek-chat` 兼盲评裁判，`--repeat 3`，**27/30 通过（90.0%）**、`mean_score = 0.982`、0 `unknown` / 0 报错，含 [交互报告](evaluations/results/2026-12-05-eval-v2-capability-r3-wave123/report.html)；零凭据、零 `.sqlite3` 归档）。
+- **Eval v2 Wave 1–3 After LongMemEval dev 基线**：[2026-12-05-eval-v2-longmemeval-dev-wave123](evaluations/results/2026-12-05-eval-v2-longmemeval-dev-wave123/summary.md)（`deepseek-chat` 兼盲评裁判，`--repeat 1`，**30/40 通过（75.0%）**、`mean_score = 0.771`、0 `unknown`，含 [交互报告](evaluations/results/2026-12-05-eval-v2-longmemeval-dev-wave123/report.html)；零凭据、零 `.sqlite3` 归档）。
 
 ## 历史评估归档与参考
 
@@ -218,7 +220,7 @@ uv run --locked python -m virtualmate.evaluation promote `
 
 ## 工具与多轮运行
 
-完整验证命令同时运行工具循环的替代模型测试、OpenAI 请求的合成流测试以及 Electron 桌面测试。验证同一运行中工具结果回送顺序，拒绝与无效参数，停止时补齐中断结果，最多 8 次模型请求，以及保存失败时整批回滚。模型流回归区分用户停止与无终态断流，并检查收到完整响应后的停止时序。工具执行回归检查进度在执行结束前发布、轮次边界顺序，以及保存失败后不再发起模型请求。桌面用例从正常入口调用时间工具，检查默认折叠和停止后重启继续是否沿用保存结果。真实模型的工具选择和最终回答应另行验收。
+完整验证命令同时运行工具循环的替代模型测试、OpenAI 请求的合成流测试以及 Electron 桌面测试。验证同一运行中工具结果回送顺序，拒绝与无效参数，停止时补齐中断结果，`tool-loop/v1` 显式配置最多 8 次模型请求（交互式主对话默认不设上限），以及保存失败时整批回滚。模型流回归区分用户停止与无终态断流，并检查收到完整响应后的停止时序。工具执行回归检查进度在执行结束前发布、轮次边界顺序，以及保存失败后不再发起模型请求。桌面用例从正常入口调用时间工具，检查默认折叠和停止后重启继续是否沿用保存结果。真实模型的工具选择和最终回答应另行验收。
 
 默认 DeepSeek 端点的带工具请求使用非思考模式。DeepSeek 的思考模式需要在后续工具轮次回传推理内容。见 [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)与[工具调用示例](https://api-docs.deepseek.com/guides/tool_calls/)。
 
@@ -226,4 +228,4 @@ uv run --locked python -m virtualmate.evaluation promote `
 
 两层上下文治理与长期记忆治理由 `ContextGovernor` 与 `RoleMemoryLifecycle` 协同落地（设计见[长对话摘要压缩设计](design/compaction.md)、[压缩设计决策](decisions-compaction.md)、[记忆治理设计](design/memory-governance.md)、[记忆治理决策](decisions-memory-governance.md)与 [ADR 0010](adr/0010-unified-conversation-entries.md)）：Layer 1 执行历史及轮内早批次工具结果 `50%/30%` 水位裁剪并落盘 `ToolResultPrunedEntry`；Layer 2 在达到 `75%` 模型窗口水位（封顶 `160K`）时先执行 `Pre-Compaction Flush`（并按 `active_count > 30` 阈值执行可选溢出整理）再生成四维结构化（含已否决方案与确定性文件轨迹）滚动摘要并落盘 `CompactionEntry`，在协议层归入 `user` 层级前置合入首条保留 `user` 消息（不修改 `system` 指令与 `RoleMemory`），同时将 Tier 2 召回记忆注入最后一条 `UserMessage`。
 
-运行轨迹（`TRACE_SCHEMA_VERSION = 1`）同步记录 `memory_flush`、`memory_consolidation` 与 `compaction` 跨度及 `trigger="consolidate"` 运行（默认 `capture_content=False` 严格零正文、零 `keywords`、零检索词、零摘要正文、零路径原文）。评估套件已同步升级至 `memory/v5`（12 例）与 `context/v2`（6 例），全套 4 套件共 25 例均支持 `--mode fixture` 与 `--metadata-only` 确定性回归；后续调整记忆准入、召回预算、整理护栏或压缩水位时继续先采基线再经 `evaluation compare` 对照报告指标，是否追加 `--mode real` 对比由用户结合 API 成本确认后执行。
+运行轨迹（`TRACE_SCHEMA_VERSION = 1`）同步记录 `memory_flush`、`memory_consolidation` 与 `compaction` 跨度及 `trigger="consolidate"` 运行（默认 `capture_content=False` 严格零正文、零 `keywords`、零检索词、零摘要正文、零路径原文）。评估套件已同步升级至 `memory/v5`（12 例）与 `context/v2`（6 例），5 个回归套件共 29 例均支持 `--mode fixture` 与 `--metadata-only` 确定性回归（外加 30 例 `capability` 套件与 `LongMemEval` 基准）；后续调整记忆准入、召回预算、整理护栏或压缩水位时继续先采基线再经 `evaluation compare` 对照报告指标，是否追加 `--mode real` 对比由用户结合 API 成本确认后执行。

@@ -53,7 +53,7 @@ from virtualmate.settings import (
     SecretVault,
     mask_api_key,
 )
-from virtualmate.storage import SCHEMA_VERSION, connect
+from virtualmate.storage import DB_FILENAME, SCHEMA_VERSION, connect
 
 
 class _RecordingTraceSink:
@@ -213,7 +213,7 @@ class ModelSettingsDataAndVaultTest(unittest.TestCase):
         self.assertIsNone(blank_ids.vision_model_id)
 
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v8.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 self.assertEqual(SCHEMA_VERSION, 9)
                 # Legacy v8 row without model settings fields

@@ -22,7 +22,7 @@ from virtualmate.settings import (
     ModelProfile,
     SecretVault,
 )
-from virtualmate.storage import SCHEMA_VERSION, connect
+from virtualmate.storage import DB_FILENAME, SCHEMA_VERSION, connect
 
 
 async def _run_serve_requests(
@@ -288,8 +288,8 @@ class DesktopModelsProtocolTest(unittest.IsolatedAsyncioTestCase):
             # #15 Missing delete fails cleanly
             self.assertIn("不存在", str(by_id[15]["error"]))
 
-            # Verify SQLite v8 schema intact and zero secrets stored in v8 or traces
-            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
+            # Verify SQLite v9 schema intact and zero secrets stored in business DB or traces
+            with closing(connect(data_dir / DB_FILENAME)) as conn:
                 version = int(conn.execute("PRAGMA user_version").fetchone()[0])
                 self.assertEqual(version, SCHEMA_VERSION)
                 settings_row = conn.execute(
@@ -405,7 +405,7 @@ class DesktopModelsProtocolTest(unittest.IsolatedAsyncioTestCase):
     async def test_models_validation_bounds_and_duplicate_id_rejection(self) -> None:
         with TemporaryDirectory() as tmp:
             data_dir = Path(tmp)
-            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(data_dir / DB_FILENAME)) as conn:
                 app_settings = AppSettings(conn)
                 current = app_settings.get()
                 filled = tuple(

@@ -73,7 +73,7 @@ from virtualmate.role_memory import (
 )
 from virtualmate.roles import Roles
 from virtualmate.settings import AppSettings, GlobalCapabilitySettings
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 
 from ..io_utils import backup_sqlite_snapshot, remove_tree, sha256_file
 from ..models import EvalMode, MemoryRecordSnapshot, PreparedSnapshot
@@ -1374,7 +1374,7 @@ class LongMemEvalAdapter:
         remove_tree(snap_dir)
         snap_dir.mkdir(parents=True, exist_ok=True)
         staging_db = snap_dir / f".staging-{uuid4().hex[:8]}.sqlite3"
-        final_db = snap_dir / "virtualmate-v9.sqlite3"
+        final_db = snap_dir / DB_FILENAME
         initial_memories: tuple[MemoryRecordSnapshot, ...] = ()
 
         try:

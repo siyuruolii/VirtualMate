@@ -19,7 +19,7 @@ import type { RoleHubMode } from "./RoleSidebar";
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 function normalizeOptional(value: string): string | null {
-  return value.trim() ? value : null;
+  return value.trim() || null;
 }
 
 function RoleHubDetail({
@@ -37,7 +37,6 @@ function RoleHubDetail({
   onGoToChat,
   onUpdateRole,
   onDeleteRole,
-  onCreateFirstRole: _onCreateFirstRole,
   onMemoryFiltersChange,
   onMemoryAdd,
   onMemoryUpdate,
@@ -63,7 +62,6 @@ function RoleHubDetail({
   onGoToChat: () => void;
   onUpdateRole: (input: RoleUpdateInput) => Promise<boolean>;
   onDeleteRole: () => Promise<void>;
-  onCreateFirstRole: () => void;
   onMemoryFiltersChange: (next: MemoryFilters) => void;
   onMemoryAdd: (input: MemoryAddInput) => Promise<boolean>;
   onMemoryUpdate: (id: string, input: MemoryUpdateInput) => Promise<boolean>;
@@ -75,7 +73,6 @@ function RoleHubDetail({
   onCancelConsolidation: (runId: string) => Promise<void>;
   onDismissConsolidationOutcome: () => void;
 }) {
-  void _onCreateFirstRole;
   const [name, setName] = useState(role.name);
   const [summary, setSummary] = useState(role.summary ?? "");
   const [soul, setSoul] = useState(role.soul);
@@ -97,8 +94,8 @@ function RoleHubDetail({
   const hasAvatar = Boolean(previewDataUrl) || hasExistingAvatar;
 
   const isDirty =
-    name !== role.name ||
-    soul !== role.soul ||
+    name.trim() !== role.name ||
+    soul.trim() !== role.soul ||
     normalizeOptional(summary) !== (role.summary ?? null) ||
     normalizeOptional(relationship) !== (role.relationship ?? null) ||
     normalizeOptional(exampleDialogue) !== (role.example_dialogue ?? null) ||
@@ -461,7 +458,6 @@ export function RoleHubPanel({
       onGoToChat={onGoToChat}
       onUpdateRole={onUpdateRole}
       onDeleteRole={onDeleteRole}
-      onCreateFirstRole={onStartCreateRole}
       onMemoryFiltersChange={onMemoryFiltersChange}
       onMemoryAdd={onMemoryAdd}
       onMemoryUpdate={onMemoryUpdate}

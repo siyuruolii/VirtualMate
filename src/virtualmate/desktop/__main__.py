@@ -52,7 +52,7 @@ from virtualmate.settings import (
     ReasoningEffort,
     SecretVault,
 )
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.tasks import TaskRegistry
 from virtualmate.traces import TraceStore, close_traces, open_traces_best_effort
 
@@ -609,7 +609,7 @@ async def serve(
     is_fixture = fixture_mode or isinstance(model, FixtureModel)
     vault = secret_vault if secret_vault is not None else SecretVault()
     project_override = _project_root_override(project_root)
-    with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as connection:
+    with closing(connect(data_dir / DB_FILENAME)) as connection:
         trace_conn, trace_sink = open_traces_best_effort(data_dir / "traces.sqlite3")
         try:
             if isinstance(trace_sink, TraceStore):

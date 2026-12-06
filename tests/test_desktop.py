@@ -26,7 +26,7 @@ from virtualmate.evaluation.session import (
 )
 from virtualmate.inbox import EventInbox
 from virtualmate.roles import Roles
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.tasks import BackgroundTaskView, TaskRegistry
 from virtualmate.traces import TraceStore, close_traces, connect_traces
 
@@ -324,9 +324,7 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(after_delete_list["result"], [role_b])
             self.assertIn("error", missing_get)
 
-            with closing(
-                sqlite3.connect(Path(directory) / "virtualmate-v9.sqlite3")
-            ) as db:
+            with closing(sqlite3.connect(Path(directory) / DB_FILENAME)) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 0
                 )
@@ -2725,7 +2723,7 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
                         reader_thread.join(timeout=5)
                 self.assertEqual(process.returncode, 0)
 
-            with closing(connect(data_dir / "virtualmate-v9.sqlite3")) as db:
+            with closing(connect(data_dir / DB_FILENAME)) as db:
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM task_registry").fetchone()[0], 0
                 )
@@ -2733,7 +2731,7 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
             # Part B: cold boot reconcile_startup silence
             cold_dir = base / "cold"
             cold_dir.mkdir()
-            with closing(connect(cold_dir / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(cold_dir / DB_FILENAME)) as conn:
                 cold_role = Roles(conn).create("冷启动角色", "沉着")
                 stale_task = TaskRegistry(conn).create(
                     cold_role.id, kind="bash", summary="遗留任务"
@@ -2780,7 +2778,7 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
             self.assertEqual(cold_lines[0]["result"][0]["id"], stale_task.id)
             self.assertEqual(cold_lines[0]["result"][0]["status"], "interrupted")
             self.assertEqual(cold_lines[1]["result"]["entries"], [])
-            with closing(connect(cold_dir / "virtualmate-v9.sqlite3")) as conn:
+            with closing(connect(cold_dir / DB_FILENAME)) as conn:
                 self.assertFalse(EventInbox(conn).has_pending(cold_role.id))
 
     def test_desktop_settings_max_model_requests_and_pending_queue_rpcs(self) -> None:

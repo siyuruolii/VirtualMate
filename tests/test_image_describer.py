@@ -45,7 +45,7 @@ from virtualmate.settings import (
     ModelProfile,
     SecretVault,
 )
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.traces import close_traces, open_traces_best_effort
 
 
@@ -338,11 +338,11 @@ class ImageDescriberTests(unittest.IsolatedAsyncioTestCase):
 
             data_dir = Path(tmp) / "data"
             data_dir.mkdir()
-            v8_path = data_dir / "virtualmate-v8.sqlite3"
+            db_path = data_dir / DB_FILENAME
             traces_path = data_dir / "traces.sqlite3"
             trace_conn, trace_sink = open_traces_best_effort(traces_path)
             try:
-                with closing(connect(v8_path)) as conn:
+                with closing(connect(db_path)) as conn:
                     roles = Roles(conn)
                     role = roles.create("测试角色", "认真", workspace_dir=str(ws))
                     app_settings = AppSettings(conn)
@@ -394,7 +394,7 @@ class ImageDescriberTests(unittest.IsolatedAsyncioTestCase):
                 if trace_conn is not None:
                     close_traces(trace_conn)
 
-            self.assertNotIn(base64_payload.encode("utf-8"), v8_path.read_bytes())
+            self.assertNotIn(base64_payload.encode("utf-8"), db_path.read_bytes())
             self.assertNotIn(base64_payload.encode("utf-8"), traces_path.read_bytes())
 
     async def test_desktop_runtime_manager_vision_bridge_resolution(self) -> None:

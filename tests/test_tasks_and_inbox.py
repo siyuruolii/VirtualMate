@@ -12,7 +12,7 @@ from virtualmate.inbox import (
     StartupInboxReconciliation,
 )
 from virtualmate.roles import Roles
-from virtualmate.storage import connect
+from virtualmate.storage import DB_FILENAME, connect
 from virtualmate.tasks import (
     BackgroundTask,
     BackgroundTaskView,
@@ -159,7 +159,7 @@ class TaskRegistryAndEventInboxStorageTest(unittest.TestCase):
 
     def test_ddl_check_constraints_reject_invalid_rows(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v9.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 role = Roles(conn).create("小岚", "温和")
 
@@ -209,7 +209,7 @@ class TaskRegistryAndEventInboxStorageTest(unittest.TestCase):
 
     def test_task_registry_lifecycle_scoping_and_idempotent_completion(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v9.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 role_a = roles.create("角色甲", "细心")
@@ -325,7 +325,7 @@ class TaskRegistryAndEventInboxStorageTest(unittest.TestCase):
 
     def test_inbox_dedupe_fifo_claim_and_atomic_completion_tx(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v9.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 role_a = roles.create("角色甲", "细心")
@@ -480,7 +480,7 @@ class TaskRegistryAndEventInboxStorageTest(unittest.TestCase):
 
     def test_startup_reconciliation_and_role_delete_cascade(self) -> None:
         with TemporaryDirectory() as directory:
-            db_path = Path(directory) / "virtualmate-v9.sqlite3"
+            db_path = Path(directory) / DB_FILENAME
             with closing(connect(db_path)) as conn:
                 roles = Roles(conn)
                 role_target = roles.create("删除角色", "温和")
