@@ -13,9 +13,11 @@ from virtualmate.messages import (
     ContextMessage,
     ImageAttachment,
     Message,
+    TextContent,
     ToolCallContent,
     ToolResult,
     ToolResultMessage,
+    UserMessage,
 )
 
 from .compaction import ContextCompactor
@@ -45,6 +47,7 @@ from .permission import (
     RunPermissionPolicy,
     RunSecurityState,
     default_permission_policy,
+    extract_user_urls,
     filter_permitted_tools,
     should_expose_tool_search,
 )
@@ -108,6 +111,18 @@ def _loop_guard_tool_result(call: ToolCallContent, text: str) -> ToolResultMessa
                 "veto_code": "loop_guard",
                 "loop_guard_triggered": True,
             },
+        ),
+    )
+
+
+def _steered_tool_result(call: ToolCallContent) -> ToolResultMessage:
+    """构造因用户发送转向消息而跳过后续待执行工具调用的结果消息。"""
+    return tool_result(
+        call,
+        ToolResult.from_text(
+            "用户已发送转向消息，已跳过该待执行工具调用。",
+            is_error=True,
+            metadata={"error_type": "interrupted", "steered": True},
         ),
     )
 
@@ -211,13 +226,15 @@ async def run_agent_loop(
     initial_tainted: bool = False,
     initial_local_tainted: bool = False,
     initial_search_result_urls: frozenset[str] = frozenset(),
-    max_model_requests: int = MAX_MODEL_REQUESTS,
+    max_model_requests: int | None = None,
     final_round_wrap_up: bool = False,
     prepare_context: Callable[[ModelInput, asyncio.Event], Awaitable[ModelInput]]
     | None = None,
+    has_steering: Callable[[], bool] | None = None,
+    consume_steering: Callable[[], Sequence[UserMessage]] | None = None,
 ) -> AsyncGenerator[AgentEvent]:
-    """发布完整运行事件，执行轮前/轮间/超限治理、审批映射与安全状态传递。"""
-    if max_model_requests < 1:
+    """发布完整运行事件，执行轮前/轮间/超限治理、审批映射、运行中转向与安全状态传递。"""
+    if max_model_requests is not None and max_model_requests < 1:
         raise ValueError("max_model_requests 必须大于或等于 1。")
     messages_added: list[Message] = []
 
@@ -302,7 +319,13 @@ async def run_agent_loop(
         run_ephemeral_images: dict[str, tuple[ImageAttachment, ...]] = dict(
             context.ephemeral_tool_images
         )
-        for number in range(1, max_model_requests + 1):
+        number = 0
+        initial_limit = max_model_requests
+        round_limit = max_model_requests
+        while True:
+            number += 1
+            if round_limit is not None and number > round_limit:
+                break
             if stop.is_set():
                 yield finish("cancelled")
                 return
@@ -345,8 +368,9 @@ async def run_agent_loop(
 
             if (
                 final_round_wrap_up
-                and number == max_model_requests
-                and max_model_requests > 1
+                and round_limit is not None
+                and number == round_limit
+                and round_limit > 1
                 and request.tools
             ):
                 request = replace(request, tools=())
@@ -400,7 +424,7 @@ async def run_agent_loop(
                     and assistant is None
                     and not stop.is_set()
                     and compactor is not None
-                    and number < max_model_requests
+                    and (round_limit is None or number < round_limit)
                     and compactor.can_recover_overflow(request, round_number=number)
                 ):
                     yield CompactionStartEvent(
@@ -438,9 +462,10 @@ async def run_agent_loop(
             assert assistant is not None
             history: list[ContextMessage] = [*request.messages, assistant]
             tool_results: list[ToolResultMessage] = []
-            capped = number == max_model_requests
+            capped = round_limit is not None and number >= round_limit
             finalize_reason: Literal["repeat", "consecutive_failures"] | None = None
             tools_updated = False
+            steered = False
             for call in calls:
                 if stop.is_set() or status == "cancelled":
                     result = failed_tool_result(
@@ -453,9 +478,10 @@ async def run_agent_loop(
                 elif wrap_up_only:
                     result = _loop_guard_tool_result(call, _LOOP_GUARD_WRAP_UP_TEXT)
                 elif capped:
+                    assert round_limit is not None
                     result = failed_tool_result(
                         call,
-                        _request_limit_message(max_model_requests),
+                        _request_limit_message(round_limit),
                         error_type="request_limit",
                     )
                 elif finalize_reason == "repeat":
@@ -466,6 +492,9 @@ async def run_agent_loop(
                     result = _loop_guard_tool_result(
                         call, _FAILURE_LOOP_GUARD_SKIPPED_TEXT
                     )
+                elif steered or (has_steering is not None and has_steering()):
+                    steered = True
+                    result = _steered_tool_result(call)
                 else:
                     outcome: ToolCallOutcome | None = None
                     loaded_names = frozenset(visible_name_set) if has_deferred else None
@@ -594,7 +623,8 @@ async def run_agent_loop(
                 if stop.is_set():
                     status = "cancelled"
                 elif capped:
-                    status, error = "error", _request_limit_message(max_model_requests)
+                    assert round_limit is not None
+                    status, error = "error", _request_limit_message(round_limit)
                 elif wrap_up_only:
                     status, error = "error", "工具循环已熔断，模型未生成最终回复。"
                 elif assistant.finish_reason != "tool_calls":
@@ -613,6 +643,35 @@ async def run_agent_loop(
                 return
             if compactor is not None:
                 compactor.on_round_succeeded()
+            steered_messages = (
+                tuple(consume_steering()) if consume_steering is not None else ()
+            )
+            if steered_messages:
+                history.extend(steered_messages)
+                messages_added.extend(steered_messages)
+                new_urls: set[str] = set()
+                for msg in steered_messages:
+                    for block in msg.content:
+                        if isinstance(block, TextContent):
+                            new_urls.update(extract_user_urls(block.text))
+                if new_urls and not (new_urls <= resolved_policy.user_provided_urls):
+                    resolved_policy = replace(
+                        resolved_policy,
+                        user_provided_urls=resolved_policy.user_provided_urls
+                        | frozenset(new_urls),
+                    )
+                security = security.reset_loop_guard()
+                wrap_up_only = False
+                finalize_reason = None
+                if (
+                    round_limit is not None
+                    and initial_limit is not None
+                    and (round_limit - number) < 4
+                ):
+                    round_limit = min(
+                        max(round_limit, number + 4),
+                        max(initial_limit * 2, 16),
+                    )
             selected_images = _select_ephemeral_tool_images(
                 history, run_ephemeral_images
             )

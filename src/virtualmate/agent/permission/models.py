@@ -102,6 +102,21 @@ class RunSecurityState:
             )
         return replace(self, consecutive_failures=self.consecutive_failures + 1)
 
+    def reset_loop_guard(self) -> "RunSecurityState":
+        """重置连续重复与连续失败熔断计数，同时严格保留污点标记与搜索 URL 白名单。"""
+        if (
+            self.last_call_signature is None
+            and self.consecutive_repeats == 0
+            and self.consecutive_failures == 0
+        ):
+            return self
+        return replace(
+            self,
+            last_call_signature=None,
+            consecutive_repeats=0,
+            consecutive_failures=0,
+        )
+
 
 @dataclass(frozen=True)
 class ApprovalDetails:
