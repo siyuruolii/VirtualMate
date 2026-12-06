@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Protocol
+from uuid import uuid4
 
 from virtualmate.agent import (
     INTERRUPTED,
@@ -61,12 +62,13 @@ from virtualmate.messages import (
     ImageContent,
     Message,
     SystemEventMessage,
+    TextContent,
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
 )
 
-from ._memory_adapters import _OverflowConsolidationAdapter
+from ._memory_adapters import _OverflowConsolidationAdapter, _RoleMemoryStoreAdapter
 from ._observers import _advance_utc_iso, _merge_warnings, _RunObserverHub, _utc_now_iso
 from ._timeline import Recovery, recovery_for
 
@@ -93,9 +95,9 @@ class _PreparedTurn:
     inline_notices: tuple[InlineUserNotice, ...]
     active_memory_total: int
     expired_note_count: int
-    memory_store: MemoryStore
+    memory_store: _RoleMemoryStoreAdapter
     today_local: str
-    entry_ids_by_message_id: Mapping[str, str]
+    entry_ids_by_message_id: dict[str, str]
     turn_tools: tuple[Tool, ...]
     policy: RunPermissionPolicy
     approval_gate: ApprovalGate | None
@@ -107,6 +109,8 @@ class _PreparedTurn:
     hub: _RunObserverHub
     run_id: str
     stop: asyncio.Event
+    user_entries: tuple[MessageEntry, ...] = ()
+    max_model_requests: int | None = None
     vision_enabled: bool = False
     image_describer: ImageDescriber | None = None
     attachments: AttachmentStore | None = None
@@ -148,6 +152,18 @@ class _ChatTurnHost(Protocol):
         self, role_id: str
     ) -> tuple[tuple[Memory, ...], tuple[Memory, ...]]:
         """在压缩后当轮重建最新 Tier 1 核心记忆与静态溢出目录快照。"""
+        ...
+
+    def has_steering_inputs(self, role_id: str) -> bool:
+        """判断指定角色当前是否存在未暂停的 steer 待发输入。"""
+        ...
+
+    def pop_steering_inputs(self, role_id: str) -> tuple[str, ...]:
+        """原子取出指定角色全部未暂停的 steer 待发输入文本序列，保留 queue 条目。"""
+        ...
+
+    def emit_pending_inputs(self, role_id: str) -> None:
+        """向订阅方广播指定角色最新的内存待发队列状态快照。"""
         ...
 
 
@@ -447,7 +463,16 @@ class _ChatTurnRunner:
             self._compaction_warnings.append(event.warning)
         if isinstance(event, TurnStartEvent):
             self._current_round = event.round_number
-        entry = self._turn.user_entry if isinstance(event, AgentStartEvent) else None
+        if isinstance(event, AgentStartEvent):
+            user_entries = self._turn.user_entries
+            if user_entries:
+                for preceding_entry in user_entries[:-1]:
+                    self._host.notify(self._turn.role_id, None, entry=preceding_entry)
+                entry: MessageEntry | None = user_entries[-1]
+            else:
+                entry = self._turn.user_entry
+        else:
+            entry = None
         if isinstance(event, AgentEndEvent):
             if self._ending is None:
                 self._ending = event
@@ -476,6 +501,80 @@ class _ChatTurnRunner:
         if self._save_failed and isinstance(event, TurnEndEvent):
             self._turn.stop.set()
         self._host.notify(self._turn.role_id, event, entry=entry)
+
+    def _has_steering(self) -> bool:
+        """查询宿主当前是否存在未暂停的运行中转向输入。"""
+        return self._host.has_steering_inputs(self._turn.role_id)
+
+    def _consume_steering(self) -> tuple[UserMessage, ...]:
+        """在轮次收尾后原子弹出全部 steer 文本并单事务落盘为新用户消息。"""
+        texts = self._host.pop_steering_inputs(self._turn.role_id)
+        if not texts:
+            return ()
+        messages = tuple(
+            UserMessage(message_id=uuid4().hex, content=(TextContent(text=text),))
+            for text in texts
+        )
+        started_at = _utc_now_iso()
+        started_perf = perf_counter()
+        try:
+            with self._host.conversations.connection:
+                entries = tuple(
+                    self._host.conversations.append_in_tx(
+                        self._turn.conversation_id, msg
+                    )
+                    for msg in messages
+                )
+        except (sqlite3.Error, ValueError) as exc:
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            error_type: ErrorType = (
+                "validation_error" if isinstance(exc, ValueError) else "storage_error"
+            )
+            self._turn.hub.on_persistence(
+                PersistenceRecorded(
+                    operation="user_persistence",
+                    status="error",
+                    started_at=started_at,
+                    ended_at=_advance_utc_iso(started_at, elapsed_ms),
+                    elapsed_ms=elapsed_ms,
+                    round_number=self._current_round,
+                    saved_message_ids=(),
+                    error_type=error_type,
+                    persistence_kind="user_message",
+                )
+            )
+            self._save_failed = True
+            self._save_error = "用户转向消息保存失败，未写入聊天记录。"
+            self._save_error_type = error_type
+            self._turn.stop.set()
+            self._host.emit_pending_inputs(self._turn.role_id)
+            return ()
+
+        elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+        self._turn.hub.on_persistence(
+            PersistenceRecorded(
+                operation="user_persistence",
+                status="ok",
+                started_at=started_at,
+                ended_at=_advance_utc_iso(started_at, elapsed_ms),
+                elapsed_ms=elapsed_ms,
+                round_number=self._current_round,
+                saved_message_ids=tuple(
+                    saved_entry.message.message_id for saved_entry in entries
+                ),
+                persistence_kind="user_message",
+            )
+        )
+        for saved_entry in entries:
+            self._turn.entry_ids_by_message_id[saved_entry.message.message_id] = (
+                saved_entry.entry_id
+            )
+        self._turn.memory_store.set_default_source_entry_id(entries[-1].entry_id)
+        self._saved_message = entries[-1].message
+        for saved_entry in entries:
+            self._host.notify(self._turn.role_id, None, entry=saved_entry)
+        self._host.emit_pending_inputs(self._turn.role_id)
+        return messages
 
     async def _build_user_image_delivery(
         self,
@@ -569,6 +668,9 @@ class _ChatTurnRunner:
                     initial_tainted=self._turn.initial_tainted,
                     initial_local_tainted=self._turn.initial_local_tainted,
                     initial_search_result_urls=self._turn.initial_search_result_urls,
+                    max_model_requests=self._turn.max_model_requests,
+                    has_steering=self._has_steering,
+                    consume_steering=self._consume_steering,
                     already_pruned_ids=self._turn.already_pruned_ids,
                     pruning_policy=self._turn.pruning_policy,
                     compaction_policy=self._turn.compaction_policy,

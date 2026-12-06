@@ -575,6 +575,7 @@ class EvalSession:
         workspace_write_enabled: bool | None = None,
         web_enabled: bool | None = None,
         host_command_enabled: bool | None = None,
+        max_model_requests: int | None | object = _UNSET,
     ) -> dict[str, Any]:
         """合并更新应用级全局能力配置并返回最新的 DesktopSettingsState 字典。"""
         raw = self.get_settings()["settings"]
@@ -584,6 +585,7 @@ class EvalSession:
             "workspace_write_enabled": raw["workspace_write_enabled"],
             "web_enabled": raw["web_enabled"],
             "host_command_enabled": raw["host_command_enabled"],
+            "max_model_requests": raw.get("max_model_requests"),
         }
         if allowed_directories is not _UNSET and isinstance(
             allowed_directories, Sequence
@@ -597,6 +599,8 @@ class EvalSession:
             payload["web_enabled"] = web_enabled
         if host_command_enabled is not None:
             payload["host_command_enabled"] = host_command_enabled
+        if max_model_requests is not _UNSET:
+            payload["max_model_requests"] = max_model_requests
         result: dict[str, Any] = self.call("settings.update", **payload)
         return result
 

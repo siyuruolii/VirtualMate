@@ -1796,6 +1796,7 @@ class DesktopTest(unittest.TestCase):
                         "active_chat_model_id": None,
                         "reasoning_effort": "off",
                         "vision_model_id": None,
+                        "max_model_requests": None,
                     },
                     "project_root_override": None,
                 },
@@ -1816,6 +1817,7 @@ class DesktopTest(unittest.TestCase):
                     "active_chat_model_id": None,
                     "reasoning_effort": "off",
                     "vision_model_id": None,
+                    "max_model_requests": None,
                 },
             )
             self.assertNotIn("capabilities", pure_role["result"])
@@ -2780,3 +2782,241 @@ class DesktopProtocolSerializationTest(unittest.TestCase):
             self.assertEqual(cold_lines[1]["result"]["entries"], [])
             with closing(connect(cold_dir / "virtualmate-v9.sqlite3")) as conn:
                 self.assertFalse(EventInbox(conn).has_pending(cold_role.id))
+
+    def test_desktop_settings_max_model_requests_and_pending_queue_rpcs(self) -> None:
+        """验证 settings.update 的 max_model_requests 持久化与 chat.enqueue/pending_* 桌面 RPC。"""
+        with tempfile.TemporaryDirectory() as directory:
+            # 1. settings.update persists max_model_requests, preserves when omitted, clears on None, rejects invalid
+            r_get, r_set5, r_preserve, r_clear, r_bad = session(
+                directory,
+                command("settings.get"),
+                command("settings.update", max_model_requests=5),
+                command("settings.update", web_enabled=False),
+                command("settings.update", max_model_requests=None),
+                command("settings.update", max_model_requests=0),
+            )
+            self.assertIsNone(r_get["result"]["settings"]["max_model_requests"])
+            self.assertEqual(r_set5["result"]["settings"]["max_model_requests"], 5)
+            self.assertEqual(r_preserve["result"]["settings"]["max_model_requests"], 5)
+            self.assertFalse(r_preserve["result"]["settings"]["web_enabled"])
+            self.assertIsNone(r_clear["result"]["settings"]["max_model_requests"])
+            self.assertIn("error", r_bad)
+
+        with tempfile.TemporaryDirectory() as directory:
+            # 2. Live RPCs: chat.enqueue (idle->started, running->enqueued), pending_update, pending_remove, stop->paused, pending_resume
+            first_req_entered = threading.Event()
+            release_first_req = threading.Event()
+            hold_ack = threading.Event()
+            turn_index = 0
+
+            def on_request(_idx: int, _payload: dict[str, Any]) -> ScriptedTurn:
+                nonlocal turn_index
+                turn_index += 1
+                if turn_index == 1:
+                    first_req_entered.set()
+                    release_first_req.wait(timeout=10.0)
+                    return ScriptedTurn(
+                        tool_calls=(
+                            ScriptedToolCall(
+                                tool_call_id="t-1",
+                                name="get_local_time",
+                                arguments={},
+                            ),
+                        ),
+                    )
+                if turn_index == 2:
+                    return ScriptedTurn(text_deltas=("转向后回复",))
+                if turn_index == 3:
+                    return ScriptedTurn(hold_cancel=True, text_deltas=("将被中断",))
+                return ScriptedTurn(text_deltas=("恢复队列完成",))
+
+            with ControlledFixtureServer(
+                on_request=on_request,
+                on_hold_cancel_ack=hold_ack.set,
+            ) as server:
+                env = {
+                    **os.environ,
+                    "VIRTUALMATE_MODEL_MODE": "fixture-controlled",
+                    "VIRTUALMATE_MODEL_FIXTURE_PORT": str(server.port),
+                }
+                env.pop("OPENAI_API_KEY", None)
+                with subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "virtualmate.desktop",
+                        "--data-dir",
+                        directory,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    env=env,
+                ) as process:
+                    assert process.stdin and process.stdout
+                    try:
+                        role_resp = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            1,
+                            "roles.create",
+                            name="测试",
+                            soul="温和",
+                        )
+                        role_id = role_resp["result"]["id"]
+
+                        # Idle chat.enqueue starts immediately
+                        enq1 = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            2,
+                            "chat.enqueue",
+                            role_id=role_id,
+                            text="第一句",
+                            mode="queue",
+                        )
+                        self.assertEqual(enq1["result"]["kind"], "started")
+                        run_id_1 = enq1["result"]["run_id"]
+                        self.assertTrue(first_req_entered.wait(timeout=10.0))
+
+                        # Running chat.enqueue queues and updates pending_inputs
+                        enq_q = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            3,
+                            "chat.enqueue",
+                            role_id=role_id,
+                            text="要删除",
+                            mode="queue",
+                        )
+                        self.assertEqual(enq_q["result"]["kind"], "enqueued")
+                        del_id = enq_q["result"]["item"]["id"]
+
+                        enq_s = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            4,
+                            "chat.enqueue",
+                            role_id=role_id,
+                            text="初始文本",
+                            mode="queue",
+                        )
+                        steer_id = enq_s["result"]["item"]["id"]
+
+                        upd = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            5,
+                            "chat.pending_update",
+                            role_id=role_id,
+                            input_id=steer_id,
+                            text="转向文本",
+                            mode="steer",
+                        )
+                        self.assertEqual(len(upd["result"]["items"]), 2)
+                        self.assertEqual(upd["result"]["items"][1]["mode"], "steer")
+
+                        rem = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            6,
+                            "chat.pending_remove",
+                            role_id=role_id,
+                            input_id=del_id,
+                        )
+                        self.assertEqual(
+                            [i["id"] for i in rem["result"]["items"]], [steer_id]
+                        )
+
+                        release_first_req.set()
+                        while True:
+                            line = json.loads(process.stdout.readline())
+                            update = line.get("update")
+                            if (
+                                isinstance(update, dict)
+                                and update.get("outcome") is not None
+                                and update["outcome"]["run_id"] == run_id_1
+                            ):
+                                self.assertEqual(update["outcome"]["status"], "ok")
+                                break
+
+                        # Next run holds on cancel so we can test stop -> paused -> chat.pending_resume
+                        enq_hold = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            7,
+                            "chat.enqueue",
+                            role_id=role_id,
+                            text="触发中断",
+                        )
+                        run_id_2 = enq_hold["result"]["run_id"]
+                        self.assertTrue(hold_ack.wait(timeout=10.0))
+                        # Enqueue item while run 2 is active (before stopping)
+                        enq_wait = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            8,
+                            "chat.enqueue",
+                            role_id=role_id,
+                            text="恢复后继续",
+                            mode="queue",
+                        )
+                        wait_id = enq_wait["result"]["item"]["id"]
+                        send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            9,
+                            "chat.stop",
+                            run_id=run_id_2,
+                        )
+                        while True:
+                            line = json.loads(process.stdout.readline())
+                            update = line.get("update")
+                            if (
+                                isinstance(update, dict)
+                                and update.get("outcome") is not None
+                                and update["outcome"]["run_id"] == run_id_2
+                            ):
+                                self.assertEqual(
+                                    update["outcome"]["status"], "cancelled"
+                                )
+                                break
+
+                        hist = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            10,
+                            "chat.history",
+                            role_id=role_id,
+                        )
+                        self.assertTrue(hist["result"]["pending_inputs"]["paused"])
+                        self.assertEqual(
+                            [
+                                i["id"]
+                                for i in hist["result"]["pending_inputs"]["items"]
+                            ],
+                            [wait_id],
+                        )
+
+                        resumed = send_and_read_response(
+                            process.stdin,
+                            process.stdout,
+                            11,
+                            "chat.pending_resume",
+                            role_id=role_id,
+                        )
+                        self.assertEqual(resumed["result"]["kind"], "started")
+                        run_id_3 = resumed["result"]["run_id"]
+                        while True:
+                            line = json.loads(process.stdout.readline())
+                            update = line.get("update")
+                            if (
+                                isinstance(update, dict)
+                                and update.get("outcome") is not None
+                                and update["outcome"]["run_id"] == run_id_3
+                            ):
+                                self.assertEqual(update["outcome"]["status"], "ok")
+                                break
+                    finally:
+                        process.stdin.close()

@@ -15,6 +15,9 @@ from virtualmate.agent import ApprovalDetails
 from virtualmate.application import (
     ChatHistory,
     ChatUpdate,
+    EnqueueInputResult,
+    PendingInputMode,
+    PendingInputsState,
 )
 from virtualmate.conversations import ConversationPreview, MessageEntry
 from virtualmate.messages import MAX_USER_IMAGES
@@ -183,6 +186,43 @@ class SendMessage(ForRole):
         return self
 
 
+class EnqueueInput(ForRole):
+    """发送或入队用户消息（空闲时立即启动，运行中按 steer/queue 入队）的请求参数。"""
+
+    text: str
+    mode: PendingInputMode = "queue"
+
+    @model_validator(mode="after")
+    def validate_non_empty_text(self) -> Self:
+        """要求入队或转向消息包含非空白文本，保留中文空消息提示。"""
+        if not self.text.strip():
+            raise ValueError("请输入消息。")
+        return self
+
+
+class UpdatePendingInput(ForRole):
+    """修改内存中单条待发消息的文本内容或投递模式（steer/queue）的请求参数。"""
+
+    input_id: str
+    text: str | None = None
+    mode: PendingInputMode | None = None
+
+    @model_validator(mode="after")
+    def validate_update_fields(self) -> Self:
+        """要求至少提供一个更新字段，且若提供 text 则不能为空白。"""
+        if self.text is None and self.mode is None:
+            raise ValueError("请至少提供 text 或 mode 中之一。")
+        if self.text is not None and not self.text.strip():
+            raise ValueError("请输入消息。")
+        return self
+
+
+class RemovePendingInput(ForRole):
+    """从内存中移除指定角色单条待发消息的请求参数。"""
+
+    input_id: str
+
+
 class ListMemories(ForRole):
     """按状态、分类与可选检索词筛选角色记忆列表的请求参数。"""
 
@@ -241,13 +281,14 @@ class ResolveApproval(ForRole):
 
 
 class UpdateSettings(Params):
-    """更新应用级全局能力开关与信任目录白名单的请求参数。"""
+    """更新应用级全局能力开关、信任目录白名单与可选模型请求轮次上限的请求参数。"""
 
     allowed_directories: list[AllowedDir] = Field(default_factory=list)
     workspace_read_enabled: bool = True
     workspace_write_enabled: bool = True
     web_enabled: bool = True
     host_command_enabled: bool = False
+    max_model_requests: Annotated[int, Field(ge=1, le=1000)] | None = None
 
 
 class DesktopSettingsState(Params):
@@ -377,6 +418,10 @@ class Request(Params):
         "chat.history",
         "chat.previews",
         "chat.send",
+        "chat.enqueue",
+        "chat.pending_update",
+        "chat.pending_remove",
+        "chat.pending_resume",
         "chat.continue",
         "chat.retry",
         "chat.stop",
@@ -417,6 +462,8 @@ type Result = (
     | ModelTestResult
     | str
     | ChatHistory
+    | PendingInputsState
+    | EnqueueInputResult
     | dict[str, ApprovalDetails]
     | dict[str, ConversationPreview]
     | list[RoleView]

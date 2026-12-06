@@ -64,6 +64,7 @@ from .protocol import (
     DeleteMemory,
     DeleteModel,
     DesktopSettingsState,
+    EnqueueInput,
     EnvModelFallbackView,
     Failure,
     ForRole,
@@ -77,6 +78,7 @@ from .protocol import (
     Notification,
     Params,
     RemoveAvatar,
+    RemovePendingInput,
     ReplaceAvatar,
     Request,
     ResolveApproval,
@@ -90,6 +92,7 @@ from .protocol import (
     TestModelConnection,
     UpdateMemory,
     UpdateModel,
+    UpdatePendingInput,
     UpdateRole,
     UpdateSettings,
 )
@@ -928,6 +931,34 @@ async def serve(
                             message.text,
                             images=[(img.base64, img.label) for img in message.images],
                         )
+                    case "chat.enqueue":
+                        enqueue_req = EnqueueInput.model_validate(request.params)
+                        return chat.enqueue_input(
+                            enqueue_req.role_id,
+                            enqueue_req.text,
+                            mode=enqueue_req.mode,
+                        )
+                    case "chat.pending_update":
+                        pending_update_req = UpdatePendingInput.model_validate(
+                            request.params
+                        )
+                        return chat.update_pending_input(
+                            pending_update_req.role_id,
+                            pending_update_req.input_id,
+                            text=pending_update_req.text,
+                            mode=pending_update_req.mode,
+                        )
+                    case "chat.pending_remove":
+                        pending_remove_req = RemovePendingInput.model_validate(
+                            request.params
+                        )
+                        return chat.remove_pending_input(
+                            pending_remove_req.role_id,
+                            pending_remove_req.input_id,
+                        )
+                    case "chat.pending_resume":
+                        resume_req = ForRole.model_validate(request.params)
+                        return chat.resume_pending_inputs(resume_req.role_id)
                     case "chat.continue":
                         choice = ForRole.model_validate(request.params)
                         if memory_lifecycle.has_active_consolidation(choice.role_id):
@@ -982,6 +1013,11 @@ async def serve(
                     case "settings.update":
                         settings_req = UpdateSettings.model_validate(request.params)
                         current_settings = settings_lifecycle.get()
+                        next_max_requests = (
+                            settings_req.max_model_requests
+                            if "max_model_requests" in settings_req.model_fields_set
+                            else current_settings.max_model_requests
+                        )
                         updated_settings = settings_lifecycle.update(
                             GlobalCapabilitySettings(
                                 allowed_directories=tuple(
@@ -995,6 +1031,7 @@ async def serve(
                                 active_chat_model_id=current_settings.active_chat_model_id,
                                 reasoning_effort=current_settings.reasoning_effort,
                                 vision_model_id=current_settings.vision_model_id,
+                                max_model_requests=next_max_requests,
                             )
                         )
                         return DesktopSettingsState(
