@@ -260,11 +260,9 @@ test(
         await send(page, "运行工作区命令");
         const first = await model.accept();
         const bash = first.request.tools.find((tool) => tool.name === "bash");
-        assert.deepEqual(bash.parameters.required, [
-          "cwd",
-          "command",
-          "timeout",
-        ]);
+        assert.deepEqual(bash.parameters.required, ["cwd", "command"]);
+        assert.ok(Object.hasOwn(bash.parameters.properties, "timeout"));
+        assert.ok(Object.hasOwn(bash.parameters.properties, "background"));
         const commandText =
           process.platform === "win32"
             ? "Write-Output desktop-command"
