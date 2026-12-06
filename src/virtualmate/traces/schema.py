@@ -32,7 +32,7 @@ def _build_runs_table_ddl(table_name: str, *, if_not_exists: bool = False) -> st
             schema_version INTEGER NOT NULL DEFAULT 1,
             role_id TEXT,
             conversation_id TEXT,
-            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate', 'wakeup')),
+            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate', 'wakeup', 'subagent')),
             status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
             stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
             started_at TEXT NOT NULL,
@@ -79,7 +79,9 @@ def _ensure_runs_trigger_schema(connection: sqlite3.Connection) -> None:
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
     ).fetchone()
     ddl_sql = str(row[0] or "") if row is not None else ""
-    if row is None or ("'consolidate'" in ddl_sql and "'wakeup'" in ddl_sql):
+    if row is None or (
+        "'consolidate'" in ddl_sql and "'wakeup'" in ddl_sql and "'subagent'" in ddl_sql
+    ):
         return
 
     if connection.in_transaction:

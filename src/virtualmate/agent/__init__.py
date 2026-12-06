@@ -151,9 +151,12 @@ from .subagent import build_subagent_policy as build_subagent_policy
 from .subagent import create_spawn_tool as create_spawn_tool
 from .subagent import filter_subagent_tools as filter_subagent_tools
 from .subagent import resolve_subagent_max_rounds as resolve_subagent_max_rounds
+from .subagent import run_background_subagent as run_background_subagent
 from .subagent import run_subagent as run_subagent
 from .subagent import should_expose_spawn as should_expose_spawn
 from .tasks import BackgroundBashLaunchRequest as BackgroundBashLaunchRequest
+from .tasks import BackgroundSubagentLaunchRequest as BackgroundSubagentLaunchRequest
+from .tasks import BackgroundSubagentOutcome as BackgroundSubagentOutcome
 from .tasks import BackgroundTaskPort as BackgroundTaskPort
 from .tasks import BackgroundTaskSnapshot as BackgroundTaskSnapshot
 from .tasks import BackgroundTaskStopResult as BackgroundTaskStopResult

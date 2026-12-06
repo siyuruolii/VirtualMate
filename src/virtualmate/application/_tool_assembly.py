@@ -23,6 +23,7 @@ from virtualmate.agent import (
     create_spawn_tool,
     extract_user_urls,
     filter_permitted_tools,
+    is_spawn_permitted,
     local_time_tool,
     memory_tools,
     should_expose_spawn,
@@ -154,11 +155,15 @@ def analyze_history_security_since_last_user(
         if isinstance(message, UserMessage):
             break
         if isinstance(message, SystemEventMessage):
-            if message.trust == "workspace":
+            if message.trust == "workspace" or message.local_tainted:
                 initial_tainted = True
                 initial_local_tainted = True
             elif message.trust == "external":
                 initial_tainted = True
+            for event_url in message.result_urls:
+                normalized_url, ssrf_error = check_url_ssrf_precheck(event_url)
+                if ssrf_error is None and normalized_url is not None:
+                    search_urls.add(normalized_url)
             continue
         if not isinstance(message, ToolResultMessage):
             continue
@@ -219,6 +224,9 @@ def assemble_turn_tools(
     vision_enabled: bool = False,
     image_describer: ImageDescriber | None = None,
     background_port: BackgroundTaskPort | None = None,
+    allow_background_spawn: bool = True,
+    conversation_id: str | None = None,
+    origin_run_id: str | None = None,
 ) -> _AssembledTurnPolicy:
     """投影全局权限策略，并按固定规范顺序装配本次运行允许的全部内置工具（含条件自动暴露 spawn）。"""
     workspace_root = resolve_workspace_root(
@@ -257,8 +265,11 @@ def assemble_turn_tools(
         assembled.extend(web_tools())
     if "host_command" in enabled_domains and workspace_root is not None:
         assembled.append(bash_tool(workspace_root, background_port=background_port))
+    has_spawn = subagent_model is not None and is_spawn_permitted(policy)
     if background_port is not None and (
-        "host_command" in enabled_domains or bool(background_port.list_tasks(limit=1))
+        "host_command" in enabled_domains
+        or has_spawn
+        or bool(background_port.list_tasks(limit=1))
     ):
         assembled.extend(
             (task_output_tool(background_port), task_stop_tool(background_port))
@@ -276,6 +287,11 @@ def assemble_turn_tools(
                     configured_max_model_requests=global_settings.max_model_requests,
                     on_subagent=on_subagent,
                     capture=trace_capture,
+                    background_port=background_port,
+                    allow_background=allow_background_spawn,
+                    role_id=role_id,
+                    conversation_id=conversation_id,
+                    origin_run_id=origin_run_id,
                 ),
             ),
         )

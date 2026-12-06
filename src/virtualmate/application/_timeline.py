@@ -10,6 +10,7 @@ from typing import Literal
 from virtualmate.agent import (
     CompactionState,
     SystemEventNoticeItem,
+    check_url_ssrf_precheck,
     format_system_events_section,
 )
 from virtualmate.conversations import (
@@ -103,11 +104,30 @@ def _project_system_event_message(entry: SystemEventEntry) -> SystemEventMessage
     notice_items: list[SystemEventNoticeItem] = []
     sources: list[str] = []
     seen_sources: set[str] = set()
+    local_tainted = entry.effective_trust == "workspace"
+    result_urls: list[str] = []
+    seen_urls: set[str] = set()
     for item in entry.events:
         if item.source not in seen_sources:
             seen_sources.add(item.source)
             sources.append(item.source)
+        if item.trust == "workspace":
+            local_tainted = True
         payload = _parse_system_event_payload(item.payload_json)
+        if payload.get("local_tainted") is True:
+            local_tainted = True
+        raw_urls = payload.get("result_urls")
+        if isinstance(raw_urls, list):
+            for raw_url in raw_urls:
+                if isinstance(raw_url, str):
+                    normalized_url, ssrf_error = check_url_ssrf_precheck(raw_url)
+                    if (
+                        ssrf_error is None
+                        and normalized_url is not None
+                        and normalized_url not in seen_urls
+                    ):
+                        seen_urls.add(normalized_url)
+                        result_urls.append(normalized_url)
         raw_tail = payload.get("output_tail")
         output_tail = raw_tail if isinstance(raw_tail, str) else ""
         task_id = item.task_id or _payload_str(payload, "task_id")
@@ -132,6 +152,8 @@ def _project_system_event_message(entry: SystemEventEntry) -> SystemEventMessage
         content=(TextContent(text=formatted),),
         trust=entry.effective_trust,
         sources=tuple(sources),
+        local_tainted=local_tainted,
+        result_urls=tuple(result_urls),
     )
 
 

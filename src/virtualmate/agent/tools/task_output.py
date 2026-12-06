@@ -114,7 +114,7 @@ def task_output_tool(port: BackgroundTaskPort) -> Tool:
         else:
             sections.append("（暂无输出）")
 
-        local_tainted = snapshot.content_trust == "workspace"
+        local_tainted = snapshot.local_tainted
         return ToolResult.from_text(
             "\n".join(sections),
             is_error=False,

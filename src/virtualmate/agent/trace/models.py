@@ -45,7 +45,7 @@ type SpanOperation = Literal[
     "persistence",
 ]
 type RunTrigger = Literal[
-    "send", "continue", "retry", "direct", "consolidate", "wakeup"
+    "send", "continue", "retry", "direct", "consolidate", "wakeup", "subagent"
 ]
 type StopReason = Literal[
     "completed",

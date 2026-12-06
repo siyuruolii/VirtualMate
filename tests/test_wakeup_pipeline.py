@@ -270,6 +270,14 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
             trust="external",
             sources=("webhook",),
         )
+        s_subagent_hybrid = SystemEventMessage(
+            message_id="s-sub-hybrid",
+            content=(TextContent(text="subagent summary"),),
+            trust="external",
+            sources=("subagent",),
+            local_tainted=True,
+            result_urls=("https://docs.python.org/3.13/#top", "http://127.0.0.1/bad"),
+        )
 
         self.assertEqual(
             analyze_history_security_since_last_user((u1, s_trusted)),
@@ -282,6 +290,10 @@ class WakeupPipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             analyze_history_security_since_last_user((u1, s_external)),
             (True, False, frozenset()),
+        )
+        self.assertEqual(
+            analyze_history_security_since_last_user((u1, s_subagent_hybrid)),
+            (True, True, frozenset({"https://docs.python.org/3.13/"})),
         )
         # Subsequent UserMessage resets tail scan and supplies only its own URLs.
         u2 = UserMessage(

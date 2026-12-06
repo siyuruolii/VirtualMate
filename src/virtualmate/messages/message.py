@@ -199,6 +199,8 @@ class SystemEventMessage(BaseModel):
     content: Annotated[tuple[TextContent, ...], Field(min_length=1)]
     trust: Literal["trusted", "workspace", "external"] = "trusted"
     sources: tuple[str, ...] = ()
+    local_tainted: bool = False
+    result_urls: tuple[str, ...] = ()
 
     @field_validator("message_id")
     @classmethod

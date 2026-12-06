@@ -1053,6 +1053,7 @@ class TracesStoreTest(unittest.TestCase):
                     ).fetchone()[0]
                 )
                 self.assertIn("'wakeup'", runs_sql)
+                self.assertIn("'subagent'", runs_sql)
                 self.assertEqual(
                     conn.execute("PRAGMA foreign_key_check").fetchall(), []
                 )
@@ -1076,6 +1077,99 @@ class TracesStoreTest(unittest.TestCase):
                 )
                 store.record(wakeup_trace)
                 self.assertEqual(store.get_run("9" * 32), wakeup_trace)
+
+                # Also verify v1 DB that already had 'wakeup' (but not 'subagent') migrates idempotently
+                subagent_db = Path(directory) / "traces_legacy_wakeup.sqlite3"
+                wakeup_legacy = sqlite3.connect(subagent_db)
+                try:
+                    wakeup_legacy.executescript(
+                        """
+                        CREATE TABLE runs (
+                            run_id TEXT PRIMARY KEY,
+                            trace_id TEXT NOT NULL,
+                            schema_version INTEGER NOT NULL DEFAULT 1,
+                            role_id TEXT,
+                            conversation_id TEXT,
+                            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate', 'wakeup')),
+                            status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                            stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
+                            started_at TEXT NOT NULL,
+                            ended_at TEXT NOT NULL,
+                            elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                            model TEXT,
+                            input_tokens INTEGER,
+                            output_tokens INTEGER,
+                            cached_tokens INTEGER,
+                            round_count INTEGER NOT NULL DEFAULT 0,
+                            tool_call_count INTEGER NOT NULL DEFAULT 0,
+                            tool_error_count INTEGER NOT NULL DEFAULT 0,
+                            message_ids_json TEXT NOT NULL DEFAULT '[]',
+                            memory_ids_json TEXT NOT NULL DEFAULT '[]',
+                            context_budget_json TEXT,
+                            content_captured INTEGER NOT NULL DEFAULT 0,
+                            attributes_json TEXT NOT NULL DEFAULT '{}'
+                        );
+                        CREATE TABLE spans (
+                            span_id TEXT PRIMARY KEY,
+                            run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                            parent_span_id TEXT,
+                            sequence INTEGER NOT NULL CHECK (sequence >= 0),
+                            operation TEXT NOT NULL,
+                            name TEXT NOT NULL,
+                            status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+                            error_type TEXT,
+                            round_number INTEGER,
+                            started_at TEXT NOT NULL,
+                            ended_at TEXT NOT NULL,
+                            elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+                            ttft_ms REAL,
+                            model TEXT,
+                            finish_reason TEXT,
+                            tool_name TEXT,
+                            tool_call_id TEXT,
+                            tool_is_error INTEGER,
+                            input_tokens INTEGER,
+                            output_tokens INTEGER,
+                            cached_tokens INTEGER,
+                            context_budget_json TEXT,
+                            attributes_json TEXT NOT NULL DEFAULT '{}',
+                            payload_json TEXT,
+                            UNIQUE (run_id, sequence)
+                        );
+                        PRAGMA user_version = 1;
+                        """
+                    )
+                finally:
+                    wakeup_legacy.close()
+                sub_conn = connect_traces(subagent_db)
+                try:
+                    sub_sql = str(
+                        sub_conn.execute(
+                            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
+                        ).fetchone()[0]
+                    )
+                    self.assertIn("'subagent'", sub_sql)
+                    sub_store = TraceStore(sub_conn)
+                    sub_trace = _make_trace(
+                        "a" * 32,
+                        role_id="role-sub",
+                        conversation_id="conv-1",
+                        trigger="subagent",
+                        started_at="2026-12-06T10:00:00.000000Z",
+                        ended_at="2026-12-06T10:00:01.000000Z",
+                    ).model_copy(
+                        update={
+                            "content_captured": False,
+                            "attributes": {
+                                "task_id": "task_bg_1",
+                                "profile": "general",
+                            },
+                        }
+                    )
+                    sub_store.record(sub_trace)
+                    self.assertEqual(sub_store.get_run("a" * 32), sub_trace)
+                finally:
+                    close_traces(sub_conn)
             finally:
                 close_traces(conn)
 

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .tool import ContentTrust
+
+if TYPE_CHECKING:
+    from .trace import RunTrace
 
 
 @dataclass(frozen=True)
@@ -20,6 +25,41 @@ class BackgroundBashLaunchRequest:
 
 
 @dataclass(frozen=True)
+class BackgroundSubagentOutcome:
+    """后台异步子代理执行完成后的脱敏结果、安全污点、统计指标与独立运行轨迹投影。"""
+
+    text: str
+    is_error: bool
+    effective_content_trust: ContentTrust = "trusted"
+    local_tainted: bool = False
+    taint_sources: tuple[str, ...] = ()
+    result_urls: tuple[str, ...] = ()
+    rounds: int = 0
+    tool_calls: int = 0
+    tool_errors: int = 0
+    truncated: bool = False
+    partial: bool = False
+    timed_out: bool = False
+    trace: RunTrace | None = None
+
+
+@dataclass(frozen=True)
+class BackgroundSubagentLaunchRequest:
+    """工具层向后台任务端口提交异步子代理启动请求的不可变参数与执行闭包投影。"""
+
+    summary: str
+    profile: str
+    timeout_seconds: float
+    origin_run_id: str | None
+    origin_tool_call_id: str | None
+    metadata_json: str
+    execute: Callable[
+        [asyncio.Event, Callable[[str, ContentTrust, bool], None]],
+        Awaitable[BackgroundSubagentOutcome],
+    ]
+
+
+@dataclass(frozen=True)
 class BackgroundTaskSnapshot:
     """后台任务端口返回给工具层的只读任务状态与有界脱敏输出快照。"""
 
@@ -28,6 +68,7 @@ class BackgroundTaskSnapshot:
     status: str
     summary: str
     content_trust: ContentTrust = "workspace"
+    local_tainted: bool = False
     output_tail: str = ""
     output_truncated: bool = False
     exit_code: int | None = None
@@ -75,4 +116,14 @@ class BackgroundTaskPort(Protocol):
 
     async def stop_task(self, task_id: str) -> BackgroundTaskStopResult:
         """幂等停止当前角色指定的后台任务进程树并回收句柄。"""
+        ...
+
+    def check_subagent_launch_available(self) -> str | None:
+        """在人工审批前检查当前角色是否允许启动新的后台异步子代理，不可用时返回中文原因。"""
+        ...
+
+    async def launch_subagent(
+        self, request: BackgroundSubagentLaunchRequest
+    ) -> BackgroundTaskSnapshot:
+        """启动受托管的后台异步子代理并返回初始任务快照。"""
         ...

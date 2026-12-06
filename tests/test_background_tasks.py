@@ -223,6 +223,13 @@ class BashModesApprovalAndSchemaTest(unittest.TestCase):
                 del task_id
                 raise NotImplementedError
 
+            def check_subagent_launch_available(self) -> str | None:
+                return None
+
+            async def launch_subagent(self, request: object) -> object:
+                del request
+                raise NotImplementedError
+
         port: BackgroundTaskPort = _DummyPort()  # type: ignore[assignment]
         t_out = task_output_tool(port)
         t_stop = task_stop_tool(port)
@@ -702,5 +709,362 @@ class BackgroundTaskCoordinatorLifecycleTest(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(task_rec.resumable_task_ids, ("resumable-1",))
                     self.assertEqual(resumed, [("resumable-1",)])
+                finally:
+                    await coord.close()
+
+
+class BackgroundSubagentCoordinatorTest(unittest.IsolatedAsyncioTestCase):
+    """验证 BackgroundTaskCoordinator 托管后台子代理、共享配额、停止级联、污点传递与独立轨迹。"""
+
+    async def test_background_subagent_live_progress_completion_shared_cap_and_task_output(
+        self,
+    ) -> None:
+        from collections.abc import AsyncGenerator
+
+        from virtualmate.adapters.provider import ModelInput
+        from virtualmate.adapters.provider_stream import StreamingProvider
+        from virtualmate.agent import (
+            BackgroundBashLaunchRequest,
+            BackgroundSubagentLaunchRequest,
+            BackgroundSubagentOutcome,
+            BackgroundTaskSnapshot,
+            RunTrace,
+            ToolError,
+            run_background_subagent,
+        )
+        from virtualmate.messages import ToolCallContent
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = base / "ws"
+            ws.mkdir()
+            db_path = base / "virtualmate-v9.sqlite3"
+            with closing(connect(db_path)) as conn:
+                roles = Roles(conn)
+                role = roles.create("后台研究员", "细致")
+                wakeups: list[str] = []
+                traces: list[RunTrace] = []
+                coord = BackgroundTaskCoordinator(
+                    conn,
+                    on_wakeup_ready=lambda rid: wakeups.append(rid),
+                    on_trace=traces.append,
+                    tail_flush_interval_seconds=0.05,
+                )
+                port = coord.for_role(role.id, origin_run_id="run-parent-1")
+                try:
+                    # 1) task_output_tool uses snapshot.local_tainted directly (external without local taint vs with)
+                    class _SnapshotPort:
+                        def check_bash_launch_available(self) -> str | None:
+                            return None
+
+                        async def launch_bash(self, _req: object) -> object:
+                            raise NotImplementedError
+
+                        def check_subagent_launch_available(self) -> str | None:
+                            return None
+
+                        async def launch_subagent(self, _req: object) -> object:
+                            raise NotImplementedError
+
+                        def list_tasks(
+                            self, *, limit: int = 20
+                        ) -> tuple[BackgroundTaskSnapshot, ...]:
+                            del limit
+                            return ()
+
+                        def get_task_output(
+                            self, task_id: str, *, max_chars: int = 12_000
+                        ) -> BackgroundTaskSnapshot | None:
+                            del max_chars
+                            if task_id == "web-only":
+                                return BackgroundTaskSnapshot(
+                                    task_id="web-only",
+                                    kind="subagent",
+                                    status="succeeded",
+                                    summary="纯联网调研",
+                                    content_trust="external",
+                                    local_tainted=False,
+                                    output_tail="web summary",
+                                )
+                            return BackgroundTaskSnapshot(
+                                task_id="hybrid",
+                                kind="subagent",
+                                status="succeeded",
+                                summary="混合任务",
+                                content_trust="external",
+                                local_tainted=True,
+                                output_tail="hybrid summary",
+                            )
+
+                        async def stop_task(self, _task_id: str) -> object:
+                            raise NotImplementedError
+
+                    out_tool = task_output_tool(_SnapshotPort())  # type: ignore[arg-type]
+                    web_res = await out_tool.execute(
+                        {"task_id": "web-only"}, lambda _c: None, None
+                    )
+                    self.assertEqual(web_res.metadata.get("content_trust"), "external")
+                    self.assertIs(web_res.metadata.get("local_tainted"), False)
+                    hyb_res = await out_tool.execute(
+                        {"task_id": "hybrid"}, lambda _c: None, None
+                    )
+                    self.assertEqual(hyb_res.metadata.get("content_trust"), "external")
+                    self.assertIs(hyb_res.metadata.get("local_tainted"), True)
+
+                    # 2) assemble_turn_tools exposes task_output/task_stop when spawn permitted even if host_command=False
+                    assembled_spawn = assemble_turn_tools(
+                        global_settings=GlobalCapabilitySettings(
+                            workspace_read_enabled=True,
+                            host_command_enabled=False,
+                        ),
+                        project_root=None,
+                        role_id=role.id,
+                        role_workspace_dir=str(ws),
+                        memory_store=_StubMemoryStore(),  # type: ignore[arg-type]
+                        history_reader=_StubHistoryReader(),
+                        history=(),
+                        subagent_model=StreamingProvider(),
+                        background_port=port,
+                    )
+                    names = [t.definition.name for t in assembled_spawn.tools]
+                    self.assertIn("task_output", names)
+                    self.assertIn("task_stop", names)
+                    self.assertIn("spawn", names)
+
+                    # 3) Launch a live background subagent reporting progress -> task_output sees live trust & tail;
+                    #    completion merges metadata_json, enqueues inbox (source="subagent"), and emits RunTrace
+                    gate_finish = asyncio.Event()
+
+                    async def _live_exec(
+                        stop_ev: asyncio.Event,
+                        report: object,
+                    ) -> BackgroundSubagentOutcome:
+                        del stop_ev
+                        assert callable(report)
+                        report("正在查阅资料（第 1/24 轮）", "trusted", False)
+                        await asyncio.sleep(0.08)
+                        report("读取文件内容完成", "workspace", True)
+                        await gate_finish.wait()
+                        from virtualmate.agent.trace import (
+                            TraceCaptureConfig,
+                            TraceObserver,
+                        )
+
+                        obs = TraceObserver(
+                            "b" * 32,
+                            role_id=role.id,
+                            trigger="subagent",
+                            capture=TraceCaptureConfig(capture_content=False),
+                            attributes={"profile": "general"},
+                        )
+                        tr = obs.finalize("ok", stop_reason="completed")
+                        return BackgroundSubagentOutcome(
+                            text="已整理工作区与网页结果（secret=sk-bg-secret-123456）。",
+                            is_error=False,
+                            effective_content_trust="external",
+                            local_tainted=True,
+                            taint_sources=("spawn:read_file", "spawn:web_search"),
+                            result_urls=("https://docs.python.org/3.13/",),
+                            rounds=2,
+                            tool_calls=2,
+                            tool_errors=0,
+                            truncated=False,
+                            partial=False,
+                            timed_out=False,
+                            trace=tr,
+                        )
+
+                    snap_sub = await port.launch_subagent(
+                        BackgroundSubagentLaunchRequest(
+                            summary="后台子代理（general）：测试任务",
+                            profile="general",
+                            timeout_seconds=60.0,
+                            origin_run_id="run-parent-1",
+                            origin_tool_call_id="tc-parent-1",
+                            metadata_json='{"profile":"general"}',
+                            execute=_live_exec,
+                        )
+                    )
+                    await asyncio.sleep(0.15)
+                    mid_snap = port.get_task_output(snap_sub.task_id)
+                    assert mid_snap is not None
+                    self.assertEqual(mid_snap.status, "running")
+                    self.assertEqual(mid_snap.content_trust, "workspace")
+                    self.assertTrue(mid_snap.local_tainted)
+                    self.assertIn("读取文件内容完成", mid_snap.output_tail)
+
+                    # Shared 3-task concurrency cap: 1 running subagent + 2 running bash = 3 -> 4th rejected
+                    await port.launch_bash(
+                        BackgroundBashLaunchRequest(
+                            command=_sleep_command(20),
+                            cwd=str(ws),
+                            timeout_seconds=30.0,
+                        )
+                    )
+                    await port.launch_bash(
+                        BackgroundBashLaunchRequest(
+                            command=_sleep_command(20),
+                            cwd=str(ws),
+                            timeout_seconds=30.0,
+                        )
+                    )
+                    self.assertIsNotNone(port.check_subagent_launch_available())
+                    self.assertIsNotNone(port.check_bash_launch_available())
+                    with self.assertRaises(ToolError):
+                        await port.launch_subagent(
+                            BackgroundSubagentLaunchRequest(
+                                summary="第4个超限",
+                                profile="research",
+                                timeout_seconds=10.0,
+                                origin_run_id=None,
+                                origin_tool_call_id=None,
+                                metadata_json="{}",
+                                execute=_live_exec,
+                            )
+                        )
+
+                    gate_finish.set()
+                    for _ in range(100):
+                        row = TaskRegistry(conn).get(snap_sub.task_id)
+                        if row is not None and row.status == "succeeded":
+                            break
+                        await asyncio.sleep(0.05)
+
+                    done_row = TaskRegistry(conn).get(snap_sub.task_id)
+                    assert done_row is not None
+                    self.assertEqual(done_row.status, "succeeded")
+                    self.assertNotIn("sk-bg-secret-123456", done_row.output_tail)
+                    self.assertIn("<REDACTED>", done_row.output_tail)
+                    done_snap = port.get_task_output(snap_sub.task_id)
+                    assert done_snap is not None
+                    self.assertEqual(done_snap.content_trust, "external")
+                    self.assertTrue(done_snap.local_tainted)
+
+                    pending = EventInbox(conn).list_pending(role.id)
+                    self.assertEqual(len(pending), 1)
+                    self.assertEqual(pending[0].source, "subagent")
+                    self.assertEqual(pending[0].kind, "task_terminal")
+                    self.assertEqual(pending[0].trust, "external")
+                    self.assertFalse(pending[0].deliver_on_restart)
+                    self.assertEqual(wakeups, [role.id])
+
+                    self.assertEqual(len(traces), 1)
+                    self.assertEqual(traces[0].trigger, "subagent")
+                    self.assertFalse(traces[0].content_captured)
+                    self.assertEqual(
+                        traces[0].attributes.get("task_id"), snap_sub.task_id
+                    )
+
+                    # 4) Active subagent running in-flight sync bash gets killed cleanly on stop_task (no wakeup)
+                    from virtualmate.adapters._provider_events import (
+                        ProviderEvent,
+                        ProviderResponseEndEvent,
+                        ProviderResponseStartEvent,
+                        ProviderToolCallEvent,
+                    )
+                    from virtualmate.agent import RunPermissionPolicy, bash_tool
+                    from virtualmate.agent.provider_events import AssistantSnapshot
+
+                    class _BashSpawnModel(StreamingProvider):
+                        def __init__(self) -> None:
+                            self.round = 0
+
+                        async def _stream_provider_events(
+                            self, request: ModelInput
+                        ) -> AsyncGenerator[ProviderEvent]:
+                            del request
+                            idx = self.round
+                            self.round += 1
+                            yield ProviderResponseStartEvent(model="m")
+                            if idx == 0:
+                                yield ProviderToolCallEvent(
+                                    tool_call=ToolCallContent(
+                                        tool_call_id="bg-bash-call",
+                                        name="bash",
+                                        arguments={
+                                            "cwd": ".",
+                                            "command": _sleep_command(30),
+                                            "timeout": 30,
+                                        },
+                                    )
+                                )
+                                yield ProviderResponseEndEvent(
+                                    finish_reason="tool_calls",
+                                    message=AssistantSnapshot(),
+                                )
+                            else:
+                                yield ProviderResponseEndEvent(
+                                    finish_reason="stop",
+                                    message=AssistantSnapshot(),
+                                )
+
+                    # Stop the 2 bash tasks first to free capacity
+                    for t in TaskRegistry(conn).list_for_role(
+                        role.id, active_only=True
+                    ):
+                        await port.stop_task(t.id)
+                    EventInbox(conn).claim_pending_in_tx(
+                        role.id, consumed_run_id="drain", consumed_entry_id="drain"
+                    )
+
+                    sub_policy = RunPermissionPolicy(
+                        enabled_domains=frozenset(
+                            {
+                                "core",
+                                "workspace_read",
+                                "workspace_write",
+                                "host_command",
+                            }
+                        ),
+                        workspace_root=ws,
+                    )
+                    sub_bash_tool = (bash_tool(ws),)
+
+                    async def _exec_with_bash(
+                        stop_ev: asyncio.Event,
+                        report: object,
+                    ) -> BackgroundSubagentOutcome:
+                        return await run_background_subagent(
+                            task="运行长命令",
+                            profile="scripting",
+                            model=_BashSpawnModel(),
+                            parent_tools=sub_bash_tool,
+                            parent_policy=sub_policy,
+                            stop=stop_ev,
+                            on_live_progress=report,  # type: ignore[arg-type]
+                            role_id=role.id,
+                        )
+
+                    snap_kill = await port.launch_subagent(
+                        BackgroundSubagentLaunchRequest(
+                            summary="含阻塞 bash 的子代理",
+                            profile="scripting",
+                            timeout_seconds=60.0,
+                            origin_run_id=None,
+                            origin_tool_call_id=None,
+                            metadata_json='{"profile":"scripting"}',
+                            execute=_exec_with_bash,
+                        )
+                    )
+                    await asyncio.sleep(0.3)
+                    stop_res = await port.stop_task(snap_kill.task_id)
+                    self.assertTrue(stop_res.stopped)
+                    self.assertEqual(stop_res.status, "cancelled")
+                    self.assertFalse(EventInbox(conn).has_pending(role.id))
+
+                    # 5) Startup reconciliation marks leftover running subagent as interrupted
+                    TaskRegistry(conn).create(
+                        role.id,
+                        "subagent",
+                        "崩溃遗留后台子代理",
+                        task_id="sub-crash-1",
+                        recovery_policy="ephemeral",
+                        status="running",
+                    )
+                    rec, _ = coord.reconcile_startup()
+                    self.assertIn("sub-crash-1", rec.interrupted_task_ids)
+                    crashed = TaskRegistry(conn).get("sub-crash-1")
+                    assert crashed is not None
+                    self.assertEqual(crashed.status, "interrupted")
                 finally:
                     await coord.close()
