@@ -65,6 +65,7 @@ from .instructions import MemoryUpdateAction as MemoryUpdateAction
 from .instructions import MemoryUpdateItem as MemoryUpdateItem
 from .instructions import PersonaUpdateField as PersonaUpdateField
 from .instructions import RoleProfile as RoleProfile
+from .instructions import SystemEventNoticeItem as SystemEventNoticeItem
 from .instructions import build_instructions as build_instructions
 from .instructions import (
     format_language_hint_section as format_language_hint_section,
@@ -74,6 +75,9 @@ from .instructions import (
 )
 from .instructions import (
     format_persona_update_section as format_persona_update_section,
+)
+from .instructions import (
+    format_system_events_section as format_system_events_section,
 )
 from .memory import (
     MEMORY_CATEGORY_ORDER as MEMORY_CATEGORY_ORDER,

@@ -16,8 +16,8 @@ from virtualmate.adapters.provider import (
 )
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     ImageAttachment,
-    Message,
     TextContent,
     ToolCallContent,
     ToolResultMessage,
@@ -95,9 +95,9 @@ class _PreparedContextInputs:
     resolved_active_total: int
 
 
-def model_history(messages: Sequence[Message]) -> tuple[Message, ...]:
+def model_history(messages: Sequence[ContextMessage]) -> tuple[ContextMessage, ...]:
     """标注中断回复，并在模型输入副本中补齐早期历史的悬空工具调用。"""
-    history: list[Message] = []
+    history: list[ContextMessage] = []
     pending: dict[str, ToolCallContent] = {}
     for message in messages:
         if isinstance(message, ToolResultMessage):
@@ -132,7 +132,7 @@ def model_history(messages: Sequence[Message]) -> tuple[Message, ...]:
     return tuple(history)
 
 
-def _latest_user_text(messages: Sequence[Message]) -> str | None:
+def _latest_user_text(messages: Sequence[ContextMessage]) -> str | None:
     """提取历史末尾最近一条用户消息的纯文本，无用户消息时返回 None。"""
     for message in reversed(messages):
         if isinstance(message, UserMessage):
@@ -236,7 +236,7 @@ def _assemble_context_inputs(
 
 def _build_budget_from_stats(
     inputs: _PreparedContextInputs,
-    updated_messages: Sequence[Message],
+    updated_messages: Sequence[ContextMessage],
     *,
     base_token_units: int,
     total_dropped_message_count: int,
@@ -354,7 +354,7 @@ def _translate_compaction_fact(
 
 async def run_turn(
     role: RoleProfile,
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     model: Model,
     memories: Sequence[Memory] = (),
@@ -583,7 +583,7 @@ async def run_turn(
 
 async def run_observed_turn(
     role: RoleProfile,
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     model: Model,
     memories: Sequence[Memory] = (),

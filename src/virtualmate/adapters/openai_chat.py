@@ -27,9 +27,10 @@ from openai.types.completion_usage import CompletionUsage
 from virtualmate.adapters.provider import ModelInput
 from virtualmate.agent.provider_events import AssistantSnapshot, ProviderErrorKind
 from virtualmate.messages import (
-    AssistantMessage,
+    ContextMessage,
     ImageAttachment,
     ImageContent,
+    SystemEventMessage,
     ToolCallContent,
     ToolResultMessage,
     Usage,
@@ -346,20 +347,32 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
         ),
         None,
     )
-    first_is_user = bool(request.messages) and isinstance(
-        request.messages[0], UserMessage
+    last_system_event_idx = next(
+        (
+            index
+            for index in range(len(request.messages) - 1, -1, -1)
+            if isinstance(request.messages[index], SystemEventMessage)
+        ),
+        None,
     )
-    summary_on_first_user = summary is not None and first_is_user
+    first_is_stimulus = bool(request.messages) and isinstance(
+        request.messages[0], (UserMessage, SystemEventMessage)
+    )
+    summary_on_first_stimulus = summary is not None and first_is_stimulus
+    recalled_target_idx = (
+        last_user_idx if last_user_idx is not None else last_system_event_idx
+    )
 
     leading_parts: list[str] = []
-    if summary is not None and not summary_on_first_user:
+    if summary is not None and not summary_on_first_stimulus:
         leading_parts.append(summary)
-    if recalled is not None and last_user_idx is None:
+    if recalled is not None and recalled_target_idx is None:
         leading_parts.append(recalled)
     if leading_parts:
         messages.append({"role": "user", "content": "\n\n".join(leading_parts)})
 
     pending_group_images: list[ImageAttachment] = []
+    pending_system_event_texts: list[str] = []
 
     def flush_pending_images() -> None:
         """在连续工具结果批次结束时追加合成多模态 user 消息。"""
@@ -367,22 +380,49 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
             messages.append(_build_synthetic_image_user_message(pending_group_images))
             pending_group_images.clear()
 
+    def flush_pending_system_events() -> None:
+        """将连续缓冲的 SystemEventMessage 合并为单条 role='user' 协议消息。"""
+        if pending_system_event_texts:
+            messages.append(
+                {"role": "user", "content": "\n\n".join(pending_system_event_texts)}
+            )
+            pending_system_event_texts.clear()
+
     for index, message in enumerate(request.messages):
         if isinstance(message, ToolResultMessage):
+            flush_pending_system_events()
             messages.append(to_provider_message(message))
             attached = images_by_call_id.get(message.tool_call_id)
             if attached:
                 pending_group_images.extend(attached)
             continue
         flush_pending_images()
+        if isinstance(message, SystemEventMessage):
+            event_parts: list[str] = []
+            if index == 0 and summary_on_first_stimulus and summary is not None:
+                event_parts.append(summary)
+            target_notices = notices_by_target.get(message.message_id)
+            if target_notices:
+                event_parts.extend(target_notices)
+            if index == recalled_target_idx and recalled is not None:
+                event_parts.append(recalled)
+            event_body = message_text(message)
+            if event_body:
+                event_parts.append(event_body)
+            if event_parts:
+                pending_system_event_texts.append("\n\n".join(event_parts))
+            continue
         if isinstance(message, UserMessage):
             prefixes: list[str] = []
-            if index == 0 and summary_on_first_user and summary is not None:
+            if pending_system_event_texts:
+                prefixes.extend(pending_system_event_texts)
+                pending_system_event_texts.clear()
+            if index == 0 and summary_on_first_stimulus and summary is not None:
                 prefixes.append(summary)
             target_notices = notices_by_target.get(message.message_id)
             if target_notices:
                 prefixes.extend(target_notices)
-            if index == last_user_idx and recalled is not None:
+            if index == recalled_target_idx and recalled is not None:
                 prefixes.append(recalled)
             attached_user_images = user_images_by_id.get(message.message_id)
             if attached_user_images:
@@ -417,15 +457,19 @@ def _build_provider_messages(request: ModelInput) -> list[ChatCompletionMessageP
                 )
                 messages.append({"role": "user", "content": combined})
                 continue
+        flush_pending_system_events()
         messages.append(to_provider_message(message))
     flush_pending_images()
+    flush_pending_system_events()
     return messages
 
 
 def to_provider_message(
-    message: UserMessage | AssistantMessage | ToolResultMessage,
+    message: ContextMessage,
 ) -> ChatCompletionMessageParam:
-    """转换一条会话消息，保留工具调用与工具结果之间的关联标识，并将用户图片引用转为占位文本。"""
+    """转换一条上下文消息，保留工具调用关联、将系统事件或用户消息投影为 user 角色。"""
+    if isinstance(message, SystemEventMessage):
+        return {"role": "user", "content": message_text(message)}
     if isinstance(message, UserMessage):
         return {"role": "user", "content": _format_user_message_text(message)}
     text = message_text(message)

@@ -35,6 +35,9 @@ from .entry import (
     MessageEntry,
     PersonaChangedField,
     PersonaUpdatedEntry,
+    SystemEventEntry,
+    SystemEventItem,
+    SystemEventTrust,
     ToolResultPrunedEntry,
 )
 
@@ -57,6 +60,7 @@ _PERSONA_UPDATED_PAYLOAD_KEYS = frozenset({"changed_fields", "name", "relationsh
 _MEMORY_UPDATED_PAYLOAD_KEYS = frozenset(
     {"action", "memory_id", "category", "text", "pinned", "expires_at"}
 )
+_SYSTEM_EVENT_PAYLOAD_KEYS = frozenset({"events", "effective_trust"})
 _PERSONA_FIELD_ORDER: tuple[PersonaChangedField, ...] = (
     "name",
     "soul",
@@ -469,6 +473,40 @@ def _deserialize_memory_updated_entry(row: sqlite3.Row) -> MemoryUpdatedEntry:
     )
 
 
+def _parse_system_event_trust(value: object) -> SystemEventTrust:
+    """校验并返回合法的系统事件可信度枚举值。"""
+    if value == "trusted":
+        return "trusted"
+    if value == "workspace":
+        return "workspace"
+    if value == "external":
+        return "external"
+    raise ValueError(f"不支持的系统事件可信度：{value!r}。")
+
+
+def _deserialize_system_event_entry(row: sqlite3.Row) -> SystemEventEntry:
+    """校验系统事件记录载荷并反序列化为 SystemEventEntry 模型。"""
+    payload = json.loads(row["payload"])
+    if (
+        not isinstance(payload, dict)
+        or set(payload.keys()) != _SYSTEM_EVENT_PAYLOAD_KEYS
+    ):
+        raise ValueError("系统事件记录载荷格式无效。")
+    raw_events = payload["events"]
+    if not isinstance(raw_events, list) or not raw_events:
+        raise ValueError("系统事件记录缺少有效事件列表。")
+    events = tuple(SystemEventItem.model_validate(item) for item in raw_events)
+    effective_trust = _parse_system_event_trust(payload["effective_trust"])
+    return SystemEventEntry(
+        entry_id=row["entry_id"],
+        conversation_id=row["conversation_id"],
+        position=row["position"],
+        created_at=row["created_at"],
+        events=events,
+        effective_trust=effective_trust,
+    )
+
+
 def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
     """按记录种类将数据库行反序列化为对应的会话记录项模型。"""
     kind = row["kind"]
@@ -504,6 +542,8 @@ def _deserialize_entry(row: sqlite3.Row) -> ConversationEntry:
         return _deserialize_persona_updated_entry(row)
     if kind == "memory_updated":
         return _deserialize_memory_updated_entry(row)
+    if kind == "system_event":
+        return _deserialize_system_event_entry(row)
     raise ValueError(f"不支持的会话记录种类：{kind!r}。")
 
 
@@ -514,18 +554,22 @@ class Conversations:
         """使用调用方管理的 SQLite 连接访问对话和会话记录项。"""
         self.connection = connection
 
+    def for_role_in_tx(self, role_id: str) -> Conversation:
+        """在调用方事务内按角色复用或首次创建对话记录。"""
+        self.connection.execute(
+            """INSERT INTO conversations (id, role_id, created_at)
+               VALUES (?, ?, ?) ON CONFLICT(role_id) DO NOTHING""",
+            (uuid4().hex, role_id, datetime.now(UTC).isoformat()),
+        )
+        row = self.connection.execute(
+            "SELECT * FROM conversations WHERE role_id = ?", (role_id,)
+        ).fetchone()
+        return Conversation(**dict(row))
+
     def for_role(self, role_id: str) -> Conversation:
         """按角色复用或首次创建对话，使用数据库唯一约束维持角色与对话的对应关系。"""
         with self.connection:
-            self.connection.execute(
-                """INSERT INTO conversations (id, role_id, created_at)
-                   VALUES (?, ?, ?) ON CONFLICT(role_id) DO NOTHING""",
-                (uuid4().hex, role_id, datetime.now(UTC).isoformat()),
-            )
-            row = self.connection.execute(
-                "SELECT * FROM conversations WHERE role_id = ?", (role_id,)
-            ).fetchone()
-        return Conversation(**dict(row))
+            return self.for_role_in_tx(role_id)
 
     def entries_for_role(self, role_id: str) -> list[MessageEntry]:
         """按记录位置还原角色原始消息历史视图，尚未创建对话时返回空列表。"""
@@ -560,9 +604,94 @@ class Conversations:
             )
         ]
 
+    def append_in_tx(self, conversation_id: str, message: Message) -> MessageEntry:
+        """在调用方事务内写入单条消息记录项与 FTS5 索引文本并返回记录项。"""
+        entry_id = uuid4().hex
+        created_at = datetime.now(UTC).isoformat()
+        search_text = _message_search_text(message)
+        row = self.connection.execute(
+            """INSERT INTO conversation_entries
+               (entry_id, conversation_id, position, kind, created_at, message_id, payload, search_text)
+               SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'message', ?, ?, ?, ?
+               FROM conversation_entries WHERE conversation_id = ?
+               RETURNING position""",
+            (
+                entry_id,
+                conversation_id,
+                created_at,
+                message.message_id,
+                message.model_dump_json(),
+                search_text,
+                conversation_id,
+            ),
+        ).fetchone()
+        return MessageEntry(
+            entry_id=entry_id,
+            conversation_id=conversation_id,
+            position=row["position"],
+            created_at=created_at,
+            message=message,
+        )
+
     def append(self, conversation_id: str, message: Message) -> MessageEntry:
         """单独提交一条消息并返回它在对话中的记录项。"""
         return self.append_batch(conversation_id, (message,))[0]
+
+    def append_system_event_in_tx(
+        self,
+        conversation_id: str,
+        events: Sequence[SystemEventItem],
+        effective_trust: SystemEventTrust,
+        *,
+        created_at: str | None = None,
+        entry_id: str | None = None,
+    ) -> SystemEventEntry:
+        """在调用方事务内追加内部系统事件记录（message_id=NULL，search_text=''），对 UI 与 FTS5 不可见。"""
+        if isinstance(events, (str, bytes)) or not events:
+            raise ValueError("系统事件记录至少需要一条事件条目。")
+        validated_trust = _parse_system_event_trust(effective_trust)
+        validated_events = tuple(
+            item
+            if isinstance(item, SystemEventItem)
+            else SystemEventItem.model_validate(item)
+            for item in events
+        )
+        resolved_entry_id = entry_id if entry_id is not None else uuid4().hex
+        if not resolved_entry_id.strip():
+            raise ValueError("系统事件记录标识不能为空。")
+        resolved_created_at = (
+            created_at if created_at is not None else datetime.now(UTC).isoformat()
+        )
+        candidate = SystemEventEntry(
+            entry_id=resolved_entry_id,
+            conversation_id=conversation_id,
+            position=1,
+            created_at=resolved_created_at,
+            events=validated_events,
+            effective_trust=validated_trust,
+        )
+        payload = json.dumps(
+            {
+                "events": [item.model_dump() for item in candidate.events],
+                "effective_trust": candidate.effective_trust,
+            },
+            ensure_ascii=False,
+        )
+        row = self.connection.execute(
+            """INSERT INTO conversation_entries
+               (entry_id, conversation_id, position, kind, created_at, message_id, payload, search_text)
+               SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 'system_event', ?, NULL, ?, ''
+               FROM conversation_entries WHERE conversation_id = ?
+               RETURNING position""",
+            (
+                candidate.entry_id,
+                conversation_id,
+                candidate.created_at,
+                payload,
+                conversation_id,
+            ),
+        ).fetchone()
+        return candidate.model_copy(update={"position": row["position"]})
 
     def append_batch(
         self, conversation_id: str, messages: tuple[Message, ...]

@@ -7,9 +7,9 @@ import math
 from collections.abc import Sequence
 
 from virtualmate.messages import (
+    ContextMessage,
     ImageAttachment,
     ImageContent,
-    Message,
     TextContent,
     ToolCallContent,
     user_image_placeholder,
@@ -86,7 +86,7 @@ def estimate_ephemeral_images_tokens(
     )
 
 
-def estimate_message_chars(message: Message) -> int:
+def estimate_message_chars(message: ContextMessage) -> int:
     """确定性估算单条消息送入模型时的字符数，不依赖特定分词器。"""
     total = 0
     for block in message.content:
@@ -101,7 +101,7 @@ def estimate_message_chars(message: Message) -> int:
     return total
 
 
-def estimate_message_token_units(message: Message) -> int:
+def estimate_message_token_units(message: ContextMessage) -> int:
     """按与字符数一致的内容片段汇总单条消息的 token 单位数。"""
     total = 0
     for block in message.content:
@@ -117,7 +117,7 @@ def estimate_message_token_units(message: Message) -> int:
 
 
 def _estimate_messages_tokens(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     base_token_units: int,
 ) -> int:

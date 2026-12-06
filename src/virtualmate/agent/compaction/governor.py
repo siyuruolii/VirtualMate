@@ -9,8 +9,8 @@ from time import perf_counter
 
 from virtualmate.adapters.provider import InlineUserNotice, Model, ModelInput
 from virtualmate.messages import (
+    ContextMessage,
     ImageAttachment,
-    Message,
     ToolResultMessage,
     UserMessage,
 )
@@ -59,9 +59,9 @@ _OVERFLOW_COMPACTION_FAILED_ERROR = (
 
 
 def _retain_inline_notices(
-    request: ModelInput, kept: Sequence[Message]
+    request: ModelInput, kept: Sequence[ContextMessage]
 ) -> tuple[InlineUserNotice, ...]:
-    """仅当内联提醒锚定的 UserMessage 位于 kept[1:]（仍有变更前消息保留）时才继续保留。"""
+    """仅当内联提醒锚定的消息位于 kept[1:]（仍有变更前消息保留）时才继续保留。"""
     if not request.inline_notices:
         return ()
     retained_target_ids = {msg.message_id for msg in kept[1:]}
@@ -74,7 +74,7 @@ def _retain_inline_notices(
 
 def _retain_ephemeral_images(
     ephemeral_tool_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]],
-    kept: Sequence[Message],
+    kept: Sequence[ContextMessage],
     *,
     excluded_call_ids: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, tuple[ImageAttachment, ...]], ...]:
@@ -95,7 +95,7 @@ def _retain_ephemeral_images(
 
 def _retain_ephemeral_user_images(
     ephemeral_user_images: Sequence[tuple[str, tuple[ImageAttachment, ...]]],
-    kept: Sequence[Message],
+    kept: Sequence[ContextMessage],
 ) -> tuple[tuple[str, tuple[ImageAttachment, ...]], ...]:
     """仅保留 message_id 仍存在于 kept 中的用户消息瞬态图片。"""
     if not ephemeral_user_images:
@@ -164,7 +164,7 @@ class ContextGovernor:
         return self._effective_prompt_base_units() + self._summary_token_units
 
     def _refresh_after_context_shift(
-        self, request: ModelInput, kept: Sequence[Message]
+        self, request: ModelInput, kept: Sequence[ContextMessage]
     ) -> tuple[str, tuple[InlineUserNotice, ...]]:
         """在压缩切分或尾部截断后清理失效内联提醒、可选重建系统指令并按精确差值更新基线单位数。"""
         retained_notices = _retain_inline_notices(request, kept)
@@ -191,7 +191,7 @@ class ContextGovernor:
 
     def _estimate_request_tokens(
         self,
-        messages: Sequence[Message],
+        messages: Sequence[ContextMessage],
         *,
         summary_units: int,
         ephemeral_image_tokens: int = 0,
@@ -206,8 +206,8 @@ class ContextGovernor:
 
     def _capture_newly_pruned_chars(
         self,
-        before_messages: Sequence[Message],
-        after_messages: Sequence[Message],
+        before_messages: Sequence[ContextMessage],
+        after_messages: Sequence[ContextMessage],
         pruned_ids: Sequence[str],
     ) -> None:
         """缓存本轮新裁剪或回放裁剪消息节省的字符数，供后续收缩后精确重算。"""
@@ -224,7 +224,7 @@ class ContextGovernor:
                 if saved > 0:
                     self._pruned_saved_chars_by_id[orig.message_id] = saved
 
-    def _refresh_pruned_stats(self, messages: Sequence[Message]) -> None:
+    def _refresh_pruned_stats(self, messages: Sequence[ContextMessage]) -> None:
         """基于当前仍保留在上下文中的消息重新汇总有效已裁剪工具结果数与字符数。"""
         active_ids = [
             msg.message_id
@@ -260,7 +260,7 @@ class ContextGovernor:
             self._on_compaction_recorded(attempt)
 
     def _total_token_units(
-        self, messages: Sequence[Message], *, extra_token_units: int = 0
+        self, messages: Sequence[ContextMessage], *, extra_token_units: int = 0
     ) -> int:
         """计算包含指令、工具声明、当前摘要段、给定消息列表与额外视觉负载的总 token 单位数。"""
         return (
@@ -270,7 +270,7 @@ class ContextGovernor:
         )
 
     def _emit_budget_rebased(
-        self, messages: tuple[Message, ...], *, extra_token_units: int = 0
+        self, messages: tuple[ContextMessage, ...], *, extra_token_units: int = 0
     ) -> None:
         """在未发出完整 compaction 跨度的轮间裁剪后同步重算预算基准。"""
         if self._on_budget_updated is None:
@@ -291,11 +291,11 @@ class ContextGovernor:
 
     def _apply_pruned_result(
         self,
-        before_messages: Sequence[Message],
+        before_messages: Sequence[ContextMessage],
         pruned: ToolResultPruningResult,
         *,
         round_number: int,
-    ) -> tuple[Message, ...]:
+    ) -> tuple[ContextMessage, ...]:
         """应用增量工具结果裁剪并更新节省字符缓存、已裁剪集合及落盘回调。"""
         self._capture_newly_pruned_chars(
             before_messages, pruned.messages, pruned.newly_pruned_ids
@@ -360,7 +360,7 @@ class ContextGovernor:
     def prepare_initial_context(
         self,
         instructions: str,
-        normalized_messages: Sequence[Message],
+        normalized_messages: Sequence[ContextMessage],
         *,
         recalled_memories: str | None = None,
         inline_notices: Sequence[InlineUserNotice] = (),
@@ -437,7 +437,7 @@ class ContextGovernor:
         )
 
     def _should_trigger_active_compaction(
-        self, messages: Sequence[Message], effective_tokens: int
+        self, messages: Sequence[ContextMessage], effective_tokens: int
     ) -> bool:
         """判断是否达到 Layer 2 水位且存在满足最小前缀门槛的安全切分。"""
         if effective_tokens < self._compaction_policy.trigger_tokens:

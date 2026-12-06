@@ -15,5 +15,8 @@ from .entry import MemoryUpdatedEntry as MemoryUpdatedEntry
 from .entry import MessageEntry as MessageEntry
 from .entry import PersonaChangedField as PersonaChangedField
 from .entry import PersonaUpdatedEntry as PersonaUpdatedEntry
+from .entry import SystemEventEntry as SystemEventEntry
+from .entry import SystemEventItem as SystemEventItem
+from .entry import SystemEventTrust as SystemEventTrust
 from .entry import ToolResultPrunedEntry as ToolResultPrunedEntry
 from .repository import Conversations as Conversations

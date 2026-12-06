@@ -4,9 +4,11 @@ from .message import ATTACHMENT_FILENAME_RE as ATTACHMENT_FILENAME_RE
 from .message import MAX_USER_IMAGES as MAX_USER_IMAGES
 from .message import AssistantMessage as AssistantMessage
 from .message import Content as Content
+from .message import ContextMessage as ContextMessage
 from .message import ImageAttachment as ImageAttachment
 from .message import ImageContent as ImageContent
 from .message import Message as Message
+from .message import SystemEventMessage as SystemEventMessage
 from .message import TextContent as TextContent
 from .message import ToolCallContent as ToolCallContent
 from .message import ToolResult as ToolResult

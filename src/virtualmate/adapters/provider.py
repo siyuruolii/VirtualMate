@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from virtualmate.messages import ImageAttachment, Message
+from virtualmate.messages import ContextMessage, ImageAttachment
 
 if TYPE_CHECKING:
     from virtualmate.agent.provider_events import AssistantMessageEvent
@@ -35,7 +35,7 @@ class ModelInput:
     """向模型适配器提供系统指令、历史、可选压缩摘要、按需召回记忆、内联用户提醒、瞬态工具/用户图片、输出上限、重试上限覆盖与工具声明。"""
 
     instructions: str
-    messages: tuple[Message, ...]
+    messages: tuple[ContextMessage, ...]
     tools: tuple[ToolDefinition, ...] = ()
     compaction_summary: str | None = None
     recalled_memories: str | None = None

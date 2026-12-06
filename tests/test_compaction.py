@@ -42,10 +42,17 @@ from virtualmate.agent import (
     run_observed_turn,
     run_turn,
 )
+from virtualmate.agent.context import (
+    build_compaction_transcript,
+    select_compaction_split,
+)
+from virtualmate.agent.harness import model_history
 from virtualmate.agent.provider_events import AssistantSnapshot
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     Message,
+    SystemEventMessage,
     TextContent,
     ToolCallContent,
     ToolResult,
@@ -279,6 +286,113 @@ class CompactionPromptsAndGovernorTest(unittest.TestCase):
             result.context, round_number=1
         )
         self.assertFalse(should_compact)
+
+    def test_system_event_splitting_transcript_and_dangling_tool_closure(self) -> None:
+        """验证 SystemEventMessage 切分保护用户轮次计数、转写标签与悬空工具补全。"""
+        sys1 = SystemEventMessage(
+            message_id="sys-1",
+            content=(
+                TextContent(
+                    text='<system_event trust="workspace">done 1</system_event>'
+                ),
+            ),
+            trust="workspace",
+            sources=("bash",),
+        )
+        sys2 = SystemEventMessage(
+            message_id="sys-2",
+            content=(
+                TextContent(
+                    text='<system_event trust="external">done 2</system_event>'
+                ),
+            ),
+            trust="external",
+            sources=("webhook",),
+        )
+        bg_only_tail: tuple[ContextMessage, ...] = (
+            _user("u-1", "启动任务"),
+            _assistant("a-1", "已启动"),
+            sys1,
+            _assistant("a-2", "收到 1"),
+            sys2,
+            _assistant("a-3", "收到 2"),
+        )
+        # Only 1 UserMessage at index 0 -> min_keep_complete_turns=1 rejects keeping 0 UserMessages in kept.
+        strict_split = select_compaction_split(
+            bg_only_tail,
+            policy=CompactionPolicy(
+                trigger_tokens=1,
+                keep_recent_tokens=1,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=1,
+            ),
+            relax_tail=False,
+        )
+        self.assertIsNone(strict_split)
+
+        # Relaxing tail (or min_keep_complete_turns=0) allows cutting at SystemEventMessage.
+        relaxed_split = select_compaction_split(
+            bg_only_tail,
+            policy=CompactionPolicy(
+                trigger_tokens=1,
+                keep_recent_tokens=1,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=1,
+            ),
+            relax_tail=True,
+        )
+        self.assertIsNotNone(relaxed_split)
+        assert relaxed_split is not None
+        self.assertEqual(relaxed_split.first_kept_message_id, "sys-2")
+        self.assertEqual(relaxed_split.kept, (sys2, _assistant("a-3", "收到 2")))
+
+        # Two user turns + background tail satisfies min_keep_complete_turns=1 at second user turn.
+        two_users: tuple[ContextMessage, ...] = (
+            _user("u-1", "第一轮"),
+            _assistant("a-1", "第一轮答复"),
+            _user("u-2", "第二轮"),
+            _assistant("a-2", "第二轮答复"),
+            sys1,
+            _assistant("a-3", "事件答复"),
+        )
+        user_split = select_compaction_split(
+            two_users,
+            policy=CompactionPolicy(
+                trigger_tokens=1,
+                keep_recent_tokens=1,
+                min_keep_complete_turns=1,
+                min_prefix_tokens=1,
+            ),
+            relax_tail=False,
+        )
+        self.assertIsNotNone(user_split)
+        assert user_split is not None
+        self.assertEqual(user_split.first_kept_message_id, "u-2")
+
+        transcript = build_compaction_transcript(relaxed_split.prefix)
+        self.assertIn("[系统事件（trust=workspace）]", transcript)
+        self.assertIn("done 1", transcript)
+
+        # model_history injects synthetic interrupted tool result before SystemEventMessage.
+        dangling_call = ToolCallContent(
+            tool_call_id="tc-dangling", name="bash", arguments={}
+        )
+        raw_dangling: tuple[ContextMessage, ...] = (
+            _user("u-d", "run"),
+            AssistantMessage(
+                message_id="a-d",
+                content=(dangling_call,),
+                finish_reason="tool_calls",
+            ),
+            sys1,
+        )
+        fixed = model_history(raw_dangling)
+        self.assertEqual(len(fixed), 4)
+        self.assertIsInstance(fixed[2], ToolResultMessage)
+        assert isinstance(fixed[2], ToolResultMessage)
+        self.assertEqual(fixed[2].tool_call_id, "tc-dangling")
+        self.assertTrue(fixed[2].is_error)
+        self.assertEqual(fixed[3], sys1)
 
 
 class CompactionLoopIntegrationTest(unittest.IsolatedAsyncioTestCase):

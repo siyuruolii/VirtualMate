@@ -34,7 +34,12 @@ from virtualmate.agent import (
     workspace_read_tools,
     workspace_write_tools,
 )
-from virtualmate.messages import Message, ToolResultMessage, UserMessage
+from virtualmate.messages import (
+    ContextMessage,
+    SystemEventMessage,
+    ToolResultMessage,
+    UserMessage,
+)
 from virtualmate.roles import WorkspaceStore
 from virtualmate.settings import GlobalCapabilitySettings
 
@@ -139,15 +144,22 @@ def compute_effective_domains(
 
 
 def analyze_history_security_since_last_user(
-    history: Sequence[Message],
+    history: Sequence[ContextMessage],
 ) -> tuple[bool, bool, frozenset[str]]:
-    """分析最新用户消息之后的已落盘工具结果，返回 (tainted, local_tainted, search_result_urls)。"""
+    """分析最新用户消息之后的系统事件与已落盘工具结果，返回 (tainted, local_tainted, search_result_urls)。"""
     initial_tainted = False
     initial_local_tainted = False
     search_urls: set[str] = set()
     for message in reversed(history):
         if isinstance(message, UserMessage):
             break
+        if isinstance(message, SystemEventMessage):
+            if message.trust == "workspace":
+                initial_tainted = True
+                initial_local_tainted = True
+            elif message.trust == "external":
+                initial_tainted = True
+            continue
         if not isinstance(message, ToolResultMessage):
             continue
         trust = message.metadata.get("content_trust")
@@ -168,14 +180,14 @@ def analyze_history_security_since_last_user(
     return initial_tainted, initial_local_tainted, frozenset(search_urls)
 
 
-def has_untrusted_history_since_last_user(history: Sequence[Message]) -> bool:
-    """检查最新用户消息之后是否已有带不可信输出的已落盘工具结果，用于续跑继承污点。"""
+def has_untrusted_history_since_last_user(history: Sequence[ContextMessage]) -> bool:
+    """检查最新用户消息之后是否已有不可信系统事件或工具结果，用于续跑继承污点。"""
     tainted, _, _ = analyze_history_security_since_last_user(history)
     return tainted
 
 
 def extract_latest_user_urls(
-    history: Sequence[Message],
+    history: Sequence[ContextMessage],
     *,
     latest_user_text: str | None = None,
 ) -> frozenset[str]:
@@ -194,7 +206,7 @@ def assemble_turn_tools(
     project_root: Path | None,
     memory_store: MemoryStore,
     history_reader: HistoryReader,
-    history: Sequence[Message],
+    history: Sequence[ContextMessage],
     role_id: str | None = None,
     role_workspace_dir: str | None = None,
     workspaces: WorkspaceStore | None = None,

@@ -32,7 +32,7 @@ def _build_runs_table_ddl(table_name: str, *, if_not_exists: bool = False) -> st
             schema_version INTEGER NOT NULL DEFAULT 1,
             role_id TEXT,
             conversation_id TEXT,
-            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate')),
+            trigger TEXT NOT NULL CHECK (trigger IN ('send', 'continue', 'retry', 'direct', 'consolidate', 'wakeup')),
             status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
             stop_reason TEXT NOT NULL CHECK (length(trim(stop_reason)) > 0),
             started_at TEXT NOT NULL,
@@ -69,8 +69,8 @@ def _ensure_cached_tokens_columns(connection: sqlite3.Connection) -> None:
             )
 
 
-def _ensure_runs_trigger_supports_consolidate(connection: sqlite3.Connection) -> None:
-    """检查 runs.trigger CHECK 约束并在旧版 v1 轨迹库上幂等重建 runs 表以支持 'consolidate'。
+def _ensure_runs_trigger_schema(connection: sqlite3.Connection) -> None:
+    """检查 runs.trigger CHECK 约束并在旧版轨迹库上幂等重建 runs 表以支持全部触发来源。
 
     在禁用外键期间于显式事务内完成建新表、全量迁移、删旧表与重建索引，随后恢复
     PRAGMA foreign_keys = ON 并执行 PRAGMA foreign_key_check 校验级联引用完整性。
@@ -78,7 +78,8 @@ def _ensure_runs_trigger_supports_consolidate(connection: sqlite3.Connection) ->
     row = connection.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
     ).fetchone()
-    if row is None or "'consolidate'" in str(row[0] or ""):
+    ddl_sql = str(row[0] or "") if row is not None else ""
+    if row is None or ("'consolidate'" in ddl_sql and "'wakeup'" in ddl_sql):
         return
 
     if connection.in_transaction:
@@ -169,7 +170,7 @@ def connect_traces(path: Path) -> sqlite3.Connection:
         PRAGMA user_version = {TRACE_SCHEMA_VERSION};
     """)
     _ensure_cached_tokens_columns(connection)
-    _ensure_runs_trigger_supports_consolidate(connection)
+    _ensure_runs_trigger_schema(connection)
     return connection
 
 

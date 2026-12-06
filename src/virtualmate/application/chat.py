@@ -1,9 +1,11 @@
 """协调持续角色聊天，负责活动运行、消息持久化、恢复状态与桌面通知。"""
 
 import asyncio
+import json
 import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +13,7 @@ from time import monotonic, perf_counter
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from virtualmate.agent import (
     AgentEvent,
@@ -56,16 +58,22 @@ from virtualmate.conversations import (
     ConversationEntry,
     Conversations,
     MessageEntry,
+    SystemEventEntry,
+    SystemEventItem,
+    SystemEventTrust,
 )
+from virtualmate.inbox import EventInbox, InboxEvent
 from virtualmate.messages import (
     MAX_USER_IMAGES,
+    ContextMessage,
     ImageContent,
+    SystemEventMessage,
     TextContent,
     UserContent,
     UserMessage,
 )
 from virtualmate.role_memory import RoleMemories
-from virtualmate.roles import Roles, WorkspaceStore
+from virtualmate.roles import Role, Roles, WorkspaceStore
 from virtualmate.settings import AppSettings
 
 from ._approval import _RunApprovalCoordinator
@@ -77,11 +85,13 @@ from ._memory_adapters import (
     _to_agent_memory,
 )
 from ._observers import _advance_utc_iso, _RunObserverHub, _utc_now_iso
+from ._tasks import BackgroundTaskCoordinator
 from ._timeline import (
     Recovery,
     _project_runtime_timeline,
+    _project_system_event_message,
     _RuntimeTimelineProjection,
-    recovery_for,
+    recovery_for_timeline,
 )
 from ._tool_assembly import (
     analyze_history_security_since_last_user,
@@ -179,6 +189,48 @@ _TRACE_WRITE_WARNING = "运行轨迹写入失败，请检查数据目录权限�
 type ObserverFactory = Callable[[str, str, RunTrigger], RunObserver]
 
 
+def _extract_inbox_event_summary(event: InboxEvent) -> str:
+    """从收件箱事件载荷中提取非空白摘要文本，缺失时回退为事件种类标识。"""
+    try:
+        parsed = json.loads(event.payload_json)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict):
+        summary = parsed.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip()
+    return event.kind
+
+
+def _effective_system_event_trust(claimed: Sequence[InboxEvent]) -> SystemEventTrust:
+    """按 external > workspace > trusted 单调优先级聚合整批事件的等效信任等级。"""
+    if any(event.trust == "external" for event in claimed):
+        return "external"
+    if any(event.trust == "workspace" for event in claimed):
+        return "workspace"
+    return "trusted"
+
+
+def _to_system_event_items(
+    claimed: Sequence[InboxEvent],
+) -> tuple[tuple[SystemEventItem, ...], SystemEventTrust]:
+    """将已认领的收件箱事件序列投影为 SystemEventItem 元组及聚合信任等级。"""
+    items = tuple(
+        SystemEventItem(
+            event_id=event.id,
+            source=event.source,
+            kind=event.kind,
+            trust=event.trust,
+            summary=_extract_inbox_event_summary(event),
+            task_id=event.task_id,
+            payload_json=event.payload_json,
+            created_at=event.created_at,
+        )
+        for event in claimed
+    )
+    return items, _effective_system_event_trust(claimed)
+
+
 class Chat:
     """协调单角色持续聊天：管理活动运行、原子消息持久化、轨迹采集与桌面通知。"""
 
@@ -209,6 +261,8 @@ class Chat:
         image_describer: ImageDescriber | None = None,
         runtime_resolver: Callable[[], ResolvedModelRuntime] | None = None,
         attachments: AttachmentStore | None = None,
+        task_coordinator: BackgroundTaskCoordinator | None = None,
+        inbox: EventInbox | None = None,
     ) -> None:
         """接收仓储、模型、可选子代理模型与全局设置、项目根路径、轨迹写入器与通知出口，初始化运行状态。"""
         if (
@@ -249,13 +303,31 @@ class Chat:
         self._image_describer = image_describer
         self._runtime_resolver = runtime_resolver
         self.attachments = attachments
+        self.task_coordinator = task_coordinator
+        self.inbox = (
+            inbox
+            if inbox is not None
+            else (
+                EventInbox(conversations.connection)
+                if task_coordinator is not None
+                else None
+            )
+        )
         self.emit = emit
         self.active: dict[str, ActiveRun] = {}
         self.external_runs: dict[str, str] = {}
         self._frozen_memories: dict[str, _FrozenMemorySnapshot] = {}
         self._close_hooks: list[Callable[[], Awaitable[None]]] = []
+        self._closing = False
+        self._wakeup_scheduled: set[str] = set()
+        self._wakeup_handles: dict[str, asyncio.Handle] = {}
         self.recovery: dict[str, Recovery | None] = {}
         self.sequence = 0
+        if (
+            self.task_coordinator is not None
+            and not self.task_coordinator.has_wakeup_callback
+        ):
+            self.task_coordinator.set_wakeup_callback(self.schedule_wakeup)
 
     def _wall_now(self) -> datetime:
         """返回带时区的当前参考时间，未注入 wall_clock 时使用本机系统时间。"""
@@ -321,9 +393,43 @@ class Chat:
         self.external_runs[role_id] = run_id
 
     def unregister_external_run(self, role_id: str, run_id: str | None = None) -> None:
-        """释放外部受控任务持有的角色级互斥运行锁。"""
+        """释放外部受控任务持有的角色级互斥运行锁，并在存在待处理收件箱事件时调度唤醒。"""
         if run_id is None or self.external_runs.get(role_id) == run_id:
             self.external_runs.pop(role_id, None)
+            self.schedule_wakeup(role_id)
+
+    def schedule_wakeup(self, role_id: str) -> None:
+        """在角色空闲且存在未消费收件箱事件时，通过事件循环幂等合并排程单次唤醒检查。"""
+        if (
+            self._closing
+            or self.inbox is None
+            or self.has_active_run(role_id)
+            or role_id in self._wakeup_scheduled
+        ):
+            return
+        try:
+            has_pending = self.inbox.has_pending(role_id)
+        except sqlite3.Error:
+            return
+        if not has_pending:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        self._wakeup_scheduled.add(role_id)
+
+        def _run_scheduled_wakeup() -> None:
+            """执行一次合并后的收件箱唤醒检查，避免异常逃逸事件循环句柄。"""
+            self._wakeup_handles.pop(role_id, None)
+            self._wakeup_scheduled.discard(role_id)
+            if self._closing:
+                return
+            with suppress(Exception):
+                self._start_wakeup_run(role_id)
+
+        self._wakeup_handles[role_id] = loop.call_soon(_run_scheduled_wakeup)
 
     def emit_memory_update(
         self,
@@ -458,12 +564,11 @@ class Chat:
         self.roles.get(role_id)
         timeline = self.conversations.timeline_for_role(role_id)
         entries = [entry for entry in timeline if isinstance(entry, MessageEntry)]
-        latest = entries[-1].message if entries else None
         run = self.active.get(role_id)
         projection = _project_runtime_timeline(timeline)
         return ChatHistory(
             entries=entries,
-            recovery=self.recovery.get(role_id, recovery_for(latest)),
+            recovery=self.recovery.get(role_id, recovery_for_timeline(timeline)),
             pending_approval=run.approval.pending_details()
             if run is not None
             else None,
@@ -490,53 +595,12 @@ class Chat:
         """向指定角色发送文本或图片消息并启动异步运行（images 为 (data_base64, label) 序列）。"""
         return self.start(role_id, text=text, images=images)
 
-    def start(
+    def _load_turn_memory_state(
         self,
         role_id: str,
-        *,
-        text: str | None = None,
-        images: Sequence[tuple[str, str]] = (),
-        recovery: Recovery | None = None,
-    ) -> str:
-        """为角色启动一次运行：预检视觉与附件能力、惰性过期便签、入库输入并注入四枚记忆工具。"""
-        if role_id in self.active:
-            raise ValueError("当前角色仍在回复，请等待结束。")
-        if role_id in self.external_runs:
-            raise ValueError("当前角色正在整理记忆，请等待结束。")
-        role = self.roles.get(role_id)
-        runtime = self._resolve_runtime()
-        has_images = len(images) > 0
-        if has_images:
-            if recovery is not None:
-                raise ValueError("恢复历史回复时不能同时发送新图片。")
-            if len(images) > MAX_USER_IMAGES:
-                raise ValueError(f"单条消息最多只能发送 {MAX_USER_IMAGES} 张图片。")
-            if not runtime.vision_enabled and runtime.image_describer is None:
-                raise ValueError(
-                    "当前聊天模型未开启视觉能力，且未选择独立识图模型；请先在「全局设置 → 模型」开启视觉支持，或在聊天底栏选择识图模型。"
-                )
-            if self.attachments is None:
-                raise ValueError("未配置图片附件存储。")
-        resolved_pruning_policy = (
-            runtime.pruning_policy
-            if runtime.pruning_policy is not None
-            else ToolResultPruningPolicy.for_context_window(
-                runtime.context_window_tokens
-            )
-        )
-        resolved_subagent_model = (
-            self._subagent_model if self._subagent_model is not None else runtime.model
-        )
-        expired_ids = (
-            self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
-            if self._wall_clock is not None
-            else self.memories.expire_stale_notes(role_id)
-        )
-        if expired_ids:
-            self.emit_memory_update(role_id, memories_changed=True)
-        timeline = self.conversations.timeline_for_role(role_id)
-        projection = _project_runtime_timeline(timeline)
-        history = projection.active_history
+        projection: _RuntimeTimelineProjection,
+    ) -> tuple[tuple[Memory, ...], tuple[Memory, ...], int, bool]:
+        """读取或复用热窗内冻结的 Tier 1 核心记忆与静态溢出目录快照。"""
         has_pending_persona_edit = (
             projection.persona_update is not None
             and projection.persona_update.target_message_id is None
@@ -551,95 +615,48 @@ class Chat:
         )
         if hit_frozen_snapshot:
             assert snapshot is not None
-            core_memories = snapshot.core_memories
-            overflow_memories = snapshot.overflow_memories
             active_memory_total = len(
                 self.memories.list_for_role(role_id, status="active")
             )
-        else:
-            core_memories, overflow_memories, active_memory_total = (
-                self._load_sliced_memories(role_id)
+            return (
+                snapshot.core_memories,
+                snapshot.overflow_memories,
+                active_memory_total,
+                True,
             )
-        available = self.recovery.get(
-            role_id,
-            recovery_for(
-                projection.full_history[-1] if projection.full_history else None
-            ),
+        core_memories, overflow_memories, active_memory_total = (
+            self._load_sliced_memories(role_id)
         )
-        if text is not None or has_images:
-            trigger: RunTrigger = "send"
-        elif recovery is not None and recovery == available:
-            trigger = recovery
-        else:
-            raise ValueError("当前聊天没有可继续或重试的回复。")
+        return core_memories, overflow_memories, active_memory_total, False
 
-        run_id = uuid4().hex
-        started_at = _utc_now_iso()
-        started_perf = perf_counter()
-        user_entry = None
-        conversation_id: str | None = None
-        saved_images: list[ImageContent] = []
-        if has_images:
-            assert self.attachments is not None
-            try:
-                for encoded, label in images:
-                    saved_images.append(
-                        self.attachments.save_base64(encoded, label=label)
-                    )
-            except BaseException:
-                for saved_img in saved_images:
-                    self.attachments.delete_best_effort(saved_img.filename)
-                raise
-        try:
-            conversation = self.conversations.for_role(role_id)
-            conversation_id = conversation.id
-            if text is not None or saved_images:
-                user_blocks: list[UserContent] = []
-                if text is not None and (text.strip() or not saved_images):
-                    user_blocks.append(TextContent(text=text))
-                user_blocks.extend(saved_images)
-                user = UserMessage(message_id=uuid4().hex, content=tuple(user_blocks))
-                user_entry = self.conversations.append(conversation.id, user)
-                history = (*history, user)
-        except (sqlite3.Error, ValueError) as exc:
-            if saved_images and self.attachments is not None:
-                for saved_img in saved_images:
-                    self.attachments.delete_best_effort(saved_img.filename)
-            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
-            error_type: ErrorType = (
-                "validation_error" if isinstance(exc, ValueError) else "storage_error"
-            )
-            failed_hub = _RunObserverHub(
-                TraceObserver(
-                    run_id,
-                    role_id=role_id,
-                    conversation_id=conversation_id,
-                    trigger=trigger,
-                    capture=self.capture,
-                ),
-                self._build_extra_observers(run_id, role_id, trigger),
-            )
-            failed_hub.on_persistence(
-                PersistenceRecorded(
-                    operation="user_persistence",
-                    status="error",
-                    started_at=started_at,
-                    ended_at=_advance_utc_iso(started_at, elapsed_ms),
-                    elapsed_ms=elapsed_ms,
-                    saved_message_ids=(),
-                    error_type=error_type,
-                    persistence_kind="user_message",
-                )
-            )
-            self.record(
-                failed_hub.finalize(
-                    "error",
-                    stop_reason="persistence_error",
-                    error_type=error_type,
-                )
-            )
-            raise
-
+    def _assemble_and_launch_turn(
+        self,
+        *,
+        role_id: str,
+        role: Role,
+        runtime: ResolvedModelRuntime,
+        resolved_pruning_policy: ToolResultPruningPolicy,
+        resolved_subagent_model: Model,
+        trigger: RunTrigger,
+        run_id: str,
+        conversation_id: str,
+        timeline: Sequence[ConversationEntry],
+        projection: _RuntimeTimelineProjection,
+        history: tuple[ContextMessage, ...],
+        core_memories: tuple[Memory, ...],
+        overflow_memories: tuple[Memory, ...],
+        active_memory_total: int,
+        expired_ids: Sequence[str],
+        hit_frozen_snapshot: bool,
+        user_entry: MessageEntry | None,
+        sys_entry: SystemEventEntry | None,
+        latest_text: str | None,
+        started_at: str,
+        started_perf: float,
+        wakeup_event_count: int = 0,
+        wakeup_max_trust: SystemEventTrust | None = None,
+    ) -> str:
+        """装配运行观察者、记忆适配器、内联提醒、权限策略与工具链并启动异步运行任务。"""
         if not hit_frozen_snapshot:
             self._frozen_memories[role_id] = _FrozenMemorySnapshot(
                 core_memories=core_memories,
@@ -647,13 +664,20 @@ class Chat:
                 last_used_monotonic=self._clock(),
             )
 
+        run_attributes: dict[str, JsonValue] = {}
+        if wakeup_event_count > 0:
+            run_attributes["wakeup_event_count"] = wakeup_event_count
+            if wakeup_max_trust is not None:
+                run_attributes["wakeup_max_trust"] = wakeup_max_trust
+
         hub = _RunObserverHub(
             TraceObserver(
                 run_id,
                 role_id=role_id,
-                conversation_id=conversation.id,
+                conversation_id=conversation_id,
                 trigger=trigger,
                 capture=self.capture,
+                attributes=run_attributes,
             ),
             self._build_extra_observers(run_id, role_id, trigger),
         )
@@ -673,7 +697,9 @@ class Chat:
 
         recalled_memories: tuple[Memory, ...] = ()
         if overflow_memories or active_memory_total > len(core_memories):
-            latest_user = text if text is not None else _latest_user_text(history)
+            latest_user = (
+                latest_text if latest_text is not None else _latest_user_text(history)
+            )
             if latest_user and latest_user.strip():
                 excluded_ids = tuple(
                     dict.fromkeys(
@@ -708,11 +734,13 @@ class Chat:
                 )
 
         fallback_target_id: str | None = (
-            user_entry.message.message_id if user_entry is not None else None
+            user_entry.message.message_id
+            if user_entry is not None
+            else (sys_entry.entry_id if sys_entry is not None else None)
         )
         if fallback_target_id is None:
             for message in reversed(history):
-                if isinstance(message, UserMessage):
+                if isinstance(message, (UserMessage, SystemEventMessage)):
                     fallback_target_id = message.message_id
                     break
 
@@ -755,7 +783,9 @@ class Chat:
                     InlineUserNotice(target_message_id=target_id, content=notice_text)
                 )
 
-        latest_user_for_lang = text if text is not None else _latest_user_text(history)
+        latest_user_for_lang = (
+            latest_text if latest_text is not None else _latest_user_text(history)
+        )
         if fallback_target_id is not None and latest_user_for_lang:
             lang_hint = format_language_hint_section(
                 detect_dominant_language(latest_user_for_lang)
@@ -767,16 +797,21 @@ class Chat:
                     )
                 )
 
-        entry_ids_by_message_id: dict[str, str] = {
-            entry.message.message_id: entry.entry_id
-            for entry in timeline
-            if isinstance(entry, MessageEntry)
-        }
+        entry_ids_by_message_id: dict[str, str] = {}
+        for entry in timeline:
+            if isinstance(entry, MessageEntry):
+                entry_ids_by_message_id[entry.message.message_id] = entry.entry_id
+            elif isinstance(entry, SystemEventEntry):
+                entry_ids_by_message_id[entry.entry_id] = entry.entry_id
+        if sys_entry is not None:
+            entry_ids_by_message_id[sys_entry.entry_id] = sys_entry.entry_id
         if user_entry is not None:
             entry_ids_by_message_id[user_entry.message.message_id] = user_entry.entry_id
 
         default_source_entry_id: str | None = (
-            user_entry.entry_id if user_entry is not None else None
+            user_entry.entry_id
+            if user_entry is not None
+            else (sys_entry.entry_id if sys_entry is not None else None)
         )
         if default_source_entry_id is None:
             for entry in reversed(timeline):
@@ -785,15 +820,23 @@ class Chat:
                 ):
                     default_source_entry_id = entry.entry_id
                     break
+                if isinstance(entry, SystemEventEntry):
+                    default_source_entry_id = entry.entry_id
+                    break
 
         current_turn_position: int | None = (
-            user_entry.position if user_entry is not None else None
+            user_entry.position
+            if user_entry is not None
+            else (sys_entry.position if sys_entry is not None else None)
         )
         if current_turn_position is None:
             for entry in reversed(timeline):
                 if isinstance(entry, MessageEntry) and isinstance(
                     entry.message, UserMessage
                 ):
+                    current_turn_position = entry.position
+                    break
+                if isinstance(entry, SystemEventEntry):
                     current_turn_position = entry.position
                     break
 
@@ -811,7 +854,14 @@ class Chat:
             role_id,
             before_position=current_turn_position,
         )
-        latest_user_prompt = text if text is not None else _latest_user_text(history)
+        latest_user_prompt = (
+            latest_text if latest_text is not None else _latest_user_text(history)
+        )
+        background_port = (
+            self.task_coordinator.for_role(role_id, origin_run_id=run_id)
+            if self.task_coordinator is not None
+            else None
+        )
         if self.settings is not None:
             assembled = assemble_turn_tools(
                 global_settings=self.settings.get(),
@@ -830,6 +880,7 @@ class Chat:
                 wall_clock=self._wall_now if self._wall_clock is not None else None,
                 vision_enabled=runtime.vision_enabled,
                 image_describer=runtime.image_describer,
+                background_port=background_port,
             )
             turn_tools = assembled.tools
             policy = assembled.policy
@@ -849,8 +900,21 @@ class Chat:
             initial_tainted, initial_local_tainted, initial_search_result_urls = (
                 analyze_history_security_since_last_user(history)
             )
-        approval = _RunApprovalCoordinator()
 
+        if sys_entry is not None:
+            for item in sys_entry.events:
+                if item.trust == "workspace":
+                    initial_tainted = True
+                    initial_local_tainted = True
+                elif item.trust == "external":
+                    initial_tainted = True
+            if sys_entry.effective_trust == "workspace":
+                initial_tainted = True
+                initial_local_tainted = True
+            elif sys_entry.effective_trust == "external":
+                initial_tainted = True
+
+        approval = _RunApprovalCoordinator()
         prepared = _PreparedTurn(
             role_id=role_id,
             profile=RoleProfile(
@@ -881,7 +945,7 @@ class Chat:
             initial_tainted=initial_tainted,
             initial_local_tainted=initial_local_tainted,
             initial_search_result_urls=initial_search_result_urls,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             user_entry=user_entry,
             hub=hub,
             run_id=run_id,
@@ -889,10 +953,280 @@ class Chat:
             vision_enabled=runtime.vision_enabled,
             image_describer=runtime.image_describer,
             attachments=self.attachments,
+            wakeup_event_count=wakeup_event_count,
+            wakeup_max_trust=wakeup_max_trust,
         )
         task = asyncio.create_task(self.drive(prepared))
         self.active[role_id] = ActiveRun(run_id, prepared.stop, task, approval)
         return run_id
+
+    def _start_wakeup_run(self, role_id: str) -> str | None:
+        """在无 await 临界区内原子认领待消费收件箱事件并启动 trigger='wakeup' 异步运行。"""
+        if self._closing or self.inbox is None or self.has_active_run(role_id):
+            return None
+        if not self.inbox.has_pending(role_id):
+            return None
+        try:
+            role = self.roles.get(role_id)
+        except ValueError:
+            return None
+        runtime = self._resolve_runtime()
+        resolved_pruning_policy = (
+            runtime.pruning_policy
+            if runtime.pruning_policy is not None
+            else ToolResultPruningPolicy.for_context_window(
+                runtime.context_window_tokens
+            )
+        )
+        resolved_subagent_model = (
+            self._subagent_model if self._subagent_model is not None else runtime.model
+        )
+        expired_ids = (
+            self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
+            if self._wall_clock is not None
+            else self.memories.expire_stale_notes(role_id)
+        )
+        if expired_ids:
+            self.emit_memory_update(role_id, memories_changed=True)
+        timeline = self.conversations.timeline_for_role(role_id)
+        projection = _project_runtime_timeline(timeline)
+        core_memories, overflow_memories, active_memory_total, hit_frozen_snapshot = (
+            self._load_turn_memory_state(role_id, projection)
+        )
+
+        run_id = uuid4().hex
+        sys_entry_id = uuid4().hex
+        started_at = _utc_now_iso()
+        started_perf = perf_counter()
+        claimed: list[InboxEvent] = []
+        sys_entry: SystemEventEntry | None = None
+        conversation_id: str | None = None
+        with self.conversations.connection:
+            conversation = self.conversations.for_role_in_tx(role_id)
+            conversation_id = conversation.id
+            claimed = self.inbox.claim_pending_in_tx(
+                role_id,
+                consumed_run_id=run_id,
+                consumed_entry_id=sys_entry_id,
+            )
+            if claimed:
+                event_items, effective_trust = _to_system_event_items(claimed)
+                sys_entry = self.conversations.append_system_event_in_tx(
+                    conversation.id,
+                    event_items,
+                    effective_trust,
+                    entry_id=sys_entry_id,
+                )
+        if not claimed or sys_entry is None or conversation_id is None:
+            return None
+
+        history: tuple[ContextMessage, ...] = (
+            *projection.active_history,
+            _project_system_event_message(sys_entry),
+        )
+        return self._assemble_and_launch_turn(
+            role_id=role_id,
+            role=role,
+            runtime=runtime,
+            resolved_pruning_policy=resolved_pruning_policy,
+            resolved_subagent_model=resolved_subagent_model,
+            trigger="wakeup",
+            run_id=run_id,
+            conversation_id=conversation_id,
+            timeline=timeline,
+            projection=projection,
+            history=history,
+            core_memories=core_memories,
+            overflow_memories=overflow_memories,
+            active_memory_total=active_memory_total,
+            expired_ids=expired_ids,
+            hit_frozen_snapshot=hit_frozen_snapshot,
+            user_entry=None,
+            sys_entry=sys_entry,
+            latest_text=None,
+            started_at=started_at,
+            started_perf=started_perf,
+            wakeup_event_count=len(claimed),
+            wakeup_max_trust=sys_entry.effective_trust,
+        )
+
+    def start(
+        self,
+        role_id: str,
+        *,
+        text: str | None = None,
+        images: Sequence[tuple[str, str]] = (),
+        recovery: Recovery | None = None,
+    ) -> str:
+        """为角色启动一次运行：预检视觉与附件能力、吸收待消费系统事件、入库输入并启动运行。"""
+        if role_id in self.active:
+            raise ValueError("当前角色仍在回复，请等待结束。")
+        if role_id in self.external_runs:
+            raise ValueError("当前角色正在整理记忆，请等待结束。")
+        role = self.roles.get(role_id)
+        runtime = self._resolve_runtime()
+        has_images = len(images) > 0
+        if has_images:
+            if recovery is not None:
+                raise ValueError("恢复历史回复时不能同时发送新图片。")
+            if len(images) > MAX_USER_IMAGES:
+                raise ValueError(f"单条消息最多只能发送 {MAX_USER_IMAGES} 张图片。")
+            if not runtime.vision_enabled and runtime.image_describer is None:
+                raise ValueError(
+                    "当前聊天模型未开启视觉能力，且未选择独立识图模型；请先在「全局设置 → 模型」开启视觉支持，或在聊天底栏选择识图模型。"
+                )
+            if self.attachments is None:
+                raise ValueError("未配置图片附件存储。")
+        resolved_pruning_policy = (
+            runtime.pruning_policy
+            if runtime.pruning_policy is not None
+            else ToolResultPruningPolicy.for_context_window(
+                runtime.context_window_tokens
+            )
+        )
+        resolved_subagent_model = (
+            self._subagent_model if self._subagent_model is not None else runtime.model
+        )
+        expired_ids = (
+            self.memories.expire_stale_notes(role_id, now=self._wall_now_iso())
+            if self._wall_clock is not None
+            else self.memories.expire_stale_notes(role_id)
+        )
+        if expired_ids:
+            self.emit_memory_update(role_id, memories_changed=True)
+        timeline = self.conversations.timeline_for_role(role_id)
+        projection = _project_runtime_timeline(timeline)
+        history: tuple[ContextMessage, ...] = projection.active_history
+        core_memories, overflow_memories, active_memory_total, hit_frozen_snapshot = (
+            self._load_turn_memory_state(role_id, projection)
+        )
+        available = self.recovery.get(role_id, recovery_for_timeline(timeline))
+        if text is not None or has_images:
+            trigger: RunTrigger = "send"
+        elif recovery is not None and recovery == available:
+            trigger = recovery
+        else:
+            raise ValueError("当前聊天没有可继续或重试的回复。")
+
+        run_id = uuid4().hex
+        sys_entry_id = uuid4().hex
+        started_at = _utc_now_iso()
+        started_perf = perf_counter()
+        user_entry: MessageEntry | None = None
+        sys_entry: SystemEventEntry | None = None
+        claimed: list[InboxEvent] = []
+        conversation_id: str | None = None
+        saved_images: list[ImageContent] = []
+        if has_images:
+            assert self.attachments is not None
+            try:
+                for encoded, label in images:
+                    saved_images.append(
+                        self.attachments.save_base64(encoded, label=label)
+                    )
+            except BaseException:
+                for saved_img in saved_images:
+                    self.attachments.delete_best_effort(saved_img.filename)
+                raise
+        try:
+            with self.conversations.connection:
+                conversation = self.conversations.for_role_in_tx(role_id)
+                conversation_id = conversation.id
+                if self.inbox is not None:
+                    claimed = self.inbox.claim_pending_in_tx(
+                        role_id,
+                        consumed_run_id=run_id,
+                        consumed_entry_id=sys_entry_id,
+                    )
+                    if claimed:
+                        event_items, effective_trust = _to_system_event_items(claimed)
+                        sys_entry = self.conversations.append_system_event_in_tx(
+                            conversation.id,
+                            event_items,
+                            effective_trust,
+                            entry_id=sys_entry_id,
+                        )
+                if text is not None or saved_images:
+                    user_blocks: list[UserContent] = []
+                    if text is not None and (text.strip() or not saved_images):
+                        user_blocks.append(TextContent(text=text))
+                    user_blocks.extend(saved_images)
+                    user = UserMessage(
+                        message_id=uuid4().hex, content=tuple(user_blocks)
+                    )
+                    user_entry = self.conversations.append_in_tx(conversation.id, user)
+        except (sqlite3.Error, ValueError) as exc:
+            if saved_images and self.attachments is not None:
+                for saved_img in saved_images:
+                    self.attachments.delete_best_effort(saved_img.filename)
+            elapsed_ms = max(0.0, (perf_counter() - started_perf) * 1000.0)
+            error_type: ErrorType = (
+                "validation_error" if isinstance(exc, ValueError) else "storage_error"
+            )
+            failed_hub = _RunObserverHub(
+                TraceObserver(
+                    run_id,
+                    role_id=role_id,
+                    conversation_id=conversation_id,
+                    trigger=trigger,
+                    capture=self.capture,
+                ),
+                self._build_extra_observers(run_id, role_id, trigger),
+            )
+            failed_hub.on_persistence(
+                PersistenceRecorded(
+                    operation="user_persistence",
+                    status="error",
+                    started_at=started_at,
+                    ended_at=_advance_utc_iso(started_at, elapsed_ms),
+                    elapsed_ms=elapsed_ms,
+                    saved_message_ids=(),
+                    error_type=error_type,
+                    persistence_kind="user_message",
+                )
+            )
+            self.record(
+                failed_hub.finalize(
+                    "error",
+                    stop_reason="persistence_error",
+                    error_type=error_type,
+                )
+            )
+            raise
+
+        assert conversation_id is not None
+        if sys_entry is not None:
+            history = (*history, _project_system_event_message(sys_entry))
+        if user_entry is not None:
+            history = (*history, user_entry.message)
+
+        return self._assemble_and_launch_turn(
+            role_id=role_id,
+            role=role,
+            runtime=runtime,
+            resolved_pruning_policy=resolved_pruning_policy,
+            resolved_subagent_model=resolved_subagent_model,
+            trigger=trigger,
+            run_id=run_id,
+            conversation_id=conversation_id,
+            timeline=timeline,
+            projection=projection,
+            history=history,
+            core_memories=core_memories,
+            overflow_memories=overflow_memories,
+            active_memory_total=active_memory_total,
+            expired_ids=expired_ids,
+            hit_frozen_snapshot=hit_frozen_snapshot,
+            user_entry=user_entry,
+            sys_entry=sys_entry,
+            latest_text=text,
+            started_at=started_at,
+            started_perf=started_perf,
+            wakeup_event_count=len(claimed),
+            wakeup_max_trust=(
+                sys_entry.effective_trust if sys_entry is not None else None
+            ),
+        )
 
     def resolve_approval(
         self,
@@ -919,18 +1253,25 @@ class Chat:
                 return
 
     async def close(self) -> None:
-        """通知所有活动聊天运行与已注册外部任务停止，并等待任务处理完已接收内容。"""
+        """取消挂起唤醒、停止所有活动运行，并在关闭外部钩子前收尾后台任务协调器。"""
+        self._closing = True
+        for handle in self._wakeup_handles.values():
+            handle.cancel()
+        self._wakeup_handles.clear()
+        self._wakeup_scheduled.clear()
         runs = tuple(self.active.values())
         for run in runs:
             run.stop.set()
             run.approval.interrupt()
         await asyncio.gather(*(run.task for run in runs))
+        if self.task_coordinator is not None:
+            await self.task_coordinator.close()
         hooks = tuple(self._close_hooks)
         if hooks:
             await asyncio.gather(*(hook() for hook in hooks), return_exceptions=True)
 
     async def drive(self, prepared: _PreparedTurn) -> None:
-        """驱动单次运行执行器，刷新成功轮次热窗时钟、清理活动运行态并推送最终 ChatOutcome。"""
+        """驱动单次运行执行器，刷新成功轮次热窗时钟、清理活动运行态、推送终态并调度待处理唤醒。"""
         try:
             outcome = await _ChatTurnRunner(self, prepared).run()
             self.recovery[prepared.role_id] = outcome.recovery
@@ -955,6 +1296,7 @@ class Chat:
                 recovery=outcome.recovery,
             ),
         )
+        self.schedule_wakeup(prepared.role_id)
 
     def notify(
         self,

@@ -26,7 +26,7 @@ from virtualmate.agent import (
     TransientToolError,
 )
 from virtualmate.conversations import Conversations
-from virtualmate.messages import Message, UserMessage, message_text
+from virtualmate.messages import ContextMessage, UserMessage, message_text
 from virtualmate.role_memory import (
     ConsolidationArchiveOp,
     ConsolidationMergeOp,
@@ -50,7 +50,7 @@ def _to_agent_memory(memory: RoleMemory) -> Memory:
     )
 
 
-def _latest_user_text(messages: Sequence[Message]) -> str | None:
+def _latest_user_text(messages: Sequence[ContextMessage]) -> str | None:
     """提取历史末尾最近一条用户消息的纯文本，不存在时返回 None。"""
     for message in reversed(messages):
         if isinstance(message, UserMessage):

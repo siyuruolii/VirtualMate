@@ -56,7 +56,13 @@ from virtualmate.agent import (
     tokens_from_units,
 )
 from virtualmate.conversations import Conversations, MessageEntry
-from virtualmate.messages import AssistantMessage, Message, TextContent, UserMessage
+from virtualmate.messages import (
+    AssistantMessage,
+    ContextMessage,
+    Message,
+    TextContent,
+    UserMessage,
+)
 from virtualmate.role_memory import (
     ConsolidationArchiveOp,
     ConsolidationMergeOp,
@@ -856,7 +862,7 @@ def _seed_historical_sessions(
 
 
 def _resolve_chunk_clock(
-    prefix: Sequence[Message],
+    prefix: Sequence[ContextMessage],
     message_clocks: dict[str, tuple[str, str]],
     fallback_today: str,
 ) -> tuple[str, str]:
@@ -998,7 +1004,7 @@ async def _run_memory_extraction_async(
         )
 
         # Group entries by session timestamp (or message sequence) and compact across chunks.
-        window: list[Message] = []
+        window: list[ContextMessage] = []
         current_date_group: str | None = None
         for entry, _, iso_ts in seeded:
             session_key = iso_ts[:19]

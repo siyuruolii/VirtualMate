@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from virtualmate.messages import Message
+from virtualmate.messages import ContextMessage
 
 from ..context import (
     CompactionTrigger,
@@ -44,7 +44,9 @@ type SpanOperation = Literal[
     "subagent_execute_tool",
     "persistence",
 ]
-type RunTrigger = Literal["send", "continue", "retry", "direct", "consolidate"]
+type RunTrigger = Literal[
+    "send", "continue", "retry", "direct", "consolidate", "wakeup"
+]
 type StopReason = Literal[
     "completed",
     "length",
@@ -143,7 +145,7 @@ def build_context_budget(
     instructions_chars: int,
     memory_count: int,
     memory_chars: int,
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     tool_definition_count: int,
     tool_definitions_chars: int,
     base_token_units: int | None = None,

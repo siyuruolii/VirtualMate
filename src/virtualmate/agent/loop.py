@@ -10,6 +10,7 @@ from uuid import uuid4
 from virtualmate.adapters.provider import Model, ModelInput
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     ImageAttachment,
     Message,
     ToolCallContent,
@@ -182,7 +183,7 @@ def _format_model_error_message(
 
 
 def _select_ephemeral_tool_images(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     run_ephemeral_images: Mapping[str, tuple[ImageAttachment, ...]],
 ) -> tuple[tuple[str, tuple[ImageAttachment, ...]], ...]:
     """按消息序列中仍存在的 ToolResultMessage 筛选当前轮次有效的瞬态图片旁路。"""
@@ -435,7 +436,7 @@ async def run_agent_loop(
                 return
 
             assert assistant is not None
-            history: list[Message] = [*request.messages, assistant]
+            history: list[ContextMessage] = [*request.messages, assistant]
             tool_results: list[ToolResultMessage] = []
             capped = number == max_model_requests
             finalize_reason: Literal["repeat", "consecutive_failures"] | None = None

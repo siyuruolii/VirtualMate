@@ -11,8 +11,9 @@ from typing import Literal
 
 from virtualmate.messages import (
     AssistantMessage,
+    ContextMessage,
     ImageContent,
-    Message,
+    SystemEventMessage,
     TextContent,
     ToolCallContent,
     ToolResultMessage,
@@ -216,16 +217,16 @@ class CompactionState:
 class CompactionSplit:
     """表示一次安全切分得到的历史压缩前缀、保留尾部及对应 token 估算。"""
 
-    prefix: tuple[Message, ...]
-    kept: tuple[Message, ...]
+    prefix: tuple[ContextMessage, ...]
+    kept: tuple[ContextMessage, ...]
     first_kept_message_id: str
     prefix_tokens: int
     kept_tokens: int
 
 
 def _has_cross_boundary_tool_pairing(
-    prefix: Sequence[Message],
-    kept: Sequence[Message],
+    prefix: Sequence[ContextMessage],
+    kept: Sequence[ContextMessage],
 ) -> bool:
     """检查保留尾部中的工具结果是否引用了待压缩前缀中的工具调用。"""
     prefix_call_ids = {
@@ -244,30 +245,33 @@ def _has_cross_boundary_tool_pairing(
 
 
 def _find_split_for_min_keep(
-    messages: Sequence[Message],
-    user_indices: Sequence[int],
+    messages: Sequence[ContextMessage],
+    boundary_indices: Sequence[int],
     *,
     min_keep_turns: int,
     min_kept_tokens: int,
 ) -> CompactionSplit | None:
-    """在保护至少指定数量完整历史轮与尾部 token 下限的前提下寻找最新安全切分点。"""
-    max_user_pos = len(user_indices) - 1 - min_keep_turns
-    if max_user_pos < 0:
+    """在保护至少指定数量完整用户轮次与尾部 token 下限的前提下寻找最新安全切分点。"""
+    if not boundary_indices:
         return None
+    last_is_user = isinstance(messages[boundary_indices[-1]], UserMessage)
+    required_kept_users = min_keep_turns + (1 if last_is_user else 0)
 
-    for user_pos in range(max_user_pos, -1, -1):
-        cut_idx = user_indices[user_pos]
+    for cut_idx in reversed(boundary_indices):
         if cut_idx <= 0:
             continue
-        prefix = tuple(messages[:cut_idx])
         kept = tuple(messages[cut_idx:])
+        kept_user_count = sum(1 for msg in kept if isinstance(msg, UserMessage))
+        if kept_user_count < required_kept_users:
+            continue
+        prefix = tuple(messages[:cut_idx])
         if _has_cross_boundary_tool_pairing(prefix, kept):
             continue
         kept_tokens = _estimate_messages_tokens(kept, base_token_units=0)
         if kept_tokens >= min_kept_tokens:
             prefix_tokens = _estimate_messages_tokens(prefix, base_token_units=0)
             first_kept = kept[0]
-            assert isinstance(first_kept, UserMessage)
+            assert isinstance(first_kept, (UserMessage, SystemEventMessage))
             return CompactionSplit(
                 prefix=prefix,
                 kept=kept,
@@ -279,22 +283,24 @@ def _find_split_for_min_keep(
 
 
 def select_compaction_split(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     policy: CompactionPolicy = CompactionPolicy(),
     relax_tail: bool = False,
 ) -> CompactionSplit | None:
-    """在安全的用户消息边界切分可压缩前缀与保留尾部，不满足保护约束时返回 None。"""
-    user_indices = [
-        index for index, msg in enumerate(messages) if isinstance(msg, UserMessage)
+    """在安全的用户或系统事件消息边界切分可压缩前缀与保留尾部，不满足保护约束时返回 None。"""
+    boundary_indices = [
+        index
+        for index, msg in enumerate(messages)
+        if isinstance(msg, (UserMessage, SystemEventMessage))
     ]
-    if not user_indices or user_indices[-1] == 0:
+    if not boundary_indices or boundary_indices[-1] == 0:
         return None
 
     if not relax_tail:
         return _find_split_for_min_keep(
             messages,
-            user_indices,
+            boundary_indices,
             min_keep_turns=policy.min_keep_complete_turns,
             min_kept_tokens=policy.keep_recent_tokens,
         )
@@ -303,7 +309,7 @@ def select_compaction_split(
         for min_keep_turns in range(policy.min_keep_complete_turns, -1, -1):
             split = _find_split_for_min_keep(
                 messages,
-                user_indices,
+                boundary_indices,
                 min_keep_turns=min_keep_turns,
                 min_kept_tokens=min_kept_tokens,
             )
@@ -313,7 +319,7 @@ def select_compaction_split(
 
 
 def extract_workspace_file_tracks(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     previous: WorkspaceFileTracks | None = None,
 ) -> WorkspaceFileTracks:
@@ -371,7 +377,7 @@ def format_compaction_summary_section(
     )
 
 
-def _render_transcript_message(message: Message) -> str:
+def _render_transcript_message(message: ContextMessage) -> str:
     """将单条消息渲染为带中文角色标签与受控工具元数据的转写文本，不修改原消息。"""
     if isinstance(message, UserMessage):
         user_parts: list[str] = []
@@ -383,6 +389,11 @@ def _render_transcript_message(message: Message) -> str:
                 user_parts.append("[用户发送了图片]")
         user_body = " ".join(user_parts) if user_parts else "[用户发送了图片]"
         return f"[用户] {user_body}"
+
+    if isinstance(message, SystemEventMessage):
+        body = message_text(message).strip()
+        header = f"[系统事件（trust={message.trust}）]"
+        return f"{header}\n{body}" if body else header
 
     if isinstance(message, AssistantMessage):
         label = (
@@ -439,7 +450,7 @@ def _truncate_text_to_tokens(
 
 
 def build_compaction_transcript(
-    messages: Sequence[Message],
+    messages: Sequence[ContextMessage],
     *,
     previous_summary: str | None = None,
     max_input_tokens: int = 41_600,
@@ -537,6 +548,6 @@ def build_compaction_transcript(
 
 def truncate_for_compaction_fallback(
     split: CompactionSplit,
-) -> tuple[tuple[Message, ...], int]:
+) -> tuple[tuple[ContextMessage, ...], int]:
     """在主动压缩失败或被拒收时仅保留安全切分尾部并返回本次丢弃的前缀消息数。"""
     return split.kept, len(split.prefix)

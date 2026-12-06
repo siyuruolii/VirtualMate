@@ -173,6 +173,15 @@ class BackgroundTaskCoordinator:
         self._deleting_roles: set[str] = set()
         self._closing = False
 
+    @property
+    def has_wakeup_callback(self) -> bool:
+        """返回当前是否已绑定终端事件唤醒调度回调。"""
+        return self._on_wakeup_ready is not None
+
+    def set_wakeup_callback(self, callback: Callable[[str], None] | None) -> None:
+        """设置或替换后台任务进入终端状态入队后的唤醒调度回调。"""
+        self._on_wakeup_ready = callback
+
     def for_role(
         self, role_id: str, *, origin_run_id: str | None = None
     ) -> BackgroundTaskPort:

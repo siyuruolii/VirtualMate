@@ -14,6 +14,7 @@ type MemoryUpdateAction = Literal[
 type MemoryUpdateCategory = Literal[
     "preference", "profile", "relationship", "project", "note"
 ]
+type SystemEventTrust = Literal["trusted", "workspace", "external"]
 
 
 class MessageEntry(BaseModel):
@@ -164,12 +165,58 @@ class MemoryUpdatedEntry(BaseModel):
         return self
 
 
+class SystemEventItem(BaseModel):
+    """表示折叠在单条 SystemEventEntry 中的单笔已消费异步事件摘要。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    event_id: str
+    source: str
+    kind: str
+    trust: SystemEventTrust
+    summary: str
+    task_id: str | None = None
+    payload_json: str = "{}"
+    created_at: str
+
+    @field_validator("event_id", "source", "kind", "summary", "created_at")
+    @classmethod
+    def _validate_required_non_blank(cls, value: str) -> str:
+        """校验系统事件必填文本字段均为非空白字符串。"""
+        if not value.strip():
+            raise ValueError("系统事件必填字段不能为空白字符串。")
+        return value
+
+    @field_validator("task_id")
+    @classmethod
+    def _validate_optional_task_id(cls, value: str | None) -> str | None:
+        """校验可选关联任务标识在提供时为非空白字符串。"""
+        if value is not None and not value.strip():
+            raise ValueError("关联任务标识不能为空白字符串。")
+        return value
+
+
+class SystemEventEntry(BaseModel):
+    """记录一批已被消费的异步/后台唤醒事件的只增内部时间线事实（对 UI 与 FTS5 不可见）。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    type: Literal["system_event"] = "system_event"
+    entry_id: str
+    conversation_id: str
+    position: Annotated[int, Field(gt=0)]
+    created_at: str
+    events: tuple[SystemEventItem, ...] = Field(min_length=1)
+    effective_trust: SystemEventTrust
+
+
 type ConversationEntry = Annotated[
     MessageEntry
     | ToolResultPrunedEntry
     | CompactionEntry
     | PersonaUpdatedEntry
-    | MemoryUpdatedEntry,
+    | MemoryUpdatedEntry
+    | SystemEventEntry,
     Field(discriminator="type"),
 ]
 

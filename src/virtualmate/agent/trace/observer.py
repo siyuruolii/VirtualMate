@@ -131,6 +131,7 @@ class TraceObserver:
         conversation_id: str | None = None,
         trigger: RunTrigger = "direct",
         capture: TraceCaptureConfig | None = None,
+        attributes: Mapping[str, JsonValue] | None = None,
     ) -> None:
         """初始化单次运行的轨迹状态机，预留根跨度序号 0。"""
         self._run_id = run_id
@@ -139,6 +140,9 @@ class TraceObserver:
         self._conversation_id = conversation_id
         self._trigger: RunTrigger = trigger
         self._capture = capture or TraceCaptureConfig()
+        self._run_attributes: dict[str, JsonValue] = (
+            dict(attributes) if attributes is not None else {}
+        )
 
         self._root_span_id = _new_span_id()
         self._next_sequence = 1
@@ -1206,6 +1210,7 @@ class TraceObserver:
             memory_ids=self._memory_ids,
             context_budget=run_budget,
             content_captured=self._capture.capture_content,
+            attributes=dict(self._run_attributes),
             spans=(
                 root_span,
                 *sorted(self._spans, key=lambda span: span.sequence),
