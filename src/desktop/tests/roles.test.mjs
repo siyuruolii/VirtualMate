@@ -248,20 +248,31 @@ function call(page, method, params = {}) {
 const settled = (page) =>
   page.locator(".message.assistant:not([data-streaming])");
 
-async function expectLoadedAvatarImage(locator, expectedSrc) {
-  await locator.waitFor();
-  const handle = await locator.elementHandle();
-  assert.ok(handle);
-  await locator
-    .page()
-    .waitForFunction(
-      ({ img, expected }) =>
-        img.complete &&
-        img.naturalWidth > 0 &&
-        (!expected || img.getAttribute("src") === expected),
-      { img: handle, expected: expectedSrc ?? null },
-    );
-  const src = await locator.getAttribute("src");
+async function expectLoadedAvatarImage(
+  page,
+  selector,
+  expectedSrc = null,
+  { excludeSrc = null } = {},
+) {
+  const handle = await page.waitForFunction(
+    ({ css, pattern, expected, excluded }) => {
+      const img = globalThis.document?.querySelector(css);
+      if (!img || img.tagName !== "IMG") return null;
+      const src = img.getAttribute("src");
+      if (!src || !new RegExp(pattern).test(src)) return null;
+      if (expected && src !== expected) return null;
+      if (excluded && src === excluded) return null;
+      if (!img.complete || img.naturalWidth <= 0) return null;
+      return src;
+    },
+    {
+      css: selector,
+      pattern: AVATAR_SRC_RE.source,
+      expected: expectedSrc,
+      excluded: excludeSrc,
+    },
+  );
+  const src = await handle.jsonValue();
   assert.ok(src);
   assert.match(src, AVATAR_SRC_RE);
   return src;
@@ -354,14 +365,17 @@ test(
       });
 
       const headerAvatarSrc = await expectLoadedAvatarImage(
-        page.locator(".header-role img.role-avatar"),
+        page,
+        ".header-role img.role-avatar",
       );
       await expectLoadedAvatarImage(
-        page.locator(".role-button.selected img.role-avatar"),
+        page,
+        ".role-button.selected img.role-avatar",
         headerAvatarSrc,
       );
       await expectLoadedAvatarImage(
-        page.locator(".chat-empty img.role-avatar"),
+        page,
+        ".chat-empty img.role-avatar",
         headerAvatarSrc,
       );
 
@@ -394,7 +408,8 @@ test(
         0,
       );
       await expectLoadedAvatarImage(
-        page.locator(".header-role img.role-avatar"),
+        page,
+        ".header-role img.role-avatar",
         headerAvatarSrc,
       );
 
@@ -418,7 +433,8 @@ test(
         "今天风有点凉，先喝口热咖啡再说吧。",
       );
       await expectLoadedAvatarImage(
-        page.locator(".role-hero-card img.role-avatar"),
+        page,
+        ".role-hero-card img.role-avatar",
         headerAvatarSrc,
       );
       assert.deepEqual(session.pageErrors, []);
@@ -446,7 +462,8 @@ test(
         avatarPath: pngA,
       });
       const src1 = await expectLoadedAvatarImage(
-        page.locator(".header-role img.role-avatar"),
+        page,
+        ".header-role img.role-avatar",
       );
       const file1 = src1.match(AVATAR_SRC_RE)[1];
       assert.deepEqual(await readdir(avatarsDir), [file1]);
@@ -455,11 +472,15 @@ test(
       await page.getByLabel("角色头像").setInputFiles(pngB);
       await page.getByAltText("头像预览").waitFor();
       await page.getByRole("button", { name: "保存", exact: true }).click();
+      await page.getByAltText("头像预览").waitFor({ state: "detached" });
 
       const hero = page.locator(".role-hero-card");
       await hero.waitFor();
       const src2 = await expectLoadedAvatarImage(
-        hero.locator("img.role-avatar"),
+        page,
+        ".role-hero-card img.role-avatar",
+        null,
+        { excludeSrc: src1 },
       );
       assert.notEqual(src2, src1);
       const file2 = src2.match(AVATAR_SRC_RE)[1];
