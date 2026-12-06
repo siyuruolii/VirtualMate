@@ -816,7 +816,7 @@ class Chat:
             created_at=self._wall_now_iso(),
         )
         records.append(record)
-        if mode == "steer":
+        if mode == "steer" and role_id in self.active:
             self._pending_paused.discard(role_id)
         self.emit_pending_inputs(role_id)
         if mode == "steer" and role_id in self.active:
@@ -855,7 +855,7 @@ class Chat:
             target.text = text
         if mode is not None:
             target.mode = mode
-        if mode == "steer":
+        if mode == "steer" and role_id in self.active:
             self._pending_paused.discard(role_id)
         self.emit_pending_inputs(role_id)
         if mode == "steer" and role_id in self.active:

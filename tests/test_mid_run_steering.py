@@ -1028,6 +1028,13 @@ class ChatPendingQueueAndSteeringTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(outcomes2, ["error"])
                 self.assertTrue(chat2.pending_inputs_state(role.id).paused)
 
+                # Toggling queue -> steer while paused & idle preserves paused=True
+                toggled = chat2.update_pending_input(
+                    role.id, queued.item.id, mode="steer"
+                )
+                self.assertTrue(toggled.paused)
+                self.assertEqual(toggled.items[0].mode, "steer")
+
                 # Resume drains immediately
                 resumed = chat2.resume_pending_inputs(role.id)
                 self.assertEqual(resumed.kind, "started")
